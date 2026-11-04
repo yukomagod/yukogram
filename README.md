@@ -17,9 +17,13 @@
 - данные в общей папке `%LOCALAPPDATA%\Dvoinik` — новые версии подхватывают стиль сами,
   перенос на другой компьютер — через файл.
 
+## Скачать
+
+**[⬇ Скачать Dvoinik.zip (версия 1.6.0)](download/Dvoinik.zip)** — на открывшейся странице нажми «Download raw file» (значок со стрелкой вниз).
+
 ## Запуск
 
-Скачай `Dvoinik.zip` из Releases, распакуй и запусти `Dvoinik.exe`. Подробная инструкция — `release/README.txt`
+Распакуй `Dvoinik.zip` и запусти `Dvoinik.exe`. Подробная инструкция — `release/README.txt`
 (она же лежит в архиве).
 
 Без Windows: `python app/main.py` (нужен Python 3.11+, библиотеки уже в `app/lib`),

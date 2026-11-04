@@ -10,3 +10,6 @@ dist/
 *.res
 *.session
 *.session-journal
+
+# Готовая программа для скачивания
+!download/Dvoinik.zip
