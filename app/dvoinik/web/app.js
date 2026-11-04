@@ -7,6 +7,9 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const enc = encodeURIComponent;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Окно Двойника (Dvoinik.exe): ссылки на сайты — в обычный браузер, уведомления — через значок у часов
+const NATIVE = () => !!window.dvNative && typeof window.dvNotify === 'function';
+const windowFocused = () => window.dvShown !== false && document.visibilityState === 'visible' && document.hasFocus();
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* хранилище недоступно — не страшно */ } },
@@ -653,6 +656,14 @@ function beep(warn) {
 
 function onNotify(ev) {
   const st = S.state?.settings || {};
+  if (NATIVE()) {
+    const focused = windowFocused();
+    if (focused && S.page === 'chats' && S.cur === ev.chat_id) return;
+    if (st.sound) beep(ev.level === 'warn');
+    if (!focused && st.notify) window.dvNotify(ev.title, ev.body, String(ev.chat_id || ''));
+    else toast(`${ev.title}: ${ev.body}`);
+    return;
+  }
   const visible = document.visibilityState === 'visible';
   if (visible && S.page === 'chats' && S.cur === ev.chat_id) return;
   if (st.sound) beep(ev.level === 'warn');
@@ -665,6 +676,7 @@ function onNotify(ev) {
 }
 
 function askNotifyPermission() {
+  if (NATIVE()) return; // в окне Двойника уведомления идут через значок у часов
   if (S.state.settings.notify && 'Notification' in window && Notification.permission === 'default') {
     Notification.requestPermission().then(() => { const b = $('#perm-btn'); if (b) b.textContent = permText(); });
   }
@@ -1155,7 +1167,7 @@ const HELP_TIPS = [
   ['Собеседник', 'Кнопка «Собеседник» в чате: как ты пишешь именно этому человеку, как пишет он и его карточка. Двойник учитывает это в каждом ответе, а над вариантами пишет, что учёл.'],
   ['Спор и перепалка', 'Режимы «Переспорить» и «Перепалка» — внизу чата или в списке режимов. Двойник разбирает, где собеседник неправ, ищет, что он писал раньше, и предлагает ходы разными тактиками. В споре он никогда не отвечает сам.'],
   ['Новая версия', 'Стиль, настройки и вход в Telegram хранятся в общей папке и подхватываются новой версией сами. На другой компьютер — «Мой стиль» → «Сохранить стиль в файл».'],
-  ['Значок у часов', 'Щелчок — открыть Двойника. Правая кнопка — пауза авто-ответов или выключение.'],
+  ['Значок у часов', 'Щелчок — открыть окно Двойника. Правая кнопка — пауза авто-ответов, «Открыть в браузере» и выключение. Крестик в окне Двойника его не выключает.'],
   ['Если что-то не так', 'Загляни в «Журнал». Подробный журнал программы — файлы log.txt и console.log в папке с данными: Настройки → Программа → «Открыть».'],
 ];
 
@@ -1237,7 +1249,9 @@ function renderSettings() {
     </section>
 
     <section class="sec" id="sec-view"><h2>Уведомления и вид</h2>
-      ${field('notify', 'Уведомления на рабочем столе', `<div class="pair">${sw('notify')}<button class="btn small" data-act="notify-perm" id="perm-btn">${permText()}</button></div>`, 'Когда Двойник предложил варианты или зовёт тебя. Вкладка с Двойником должна быть открыта.')}
+      ${NATIVE()
+        ? field('notify', 'Уведомления на рабочем столе', sw('notify'), 'Когда Двойник предложил варианты или зовёт тебя, а его окно закрыто или свёрнуто. Уведомление приходит от значка у часов, щелчок по нему открывает нужный чат.')
+        : field('notify', 'Уведомления на рабочем столе', `<div class="pair">${sw('notify')}<button class="btn small" data-act="notify-perm" id="perm-btn">${permText()}</button></div>`, 'Когда Двойник предложил варианты или зовёт тебя. Вкладка с Двойником должна быть открыта.')}
       ${field('sound', 'Звук', sw('sound'))}
       ${field('theme', 'Тема', `<div class="seg">${[['system', 'Как в системе'], ['light', 'Светлая'], ['dark', 'Тёмная']].map(([v, n]) => `<button class="${s.theme === v ? 'on' : ''}" data-act="set-theme" data-v="${v}">${n}</button>`).join('')}</div>`)}
     </section>
@@ -1251,7 +1265,8 @@ function renderSettings() {
     </section>
 
     <section class="sec" id="sec-app"><h2>Программа</h2>
-      <p class="hint">Пока Двойник включён, он живёт в трее — значок у часов. Выключить можно там или здесь. Снова включить — запустить Dvoinik.exe.</p>
+      <p class="hint">Пока Двойник включён, он живёт в трее — значок у часов. ${NATIVE() ? 'Окно можно закрыть крестиком: Двойник продолжит отвечать. ' : ''}Выключить можно там или здесь. Снова включить — запустить Dvoinik.exe.</p>
+      ${NATIVE() ? '<div class="actions"><button class="btn" data-act="open-browser">Открыть в браузере</button></div>' : ''}
       ${dataDirHtml()}
       <p class="help">Здесь стиль, настройки, вход в Telegram и журналы. Новые версии Двойника берут данные отсюда сами. Удалить Двойника полностью — удалить папку программы и эту папку.</p>
       <div class="actions"><button class="btn danger" data-act="app-quit">${S.ask === 'quit' ? 'Точно выключить?' : 'Выключить Двойника'}</button></div>
@@ -1636,7 +1651,8 @@ const ACT = {
       renderStyle();
     }
   },
-  'backup-style': (a) => { location.href = a.href; toast('Сохраняю стиль в файл — он появится в загрузках браузера'); },
+  'backup-style': (a) => { location.href = a.href; toast('Сохраняю стиль в файл — он появится в папке «Загрузки»'); },
+  'open-browser': () => { if (window.dvOpen) window.dvOpen(location.origin + '/'); },
   'backup-full': (a) => { location.href = a.href; toast('Сохраняю всё в файл. Храни его как пароль — в нём вход в Telegram.', '', 6000); },
   'data-open': () => run(async () => { const r = await api('/api/data/open', {}); toast('Открыл папку: ' + r.path); }),
 
@@ -1647,6 +1663,13 @@ const ACT = {
 };
 
 document.addEventListener('click', (e) => {
+  const link = e.target.closest('a[href]');
+  if (link && NATIVE() && typeof window.dvOpen === 'function' && /^https?:/i.test(link.href)
+      && new URL(link.href).origin !== location.origin) {
+    e.preventDefault();
+    window.dvOpen(link.href);
+    return;
+  }
   const a = e.target.closest('[data-act]');
   if (!a || a.disabled) return;
   const fn = ACT[a.dataset.act];
@@ -1721,6 +1744,8 @@ document.addEventListener('drop', (e) => {
   d.classList.remove('over');
   uploadFiles([...e.dataTransfer.files]);
 });
+
+window.dvOpenChat = (id) => { if (id) openChat(String(id)); };
 
 (async function boot() {
   try {

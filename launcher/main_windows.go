@@ -35,6 +35,21 @@ func main() {
 		return
 	}
 	exeDir := filepath.Dir(exe)
+	// Флаги самого Dvoinik.exe (Python о них не знает):
+	//   --tray     — запуститься без окна, только значком у часов (удобно для автозапуска)
+	//   --browser  — открывать интерфейс в браузере, а не в своём окне
+	trayOnly, browserOnly := false, false
+	var pyArgs []string
+	for _, a := range os.Args[1:] {
+		switch strings.ToLower(strings.TrimLeft(a, "-/")) {
+		case "tray":
+			trayOnly = true
+		case "browser":
+			browserOnly = true
+		default:
+			pyArgs = append(pyArgs, a)
+		}
+	}
 	if !fileExists(filepath.Join(exeDir, "app", "main.py")) {
 		msgBox("Рядом с Dvoinik.exe должна лежать папка app.\n\nРаспакуй архив целиком и запускай Dvoinik.exe из распакованной папки.", true)
 		return
@@ -51,8 +66,24 @@ func main() {
 		msgBox("Не получилось создать значок в трее: "+err.Error(), true)
 		return
 	}
-	h := &host{base: base, exeDir: exeDir, tray: t}
-	t.onOpen = func() { openURL(currentURL(base)) }
+	h := &host{base: base, exeDir: exeDir, tray: t, pyArgs: pyArgs, trayOnly: trayOnly, browserOnly: browserOnly}
+	h.win = newAppWindow(base, t)
+	t.onOpen = h.openUI
+	t.onBrowser = func() {
+		if h.waitReady(60 * time.Second) {
+			openURL(currentURL(base))
+		}
+	}
+	t.onBalloon = func() {
+		if !h.waitReady(10 * time.Second) {
+			return
+		}
+		if h.browserOnly {
+			openURL(currentURL(base))
+			return
+		}
+		h.win.OpenChat(currentURL(base))
+	}
 	t.onQuit = h.quit
 	t.onPause = h.setPaused
 	t.paused = h.pausedState
@@ -78,11 +109,11 @@ func takeOver(base string) bool {
 	}
 	switch compareVersions(info.Version, appVersion) {
 	case 0:
-		openURL(currentURL(base)) // уже работает эта же версия — просто открываем
+		showRunning(base) // уже работает эта же версия — просто показываем её окно
 		return false
 	case 1:
 		msgBox(fmt.Sprintf("Сейчас работает более новая версия Двойника (%s) — открываю её.\n\nЭту копию (%s) можно удалить.", info.Version, appVersion), false)
-		openURL(currentURL(base))
+		showRunning(base)
 		return false
 	}
 	q := fmt.Sprintf("Сейчас работает Двойник %s.\n\nЗакрыть его и запустить версию %s? Стиль, настройки и вход в Telegram общие — ничего не потеряется.", info.Version, appVersion)
@@ -102,15 +133,26 @@ func takeOver(base string) bool {
 	return false
 }
 
+// showRunning показывает окно уже работающего Двойника (версии 1.7 и новее), а если не вышло — браузер.
+func showRunning(base string) {
+	if !signalRunning() {
+		openURL(currentURL(base))
+	}
+}
+
 type host struct {
-	base    string
-	exeDir  string
-	tray    *tray
-	secret  string
-	mu      sync.Mutex
-	cmd     *exec.Cmd
-	exited  bool
-	closing bool
+	base        string
+	exeDir      string
+	pyArgs      []string
+	trayOnly    bool
+	browserOnly bool
+	win         *appWindow
+	tray        *tray
+	secret      string
+	mu          sync.Mutex
+	cmd         *exec.Cmd
+	exited      bool
+	closing     bool
 }
 
 func randomHex(n int) string {
@@ -128,6 +170,7 @@ func (h *host) run() {
 		msgBox("Не могу создать папку для данных Двойника:\n"+data+"\n\n"+err.Error(), true)
 		return
 	}
+	_ = os.Remove(filepath.Join(data, "server.json")) // адрес от прошлого запуска уже не нужен
 	h.secret = randomHex(16)
 	_ = writeControl(h.base, controlInfo{Secret: h.secret, Version: appVersion, PID: os.Getpid()})
 	defer removeControl(h.base, h.secret)
@@ -143,7 +186,8 @@ func (h *host) run() {
 		return
 	}
 	defer logf.Close()
-	args := append([]string{"-X", "utf8", filepath.Join(h.exeDir, "app", "main.py"), "--launcher"}, os.Args[1:]...)
+	// Браузер Python не открывает: интерфейс показывает Dvoinik.exe в своём окне
+	args := append([]string{"-X", "utf8", filepath.Join(h.exeDir, "app", "main.py"), "--launcher", "--no-browser"}, h.pyArgs...)
 	cmd := exec.Command(py, args...)
 	cmd.Dir = filepath.Join(h.exeDir, "app")
 	cmd.Env = append(cleanEnv(os.Environ()),
@@ -158,7 +202,7 @@ func (h *host) run() {
 	h.cmd = cmd
 	h.mu.Unlock()
 	h.tray.setTip("Двойник работает")
-	go h.firstRunHint()
+	go h.afterStart()
 
 	err = cmd.Wait()
 	h.mu.Lock()
@@ -223,20 +267,50 @@ func systemPython() string {
 	return ""
 }
 
-// firstRunHint один раз подсказывает, где теперь живёт Двойник.
-func (h *host) firstRunHint() {
-	marker := filepath.Join(h.base, "data", ".tray-hint")
-	if fileExists(marker) {
+// afterStart ждёт, пока Двойник запустится, открывает окно и один раз подсказывает, где он живёт.
+func (h *host) afterStart() {
+	if !h.waitReady(3 * time.Minute) {
 		return
 	}
-	for i := 0; i < 60; i++ {
-		time.Sleep(500 * time.Millisecond)
-		if fileExists(filepath.Join(h.base, "data", "server.json")) {
-			h.tray.balloon("Двойник работает", "Он здесь, у часов. Щёлкни, чтобы открыть; правая кнопка — пауза и выключение.", false)
-			_ = os.WriteFile(marker, []byte("1"), 0o644)
-			return
-		}
+	if !h.trayOnly {
+		h.openUI()
 	}
+	marker := filepath.Join(h.base, "data", ".tray-hint")
+	if !fileExists(marker) {
+		h.tray.balloon("Двойник работает", "Он здесь, у часов. Щелчок — открыть, правая кнопка — пауза и выключение.", false)
+		_ = os.WriteFile(marker, []byte("1"), 0o644)
+	}
+}
+
+// waitReady ждёт, пока Python-часть запишет свой адрес (data/server.json).
+func (h *host) waitReady(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if fileExists(filepath.Join(h.base, "data", "server.json")) {
+			return true
+		}
+		h.mu.Lock()
+		dead := h.exited
+		h.mu.Unlock()
+		if dead || time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// openUI открывает интерфейс: в своём окне, а если так нельзя или попросили — в браузере.
+func (h *host) openUI() {
+	if !h.waitReady(60 * time.Second) {
+		h.tray.balloon("Двойник ещё запускается", "Подожди немного — он откроется сам.", false)
+		return
+	}
+	url := currentURL(h.base)
+	if h.browserOnly {
+		openURL(url)
+		return
+	}
+	h.win.Open(url)
 }
 
 func (h *host) call(method, action string, body any, timeout time.Duration) (map[string]any, error) {

@@ -17,10 +17,25 @@ const (
 	trayUpdate   = wmApp + 2
 	trayClose    = wmApp + 3
 
-	menuOpen  = 1
-	menuPause = 2
-	menuQuit  = 3
+	menuOpen    = 1
+	menuPause   = 2
+	menuQuit    = 3
+	menuBrowser = 4
+
+	ninBalloonUserClick = 0x0405 // щелчок по всплывающему уведомлению
 )
+
+// showMessage — общее для всех копий Двойника сообщение «покажи окно»
+// (его шлёт повторно запущенный Dvoinik.exe).
+var showMessage uint32
+
+func registerShowMessage() uint32 {
+	if showMessage == 0 {
+		r, _, _ := pRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(utf16Ptr("DvoinikShowWindow"))))
+		showMessage = uint32(r)
+	}
+	return showMessage
+}
 
 type tray struct {
 	hwnd           uintptr
@@ -36,10 +51,12 @@ type tray struct {
 	balloonWarn  bool
 	balloonDue   bool
 
-	onOpen  func()
-	onQuit  func()
-	onPause func(paused bool)
-	paused  func() (paused bool, known bool)
+	onOpen    func()
+	onQuit    func()
+	onPause   func(paused bool)
+	onBrowser func()
+	onBalloon func()
+	paused    func() (paused bool, known bool)
 }
 
 var (
@@ -65,6 +82,7 @@ func newTray(tip string) (*tray, error) {
 	t.hwnd = hwnd
 	r, _, _ := pRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(utf16Ptr("TaskbarCreated"))))
 	t.taskbarCreated = uint32(r)
+	registerShowMessage()
 	cx, _, _ := pGetSystemMetrics.Call(smCxSmIcon)
 	cy, _, _ := pGetSystemMetrics.Call(smCySmIcon)
 	t.icon, _, _ = pLoadImageW.Call(hinst, 1, imageIcon, cx, cy, 0) // значок №1 из ресурсов exe
@@ -163,6 +181,7 @@ func (t *tray) showMenu() {
 	}
 	defer pDestroyMenu.Call(menu)
 	appendMenu(menu, mfString, menuOpen, "Открыть Двойника")
+	appendMenu(menu, mfString, menuBrowser, "Открыть в браузере")
 	if known {
 		label := "Поставить авто-ответы на паузу"
 		if paused {
@@ -192,6 +211,10 @@ func (t *tray) showMenu() {
 		if t.onQuit != nil {
 			go t.onQuit()
 		}
+	case menuBrowser:
+		if t.onBrowser != nil {
+			go t.onBrowser()
+		}
 	}
 }
 
@@ -208,6 +231,12 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 				}
 			case wmRButtonUp, wmContextMenu:
 				t.showMenu()
+			case ninBalloonUserClick:
+				if t.onBalloon != nil {
+					go t.onBalloon()
+				} else if t.onOpen != nil {
+					go t.onOpen()
+				}
 			}
 		}
 		return 0
@@ -224,6 +253,12 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 			t.remove()
 		}
 		pPostQuitMessage.Call(0)
+		return 0
+	}
+	if t != nil && showMessage != 0 && uint32(msg) == showMessage {
+		if t.onOpen != nil {
+			go t.onOpen() // повторный запуск Dvoinik.exe — показываем окно
+		}
 		return 0
 	}
 	if t != nil && t.taskbarCreated != 0 && uint32(msg) == t.taskbarCreated {
