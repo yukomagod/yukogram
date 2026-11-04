@@ -1,0 +1,281 @@
+"""Демо-режим: выдуманные чаты и ИИ-заглушка, чтобы посмотреть интерфейс без настройки.
+
+Запуск: python main.py --demo  (данные демо хранятся отдельно, в папке data-demo)
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+import re
+import time
+
+from . import exports
+
+_NOW = time.time()
+
+
+def _m(i: int, out: bool, mins_ago: float, text: str, who: str = "", media: str = "", emoji: str = "") -> dict:
+    return {"id": i, "out": out, "t": int(_NOW - mins_ago * 60), "who": "" if out else who, "text": text,
+            "media": media, "emoji": emoji, "fwd": False}
+
+
+def _chat(name: str, kind: str, script: list[tuple]) -> dict:
+    """script: (минут назад, кто, текст[, медиа, эмодзи]); кто = "я" — это ты."""
+    msgs = []
+    for i, row in enumerate(script, 1):
+        mins, who, text = row[0], row[1], row[2]
+        media = row[3] if len(row) > 3 else ""
+        emoji = row[4] if len(row) > 4 else ""
+        out = who == "я"
+        msgs.append(_m(i, out, mins, text, "" if out else who, media, emoji))
+    return {"name": name, "kind": kind, "msgs": msgs}
+
+
+D = 24 * 60  # минут в сутках
+
+
+def _seed() -> dict:
+    a, mx, mom = "Аня", "Макс", "Мама"
+    return {
+        "101": _chat("Аня", "private", [
+            (6 * D, a, "привет! как выходные?"), (6 * D - 3, "я", "привет) норм, отсыпался"),
+            (6 * D - 3.5, "я", "а у тебя?"), (6 * D - 10, a, "ездили на озеро, было классно"),
+            (6 * D - 12, "я", "о, круто)"), (6 * D - 12.5, "я", "фотки покажешь?"), (6 * D - 15, a, "", "photo"),
+            (6 * D - 16, "я", "ахах красота"),
+            (5 * D, a, "ты видел новый сезон?"), (5 * D - 4, "я", "неа, ещё не начинал"),
+            (5 * D - 5, a, "начинай, там жесть"), (5 * D - 9, "я", "ок, вечером гляну)"),
+            (4 * D, a, "купила билеты на концерт"), (4 * D - 2, "я", "на какой?)"),
+            (4 * D - 3, a, "ну тот, про который говорила"), (4 * D - 6, "я", "ааа, завидую)"),
+            (4 * D - 6.5, "я", "возьми меня в следующий раз ахах"),
+            (3 * D, a, "напомни, во сколько у Кати др?"), (3 * D - 5, "я", "в 7 вроде"), (3 * D - 5.5, "я", "щас уточню"),
+            (3 * D - 9, "я", "да, в 7)"), (3 * D - 10, a, "спасибо!!"), (3 * D - 12, "я", "ахах да не за что"),
+            (1500, a, "ты завтра занят?"), (1490, "я", "ага, весь день"), (1489, "я", "до вечера точно"),
+            (1480, a, "ахах бедный"), (1479, a, "", "sticker", "😭"), (1470, "я", "норм, привык уже)"),
+            (34, a, "слушай"), (33, a, "в субботу собираемся у Лены, ты с нами?"),
+        ]),
+        "102": _chat("Макс", "private", [
+            (6 * D, mx, "бро го в субботу в зал"), (6 * D - 2, "я", "го"), (6 * D - 2.5, "я", "во сколько"),
+            (6 * D - 4, mx, "в 12"), (6 * D - 6, "я", "ок"),
+            (5 * D, mx, "видел матч?"), (5 * D - 3, "я", "бля да"), (5 * D - 3.5, "я", "позорище"),
+            (5 * D - 5, mx, "ахах согласен"),
+            (4 * D, mx, "скинь ту ссылку"), (4 * D - 1, "я", "щас"), (4 * D - 4, "я", "кинул"), (4 * D - 6, mx, "спс"),
+            (3 * D, mx, "как работа?"), (3 * D - 8, "я", "норм"), (3 * D - 8.5, "я", "устал как собака"),
+            (3 * D - 10, mx, "держись бро"), (3 * D - 15, "я", "спс)"),
+            (2 * D, mx, "опять лагает сервер"), (2 * D - 2, "я", "бля, у меня тоже"), (2 * D - 2.5, "я", "давай завтра"),
+            (2 * D - 4, mx, "ок"),
+            (300, mx, "го в доту вечером"), (290, "я", "после 10 могу"), (288, mx, "ок"),
+            (12, mx, "ну что, заходишь?"),
+        ]),
+        "103": _chat("Мама", "private", [
+            (6 * D, mom, "Сынок, как ты? Не болеешь?"), (6 * D - 20, "я", "Привет, мам. Всё хорошо, не болею."),
+            (6 * D - 20.5, "я", "Работы много, но справляюсь."), (6 * D - 25, mom, "Ты там хоть ешь нормально?"),
+            (6 * D - 40, "я", "Ем, мам, не переживай)"),
+            (5 * D, mom, "Ты не забыл, что у бабушки в пятницу юбилей?"),
+            (5 * D - 30, "я", "Помню, мам. Подарок уже купил."), (5 * D - 30.5, "я", "Приеду к шести."),
+            (5 * D - 35, mom, "Умница"),
+            (4 * D, mom, "В воскресенье приедешь на обед?"), (4 * D - 30, "я", "Постараюсь, напишу в субботу."),
+            (4 * D - 32, mom, "Хорошо, буду ждать"), (4 * D - 33, "я", "Целую"),
+            (3 * D, mom, "Папа спрашивает, починил ли ты кран"),
+            (3 * D - 50, "я", "Да, ещё в среду. Передай, что всё работает."), (3 * D - 52, mom, "Передам"),
+            (3 * D - 53, "я", "Спасибо, мам. Как у вас дела?"), (3 * D - 60, mom, "Всё хорошо, сынок"),
+            (2 * D, mom, "Посмотри прогноз, обещают дождь"), (2 * D - 15, "я", "Спасибо, возьму зонт."),
+            (2 * D - 16, mom, "Молодец"),
+            (1 * D, mom, "Позвони вечером, если будет время"), (1 * D - 60, "я", "Хорошо, мам, позвоню после работы."),
+            (900, mom, "Ты поел?"), (880, "я", "Да, мам, всё норм"), (875, mom, "Хлеба купил?"), (870, "я", "Купил)"),
+        ]),
+        "-1004": _chat("Работа", "group", [
+            (5 * D, "Ирина Петровна", "Коллеги, отчёты до пятницы, пожалуйста"),
+            (5 * D - 10, "я", "Хорошо, сделаю до четверга."), (5 * D - 12, "Артём", "принято"),
+            (3 * D, "Ирина Петровна", "Кто сможет подменить меня на встрече в среду?"),
+            (3 * D - 6, "я", "Ирина Петровна, могу я. Во сколько встреча?"),
+            (3 * D - 8, "Ирина Петровна", "В 11, спасибо!"), (3 * D - 9, "я", "Хорошо, буду."),
+            (1 * D, "Артём", "кто-нибудь знает, где ключ от переговорки?"),
+            (1 * D - 5, "я", "У охраны, я вчера отдавал."),
+            (200, "Ирина Петровна", "кто завтра может выйти вместо Димы?"), (190, "Артём", "я не могу"),
+        ]),
+    }
+
+
+class DemoTG:
+    def __init__(self, settings, on_message, on_status) -> None:
+        self.settings = settings
+        self.on_message = on_message
+        self.on_status = on_status
+        self.state = "no_creds"
+        self.error = ""
+        self.me = None
+        self._chats = _seed()
+        self._next = 5000
+
+    def status(self) -> dict:
+        return {"state": self.state, "error": self.error, "me": self.me, "phone": "+972 (демо)"}
+
+    def ready(self) -> bool:
+        return self.state == "ready"
+
+    def chat_info(self, cid: str) -> dict:
+        c = self._chats.get(str(cid))
+        return {"name": c["name"], "kind": c["kind"]} if c else {"name": str(cid), "kind": "private"}
+
+    async def start(self) -> None:
+        self.state = "ready"
+        self.me = {"id": 1, "name": "Ты (демо)", "username": "demo"}
+        self.on_status(self.status())
+
+    async def stop(self) -> None:
+        pass
+
+    async def send_code(self, phone: str) -> None:
+        pass
+
+    async def sign_in(self, code: str) -> None:
+        pass
+
+    async def sign_in_password(self, password: str) -> None:
+        pass
+
+    async def logout(self) -> None:
+        pass
+
+    async def dialogs(self, force: bool = False) -> list[dict]:
+        out = []
+        for cid, c in self._chats.items():
+            last = c["msgs"][-1]
+            from .style import msg_text
+            unread = 0
+            for m in reversed(c["msgs"]):
+                if m["out"]:
+                    break
+                unread += 1
+            out.append({"id": cid, "name": c["name"], "kind": c["kind"], "unread": unread,
+                        "last": msg_text(last), "last_out": last["out"], "t": last["t"]})
+        out.sort(key=lambda x: -x["t"])
+        return out
+
+    async def history(self, cid: str, limit: int = 30) -> list[dict]:
+        return [dict(m) for m in self._chats[str(cid)]["msgs"][-limit:]]
+
+    async def send(self, cid: str, messages: list[str], typing: bool = False, mark_read: bool = True) -> list[dict]:
+        sent = []
+        for text in messages:
+            if typing:
+                await asyncio.sleep(min(2.0, 0.6 + len(text) * 0.03))
+            self._next += 1
+            m = {"id": self._next, "out": True, "t": int(time.time()), "who": "", "text": text, "media": "",
+                 "emoji": "", "fwd": False}
+            self._chats[str(cid)]["msgs"].append(m)
+            sent.append(m)
+        return sent
+
+    async def learning_source(self, cid: str, limit: int) -> dict | None:
+        c = self._chats[str(cid)]
+        msgs = [{"t": m["t"], "from": "Я" if m["out"] else m["who"], "fid": "me" if m["out"] else "x",
+                 "me": m["out"], "text": m["text"], "media": m["media"], "emoji": m["emoji"], "fwd": False}
+                for m in c["msgs"]]
+        return exports.make_source(c["name"], c["kind"], msgs[-limit:], "telegram", key=f"demo|{cid}", peer=str(cid))
+
+    def demo_sources(self) -> list[dict]:
+        """Демо: как будто ты уже выучил стиль по всем этим чатам."""
+        out = []
+        for cid, c in self._chats.items():
+            msgs = [{"t": m["t"], "from": "Я" if m["out"] else m["who"], "fid": "me" if m["out"] else "x",
+                     "me": m["out"], "text": m["text"], "media": m["media"], "emoji": m["emoji"], "fwd": False}
+                    for m in c["msgs"]]
+            out.append(exports.make_source(c["name"], c["kind"], msgs, "telegram", key=f"demo|{cid}", peer=str(cid)))
+        return out
+
+    async def simulate(self, cid: str, text: str) -> None:
+        c = self._chats[str(cid)]
+        self._next += 1
+        who = c["name"] if c["kind"] == "private" else "Ирина Петровна"
+        m = {"id": self._next, "out": False, "t": int(time.time()), "who": who, "text": text, "media": "",
+             "emoji": "", "fwd": False}
+        c["msgs"].append(m)
+        await self.on_message({"chat_id": str(cid), "name": c["name"], "kind": c["kind"], "mentioned": True,
+                               "reply_to_me": False}, dict(m))
+
+
+_VARIANTS = [
+    {"label": "Согласиться", "messages": ["го", "во сколько?"],
+     "why": "Ты обычно соглашаешься одним словом и сразу уточняешь время — коротко и без лишнего."},
+    {"label": "Уточнить", "messages": ["а кто будет?)"],
+     "why": "Когда план неясен, ты переспрашиваешь со скобочкой — звучит дружелюбно и ни к чему не обязывает."},
+    {"label": "Отшутиться", "messages": ["если без меня не справитесь — то да ахах"],
+     "why": "Подкол в твоём стиле, когда не хочешь сразу давать обещание."},
+    {"label": "Перенести", "messages": ["в эту не смогу(", "давай в следующую"],
+     "why": "Мягкий отказ двумя короткими сообщениями — так ты обычно сливаешься, никого не обижая."},
+    {"label": "Коротко", "messages": ["ок"], "why": "Самый короткий ответ — для случаев, когда сказать особо нечего."},
+]
+
+_ARGUE = [
+    {"label": "Поймать на слове", "messages": ["погоди", "ты же сам на прошлой неделе говорил обратное)"],
+     "why": "Он противоречит сам себе — спорить с собственными словами ему будет сложнее всего."},
+    {"label": "Неудобный вопрос", "messages": ["а пример можно?)"],
+     "why": "Он обобщает без доказательств — просьба о примере сразу это показывает."},
+    {"label": "Подкол", "messages": ["ахах ну да, ты же у нас главный эксперт"],
+     "why": "Лёгкая ирония снимает накал, и последнее слово остаётся за тобой."},
+    {"label": "Красиво закончить", "messages": ["ладно, давай так: кто неправ — с того кофе)"],
+     "why": "Переводишь спор в пари — выходишь из него победителем и никого не обижаешь."},
+    {"label": "Довод", "messages": ["смотри, по факту всё наоборот", "и это легко проверить"],
+     "why": "Спокойный довод без эмоций звучит увереннее любого крика."},
+]
+
+_PROFILE = """— Пишет коротко: 2–6 слов, часто дробит мысль на два-три сообщения подряд.
+— Почти всегда с маленькой буквы и без точки в конце. Запятые ставит редко.
+— Вместо смайлов — скобочки: «норм)», «купил)». Грусть — «(».
+— Смеётся «ахах», «ахахах», иногда «ору».
+— Словечки: «го», «норм», «хз», «пон», «щас».
+— Соглашается одним словом («го», «давай»), отказывает мягко и сразу предлагает другой день.
+— С мамой пишет вежливее и без сленга.
+— Никогда не пишет длинных абзацев и не ставит восклицательные знаки подряд."""
+
+
+_CARDS = {
+    "Аня": """— Подруга, общаетесь легко и по-дружески, на «ты».
+— Часто зовёт на встречи и концерты, любит сериалы и поездки на природу.
+— Смеётся «ахах», присылает стикеры; ты отвечаешь коротко и со скобочками.
+— Можно по-доброму подшучивать, но на приглашения лучше отвечать конкретно.""",
+    "Макс": """— Друг, вместе ходите в зал и играете в доту.
+— Общаетесь очень коротко: «го», «ок», «спс», бывает с матом.
+— Зовёт тебя «бро»; на предложения ты отвечаешь одним словом и уточняешь время.""",
+    "Мама": """— Мама, очень заботится: спрашивает, поел ли, не болеешь ли.
+— С ней ты пишешь вежливее и полными предложениями, без сленга и мата, с заглавной буквы.
+— Часто зовёт на обед в воскресенье; отвечаешь тепло, «мам», «целую».""",
+}
+
+
+async def fake_llm(system: str, user: str, purpose: str):
+    await asyncio.sleep(1.1)
+    if purpose == "profile" and "карточку" in user:
+        m = re.search(r"(?:человеком|группе) «([^»]+)»", user)
+        name = m.group(1) if m else "собеседник"
+        return _CARDS.get(name, f"— {name}: общаетесь по делу.\n— Отвечай коротко и вежливо."), {}, "demo"
+    if purpose == "profile":
+        return _PROFILE, {}, "demo"
+    m = re.search(r"предложи (\d)", user)
+    n = int(m.group(1)) if m else 1
+    chat = user.split("<chat>")[-1].split("</chat>")[0] if "<chat>" in user else ""
+    last = chat.strip().splitlines()[-1].lower() if chat.strip() else ""
+    if re.search(r"займи|денег|код|карт", last):
+        payload = {"variants": [{"label": "Потянуть время", "messages": ["щас не могу, позже отпишу"],
+                                 "why": "Нейтральный ответ, пока ты сам не решишь, что делать."}],
+                   "needs_you": True, "needs_you_reason": "Просят деньги — решать тебе, а не Двойнику"}
+    else:
+        pool = _VARIANTS[:]
+        if "завтра" in last or "выйти" in last:
+            pool.insert(0, {"label": "Отказаться", "messages": ["я завтра никак, сорри"],
+                            "why": "В рабочем чате ты отвечаешь по делу и без смайлов."})
+        payload = {"variants": pool[:n] if n > 1 else [random.choice(pool[:3])], "needs_you": False,
+                   "needs_you_reason": ""}
+    if "weak_points" in user and not payload.get("needs_you"):  # режим для споров
+        payload = {"variants": _ARGUE[:n] if n > 1 else _ARGUE[:1], "needs_you": False, "needs_you_reason": "",
+                   "weak_points": ["Обобщает: «все так делают» — и ни одного примера.",
+                                   "Сам себе противоречит: раньше говорил обратное."]}
+    title = re.search(r"Чат: (.+?) \(", user)
+    if "<person>" in user:
+        payload["considered"] = (f"Как ты обычно пишешь в чате «{title.group(1) if title else ''}»: "
+                                 "длину, скобочки и словечки.")
+    else:
+        payload["considered"] = "Собеседник пишет коротко — отвечаю так же."
+    return json.dumps(payload, ensure_ascii=False), {}, "demo"

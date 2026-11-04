@@ -1,0 +1,286 @@
+"""Запросы к ИИ: Claude по подписке (через Claude Code), Claude API по ключу или OpenAI-совместимый сервис.
+
+Используется только стандартная библиотека Python (urllib, subprocess), запросы идут в отдельном потоке.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+import ssl
+import time
+import urllib.error
+import urllib.request
+
+from . import claude_code
+from .config import DATA_DIR, UserError
+
+ANTHROPIC_URL = os.environ.get("DVOINIK_ANTHROPIC_URL", "https://api.anthropic.com").rstrip("/")
+ANTHROPIC_VERSION = "2023-06-01"
+
+CLAUDE_MODELS = [
+    {"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5", "note": "быстро и дёшево, доли цента за ответ"},
+    {"id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "note": "тоньше чувствует стиль, 1–2 цента за ответ"},
+    {"id": "claude-opus-5-5", "name": "Claude Opus 5.5", "note": "максимум качества, несколько центов за ответ"},
+]
+
+# Подмена ИИ для демо-режима (см. demo.py)
+FAKE = None
+
+
+class LLMError(UserError):
+    pass
+
+
+# Уровень усилий: чем выше, тем дольше модель думает перед ответом
+EFFORTS = ("auto", "low", "medium", "high", "xhigh", "max")
+# лимит токенов на ответ (вместе с размышлениями) и время ожидания, сек
+_BUDGET = {
+    "reply": {"auto": (16000, 300), "low": (4000, 120), "medium": (8000, 180), "high": (16000, 300),
+              "xhigh": (32000, 600), "max": (32000, 600)},
+    "profile": {"auto": (32000, 600), "low": (12000, 300), "medium": (16000, 400), "high": (32000, 600),
+                "xhigh": (48000, 900), "max": (64000, 900)},
+}
+# пары (модель, уровень), которые модель не приняла, — больше их не отправляем
+_bad_effort: set[tuple[str, str]] = set()
+
+
+def pick_effort(settings, purpose: str, override: str | None = None) -> str:
+    level = override or (settings["effort"] if purpose == "reply" else settings["profile_effort"])
+    return level if level in EFFORTS else "low"
+
+
+def _ssl_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    try:  # если установлен certifi — добавим его сертификаты (актуально для macOS)
+        import certifi
+        ctx.load_verify_locations(certifi.where())
+    except Exception:
+        pass
+    return ctx
+
+
+_CTX = _ssl_context()
+
+
+def _request(url: str, headers: dict, body: dict | None = None, timeout: int = 120) -> tuple[int, dict]:
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=_CTX) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace")
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            payload = {"error": {"message": raw[:300]}}
+        return e.code, payload if isinstance(payload, dict) else {"error": {"message": str(payload)[:300]}}
+    except urllib.error.URLError as e:
+        reason = getattr(e, "reason", e)
+        if "CERTIFICATE_VERIFY_FAILED" in str(reason):
+            raise LLMError("Не удалось проверить сертификат сервера ИИ. На macOS запусти "
+                           "«Install Certificates.command» из папки Python.")
+        raise LLMError(f"Нет связи с ИИ ({reason}). Проверь интернет.")
+    except (TimeoutError, socket.timeout):
+        raise LLMError("ИИ слишком долго не отвечал — попробуй ещё раз")
+    except ValueError:
+        raise LLMError("Сервер ИИ прислал непонятный ответ")
+
+
+def _err_msg(data: dict) -> str:
+    err = data.get("error") if isinstance(data, dict) else None
+    if isinstance(err, dict):
+        return str(err.get("message") or err.get("type") or "")
+    return str(err or data)[:300]
+
+
+def _friendly(status: int, msg: str, who: str) -> str:
+    low = msg.lower()
+    if status == 401:
+        return f"Ключ {who} не подходит — проверь его в настройках"
+    if "credit balance" in low or "billing" in low or status == 402:
+        return "На балансе Claude API закончились деньги — пополни на platform.claude.com в разделе Billing"
+    if status == 404 or "model" in low and "not" in low and "found" in low:
+        return f"Модель не найдена — выбери другую в настройках ({msg[:120]})"
+    if status == 403:
+        return f"Нет доступа: {msg[:200]}"
+    if status == 429:
+        return "Слишком много запросов к ИИ — подожди минуту"
+    if status in (500, 502, 503, 529):
+        return "ИИ сейчас перегружен — попробуй чуть позже"
+    return f"Ошибка ИИ ({status}): {msg[:300]}"
+
+
+def _anthropic_sync(key: str, model: str, system: str, user: str, max_tokens: int, effort: str | None,
+                    timeout: int = 120) -> tuple[str, dict, str | None]:
+    headers = {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION, "content-type": "application/json"}
+    body = {
+        "model": model,
+        "max_tokens": max_tokens,
+        # Длинная неизменная часть (твой стиль) кэшируется — повторные запросы дешевле
+        "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+        "messages": [{"role": "user", "content": user}],
+    }
+    use_effort = bool(effort) and (model, effort) not in _bad_effort
+    for attempt in range(4):
+        if use_effort:
+            body["output_config"] = {"effort": effort}
+        else:
+            body.pop("output_config", None)
+        status, data = _request(f"{ANTHROPIC_URL}/v1/messages", headers, body, timeout)
+        if status == 200:
+            if data.get("stop_reason") == "refusal":
+                raise LLMError("ИИ отказался отвечать на это сообщение — тут лучше ответить самому")
+            text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+            if not text.strip():
+                if data.get("stop_reason") == "max_tokens":
+                    raise LLMError("ИИ не уложился в лимит ответа — попробуй ещё раз")
+                raise LLMError("ИИ вернул пустой ответ — попробуй ещё раз")
+            return text, data.get("usage") or {}, (effort if use_effort else None)
+        msg = _err_msg(data)
+        if status == 400 and use_effort and ("effort" in msg or "output_config" in msg):
+            _bad_effort.add((model, effort))  # этот уровень модель не поддерживает — берём её обычный
+            use_effort = False
+            continue
+        if status in (429, 500, 502, 503, 529) and attempt < 2:
+            time.sleep(2 + attempt * 3)
+            continue
+        raise LLMError(_friendly(status, msg, "Claude"))
+    raise LLMError("ИИ сейчас перегружен — попробуй чуть позже")
+
+
+# У OpenAI-совместимых сервисов уровни называются чуть иначе
+_OPENAI_EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high"}
+
+
+def _openai_sync(base: str, key: str, model: str, system: str, user: str, max_tokens: int, timeout: int = 120,
+                 effort: str | None = None) -> tuple[str, dict, str | None]:
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    body = {"model": model, "max_tokens": max_tokens,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+    if effort in _OPENAI_EFFORT and (model, effort) not in _bad_effort:
+        body["reasoning_effort"] = _OPENAI_EFFORT[effort]
+    for attempt in range(5):
+        status, data = _request(base.rstrip("/") + "/chat/completions", headers, body, timeout)
+        if status == 200:
+            try:
+                text = data["choices"][0]["message"]["content"] or ""
+            except (KeyError, IndexError, TypeError):
+                raise LLMError("Сервис ИИ вернул непонятный ответ")
+            if isinstance(text, list):
+                text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
+            if not text.strip():
+                raise LLMError("ИИ вернул пустой ответ — попробуй ещё раз")
+            return text, data.get("usage") or {}, (effort if "reasoning_effort" in body else None)
+        msg = _err_msg(data)
+        if status == 400 and "reasoning_effort" in body and ("reasoning" in msg or "effort" in msg):
+            _bad_effort.add((model, effort))  # модель не умеет «рассуждать» — отправляем без уровня
+            body.pop("reasoning_effort")
+            continue
+        if status == 400 and "max_tokens" in msg and "max_tokens" in body:
+            body["max_completion_tokens"] = body.pop("max_tokens")
+            continue
+        if status in (429, 500, 502, 503) and attempt < 2:
+            time.sleep(2 + attempt * 3)
+            continue
+        raise LLMError(_friendly(status, msg, "сервиса ИИ"))
+    raise LLMError("Сервис ИИ сейчас не отвечает — попробуй позже")
+
+
+def is_configured(settings) -> bool:
+    if settings["llm_provider"] == "openai":
+        return bool(settings["openai_base"] and settings["openai_model"])
+    if settings["llm_provider"] == "claude_code":
+        return claude_code.find_binary(settings["claude_path"]) is not None
+    return bool(settings["anthropic_key"])
+
+
+_cc_slots: asyncio.Semaphore | None = None
+
+
+async def _claude_code(settings, system: str, user: str, purpose: str,
+                       effort: str) -> tuple[str, dict, str, str | None]:
+    global _cc_slots
+    binary = claude_code.find_binary(settings["claude_path"])
+    if not binary:
+        raise LLMError(claude_code.NOT_INSTALLED)
+    if purpose == "reply":
+        model = settings["cc_model"]
+    else:
+        model = settings["cc_profile_model"] or settings["cc_model"]
+    timeout = _BUDGET[purpose][effort][1] + 60  # плюс запуск самой программы
+    if _cc_slots is None:
+        _cc_slots = asyncio.Semaphore(2)  # не больше двух запусков Claude Code одновременно
+    async with _cc_slots:
+        try:
+            text, usage, used = await asyncio.to_thread(
+                claude_code.complete_sync, binary, DATA_DIR / "claude-code", system, user, model,
+                None if effort == "auto" else effort, timeout)
+        except claude_code.ClaudeCodeError as e:
+            raise LLMError(str(e))
+    return text, usage, f"подписка/{model}", used
+
+
+async def complete(settings, system: str, user: str, purpose: str = "reply",
+                   effort: str | None = None) -> tuple[str, dict, str, str | None]:
+    """Возвращает (текст ответа, расход токенов, модель, уровень усилий, который реально применился).
+
+    effort — разовая замена уровня из настроек (например, в «Проверке»); None — как в настройках.
+    """
+    level = pick_effort(settings, purpose, effort)
+    if FAKE is not None and not is_configured(settings):
+        text, usage, model = await FAKE(system, user, purpose)
+        return text, usage, model, None if level == "auto" else level
+    if settings["llm_provider"] == "claude_code":
+        return await _claude_code(settings, system, user, purpose, level)
+    max_tokens, timeout = _BUDGET[purpose][level]
+    send = None if level == "auto" else level
+    if settings["llm_provider"] == "openai":
+        base, model = settings["openai_base"], settings["openai_model"]
+        if not base or not model:
+            raise LLMError("Укажи адрес сервиса и модель ИИ в настройках")
+        text, usage, used = await asyncio.to_thread(_openai_sync, base, settings["openai_key"], model, system, user,
+                                                    min(max_tokens, 8000 if purpose == "reply" else 16000),
+                                                    timeout, send)
+        return text, usage, model, used
+    key = settings["anthropic_key"]
+    if not key:
+        raise LLMError("Добавь ключ Claude API в настройках")
+    model = settings["model"] if purpose == "reply" else (settings["profile_model"] or settings["model"])
+    text, usage, used = await asyncio.to_thread(_anthropic_sync, key, model, system, user, max_tokens, send, timeout)
+    return text, usage, model, used
+
+
+async def check(settings) -> dict:
+    """Проверяет ключ (или вход в Claude Code) и возвращает список доступных моделей."""
+    if settings["llm_provider"] == "claude_code":
+        st = await asyncio.to_thread(claude_code.status_sync, settings["claude_path"])
+        if not st["found"]:
+            raise LLMError(claude_code.NOT_INSTALLED)
+        if st["logged_in"] is False:
+            raise LLMError(claude_code.NOT_LOGGED_IN)
+        text, _, _, _ = await _claude_code(settings, "Ты отвечаешь одним словом.", "Ответь словом «работает».",
+                                           "reply", "low")
+        return {"ok": True, "models": [m["id"] for m in claude_code.MODELS], "status": {**st, "logged_in": True},
+                "reply": text.strip()[:60]}
+    if settings["llm_provider"] == "openai":
+        base = settings["openai_base"]
+        if not base:
+            raise LLMError("Укажи адрес сервиса")
+        headers = {"Authorization": f"Bearer {settings['openai_key']}"} if settings["openai_key"] else {}
+        status, data = await asyncio.to_thread(_request, base.rstrip("/") + "/models", headers, None, 30)
+    else:
+        key = settings["anthropic_key"]
+        if not key:
+            raise LLMError("Сначала вставь ключ")
+        headers = {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION}
+        status, data = await asyncio.to_thread(_request, f"{ANTHROPIC_URL}/v1/models?limit=100", headers, None, 30)
+    if status != 200:
+        raise LLMError(_friendly(status, _err_msg(data), "Claude" if settings["llm_provider"] != "openai"
+                                 else "сервиса ИИ"))
+    models = [m.get("id") for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
+    return {"ok": True, "models": models}

@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+data/
+data-demo/
+runtime/
+dist/
+*.exe
+*.zip
+*.syso
+*.res
+*.session
+*.session-journal

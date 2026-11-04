@@ -1,0 +1,229 @@
+"""Claude по подписке: ответы пишет официальный Claude Code, в который ты вошёл своим аккаунтом.
+
+Двойник запускает программу `claude` в неинтерактивном режиме (`claude -p`), как обычный скрипт.
+Ключи и токены Двойник не видит и не хранит — вход целиком на стороне Claude Code.
+Каждый ответ расходует лимиты подписки (5-часовой и недельный), общие с чатами Claude.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+MODELS = [
+    {"id": "haiku", "name": "Haiku", "note": "быстро и почти не тратит лимиты"},
+    {"id": "sonnet", "name": "Sonnet", "note": "тоньше чувствует стиль, лимиты тратит заметнее"},
+    {"id": "opus", "name": "Opus", "note": "максимум качества, лимиты уходят быстрее всего"},
+]
+
+INSTALL_PS = "irm https://claude.ai/install.ps1 | iex"
+INSTALL_SH = "curl -fsSL https://claude.ai/install.sh | bash"
+
+NOT_INSTALLED = ("Claude Code не найден на этом компьютере. Установи его (кнопка в Настройках → ИИ) "
+                 "и войди своим аккаунтом Claude.")
+NOT_LOGGED_IN = "Claude Code не вошёл в аккаунт. Нажми «Войти в Claude» в Настройках → ИИ."
+
+# Необязательные флаги: если установленная версия Claude Code их не знает — запоминаем и обходимся без них
+OPTIONAL_FLAGS = ("--safe-mode", "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands",
+                  "--effort")
+_dropped: set[str] = set()
+# пары (модель, уровень усилий), которые модель не приняла
+_bad_effort: set[tuple[str, str]] = set()
+
+
+class ClaudeCodeError(Exception):
+    pass
+
+
+def find_binary(custom: str = "") -> str | None:
+    """Ищет программу claude: в PATH и в стандартных местах установки."""
+    if custom and Path(custom).is_file():
+        return custom
+    found = shutil.which("claude")
+    if found:
+        return found
+    home = Path.home()
+    candidates = [home / ".local" / "bin" / "claude.exe", home / ".local" / "bin" / "claude"]
+    for env, rel in (("APPDATA", ("npm", "claude.cmd")),
+                     ("LOCALAPPDATA", ("Microsoft", "WinGet", "Links", "claude.exe"))):
+        if os.environ.get(env):
+            candidates.append(Path(os.environ[env]).joinpath(*rel))
+    candidates += [Path("/opt/homebrew/bin/claude"), Path("/usr/local/bin/claude")]
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    return None
+
+
+def _env() -> dict:
+    env = dict(os.environ)
+    # Хотим именно вход по подписке, а не случайно найденный API-ключ
+    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+              "CLAUDE_CODE_USE_FOUNDRY", "CLAUDECODE"):
+        env.pop(k, None)
+    return env
+
+
+def _run(args: list[str], stdin_text: str | None, cwd: str | None, timeout: int) -> tuple[int, str, str]:
+    kwargs = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW  # без мелькающего чёрного окна
+    try:
+        p = subprocess.run(args, input=(stdin_text or "").encode("utf-8"), capture_output=True, cwd=cwd,
+                           env=_env(), timeout=timeout, **kwargs)
+    except FileNotFoundError:
+        raise ClaudeCodeError(NOT_INSTALLED)
+    except subprocess.TimeoutExpired:
+        raise ClaudeCodeError("Claude Code слишком долго не отвечал — попробуй ещё раз")
+    except OSError as e:
+        raise ClaudeCodeError(f"Не получилось запустить Claude Code: {e}")
+    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+
+
+def _parse_json(out: str) -> dict | None:
+    out = out.strip()
+    if not out:
+        return None
+    try:
+        data = json.loads(out)
+        return data if isinstance(data, dict) else None
+    except ValueError:
+        pass
+    for line in reversed(out.splitlines()):  # вдруг перед JSON напечаталось что-то ещё
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                data = json.loads(line)
+                if isinstance(data, dict):
+                    return data
+            except ValueError:
+                continue
+    return None
+
+
+def friendly(msg: str) -> str:
+    low = msg.lower()
+    if any(s in low for s in ("not logged in", "/login", "please log in", "invalid api key", "oauth",
+                              "authentication", "unauthorized", "login required")):
+        return NOT_LOGGED_IN
+    if any(s in low for s in ("usage limit", "limit reached", "hit your limit", "rate limit", "limit will reset",
+                              "resets at", "out of extra usage", "weekly limit")):
+        return ("Закончился лимит подписки Claude (" + msg.strip()[:160] + "). Он сбросится сам. "
+                "Пока можно переключиться на ключ API в Настройках → ИИ.")
+    if "model" in low and any(s in low for s in ("not found", "not available", "invalid model", "not supported",
+                                                 "does not have access")):
+        return "Эта модель недоступна в твоей подписке — выбери другую в Настройках → ИИ."
+    if "credit balance" in low:
+        return "Claude Code просит пополнить баланс — значит, он вошёл по API-ключу, а не по подписке. Войди заново."
+    return "Claude Code: " + (msg.strip()[:300] or "неизвестная ошибка")
+
+
+def _unknown_flag(text: str) -> str | None:
+    m = re.search(r"unknown option '?(--[\w-]+)", text)
+    if m:
+        return m.group(1)
+    return None
+
+
+def _system_file(workdir: Path, system: str) -> Path:
+    workdir.mkdir(parents=True, exist_ok=True)
+    name = "system-" + hashlib.sha1(system.encode("utf-8")).hexdigest()[:12] + ".txt"
+    path = workdir / name
+    if not path.exists():
+        path.write_text(system, encoding="utf-8")
+        now = time.time()
+        for old in workdir.glob("system-*.txt"):  # старые версии промпта (их уже никто не читает)
+            try:
+                if old.name != name and now - old.stat().st_mtime > 600:
+                    old.unlink()
+            except OSError:
+                pass
+    else:
+        os.utime(path)
+    return path
+
+
+def complete_sync(binary: str, workdir: Path, system: str, user: str, model: str, effort: str | None,
+                  timeout: int) -> tuple[str, dict, str | None]:
+    """Один ответ через `claude -p`. Возвращает (текст, расход токенов, применённый уровень усилий)."""
+    sys_file = _system_file(workdir, system)
+    last_err = ""
+    for _ in range(len(OPTIONAL_FLAGS) + 2):
+        use_effort = bool(effort) and "--effort" not in _dropped and (model, effort) not in _bad_effort
+        args = [binary, "-p", "--output-format", "json", "--model", model, "--max-turns", "1",
+                "--tools", "", "--system-prompt-file", str(sys_file)]
+        for flag in OPTIONAL_FLAGS:
+            if flag in _dropped:
+                continue
+            if flag == "--effort":
+                if use_effort:
+                    args += [flag, effort]
+            else:
+                args.append(flag)
+        code, out, err = _run(args, user, str(workdir), timeout)
+        bad = _unknown_flag(err + "\n" + out)
+        if bad in OPTIONAL_FLAGS and bad not in _dropped:
+            _dropped.add(bad)  # старая версия Claude Code не знает этот флаг
+            continue
+        data = _parse_json(out)
+        result = str((data or {}).get("result") or "")
+        failed = data is None or data.get("is_error") or data.get("subtype") not in (None, "success")
+        if failed:
+            last_err = (err or out).strip() if data is None else (result or str(data.get("subtype") or "ошибка"))
+            if use_effort and "effort" in last_err.lower():
+                _bad_effort.add((model, effort))  # этот уровень модель не поддерживает — берём её обычный
+                continue
+            raise ClaudeCodeError(friendly(last_err or f"код выхода {code}"))
+        if not result.strip():
+            raise ClaudeCodeError("Claude Code вернул пустой ответ — попробуй ещё раз")
+        return result, data.get("usage") or {}, (effort if use_effort else None)
+    raise ClaudeCodeError(friendly(last_err or "не удалось подобрать параметры запуска"))
+
+
+def status_sync(custom_path: str = "") -> dict:
+    """Установлен ли Claude Code и вошёл ли он в аккаунт."""
+    binary = find_binary(custom_path)
+    if not binary:
+        return {"found": False, "path": "", "logged_in": False, "method": "none", "account": ""}
+    info = {"found": True, "path": binary, "logged_in": None, "method": "", "account": ""}
+    try:
+        code, out, err = _run([binary, "auth", "status"], None, None, 30)
+    except ClaudeCodeError as e:
+        return {**info, "error": str(e)}
+    data = _parse_json(out)
+    if data is None:
+        if "unknown" in (err + out).lower():
+            return info  # старая версия без «auth status» — узнаем при первом ответе
+        return {**info, "logged_in": code == 0}
+    method = str(data.get("authMethod") or "")
+    logged = code == 0 and method not in ("", "none")
+    if "loggedIn" in data:
+        logged = bool(data.get("loggedIn")) and code == 0
+    account = str(data.get("email") or data.get("account") or "")
+    plan = str(data.get("subscriptionType") or data.get("plan") or "")
+    return {**info, "logged_in": logged, "method": method, "account": (account + (f", {plan}" if plan else "")).strip(", ")}
+
+
+def open_login(custom_path: str = "") -> str:
+    """Открывает окно со входом в аккаунт Claude (только Windows)."""
+    binary = find_binary(custom_path)
+    if not binary:
+        raise ClaudeCodeError(NOT_INSTALLED)
+    if os.name != "nt":
+        return f"Открой терминал и выполни: {binary} auth login"
+    subprocess.Popen([binary, "auth", "login"], creationflags=subprocess.CREATE_NEW_CONSOLE, env=_env())
+    return "Открылось окно входа. Войди своим аккаунтом Claude в браузере, потом вернись сюда и нажми «Проверить»."
+
+
+def open_installer() -> str:
+    """Запускает официальный установщик Claude Code в отдельном окне PowerShell (только Windows)."""
+    if os.name != "nt":
+        return f"Открой терминал и выполни: {INSTALL_SH}"
+    subprocess.Popen(["powershell.exe", "-NoExit", "-NoProfile", "-Command", INSTALL_PS],
+                     creationflags=subprocess.CREATE_NEW_CONSOLE)
+    return ("Открылось окно установки. Когда оно напишет, что всё готово, закрой его и нажми «Войти в Claude».")

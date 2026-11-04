@@ -1,0 +1,424 @@
+"""Локальный веб-сервер: интерфейс Двойника открывается в браузере на http://127.0.0.1:8765
+
+Сервер слушает только этот компьютер (127.0.0.1) и пускает только вкладку со своим секретным токеном.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import mimetypes
+import os
+import secrets
+import urllib.parse
+import webbrowser
+from pathlib import Path
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+from . import __version__
+from .config import UserError
+from .engine import Engine
+
+WEB = Path(__file__).resolve().parent / "web"
+MAX_UPLOAD = 1024 * 1024 * 1024
+log = logging.getLogger("dvoinik")
+# Секрет для команд от значка в трее (Dvoinik.exe передаёт его при запуске)
+CONTROL = os.environ.get("DVOINIK_CONTROL", "")
+
+# Windows иногда хранит в реестре неверные типы файлов (.js как text/plain) — задаём явно
+for _ext, _type in ((".js", "text/javascript"), (".css", "text/css"), (".woff", "font/woff"),
+                    (".html", "text/html"), (".svg", "image/svg+xml")):
+    mimetypes.add_type(_type, _ext)
+
+
+def create_app(engine: Engine, port: int) -> Starlette:
+    token = secrets.token_urlsafe(24)
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+    def allowed(request: Request) -> bool:
+        if request.headers.get("host", "") not in hosts:
+            return False
+        given = request.headers.get("x-token") or request.query_params.get("token") or ""
+        return secrets.compare_digest(given, token)
+
+    def api(fn):
+        async def handler(request: Request):
+            if not allowed(request):
+                return JSONResponse({"error": "Нет доступа. Обнови страницу."}, status_code=403)
+            body: dict = {}
+            if request.method == "POST" and request.headers.get("content-type", "").startswith("application/json"):
+                try:
+                    body = await request.json()
+                except ValueError:
+                    return JSONResponse({"error": "Неверный запрос"}, status_code=400)
+                if not isinstance(body, dict):
+                    body = {}
+            try:
+                result = await fn(request, body)
+            except UserError as e:
+                return JSONResponse({"error": str(e)}, status_code=400)
+            except Exception as e:
+                log.exception("Ошибка в %s", request.url.path)
+                return JSONResponse({"error": f"Внутренняя ошибка: {e}"}, status_code=500)
+            return JSONResponse(result if result is not None else {"ok": True})
+        return handler
+
+    def cid(request: Request) -> str:
+        return request.path_params["cid"]
+
+    def quit_app() -> None:
+        stop = getattr(app.state, "stop", None)
+        if stop:
+            stop()
+
+    # ---------------------------------------------------------------- страницы
+
+    async def index(request: Request):
+        if request.headers.get("host", "") not in hosts:
+            return PlainTextResponse("Forbidden", status_code=403)
+        html = (WEB / "index.html").read_text(encoding="utf-8").replace("__TOKEN__", token)
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+    async def ping(request: Request):
+        return PlainTextResponse(f"dvoinik {__version__}")
+
+    async def events(request: Request):
+        if not allowed(request):
+            return Response(status_code=403)
+        queue = engine.bus.subscribe()
+
+        async def stream():
+            try:
+                yield "retry: 2000\n\n"
+                yield "data: " + json.dumps({"type": "state", "state": engine.state()}, ensure_ascii=False) + "\n\n"
+                while True:
+                    try:
+                        event = await asyncio.wait_for(queue.get(), timeout=15)
+                    except asyncio.TimeoutError:
+                        yield ": ping\n\n"
+                        continue
+                    yield "data: " + json.dumps(event, ensure_ascii=False, default=str) + "\n\n"
+            finally:
+                engine.bus.unsubscribe(queue)
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    # ---------------------------------------------------------------- API
+
+    async def get_state(request, body):
+        return engine.state()
+
+    async def post_settings(request, body):
+        return {"settings": await engine.update_settings(body)}
+
+    async def post_pause(request, body):
+        engine.set_paused(bool(body.get("paused")))
+        return engine.state()
+
+    async def ai_check(request, body):
+        return await engine.ai_check()
+
+    async def cc_action(request, body):
+        return {"message": engine.cc_action(request.path_params["action"])}
+
+    async def cc_status(request, body):
+        return {"cc": await engine.refresh_cc()}
+
+    async def tg_start(request, body):
+        await engine.tg.start()
+        return engine.tg.status()
+
+    async def tg_code(request, body):
+        await engine.tg.send_code(str(body.get("phone", "")))
+        return engine.tg.status()
+
+    async def tg_signin(request, body):
+        await engine.tg.sign_in(str(body.get("code", "")))
+        return engine.tg.status()
+
+    async def tg_password(request, body):
+        await engine.tg.sign_in_password(str(body.get("password", "")))
+        return engine.tg.status()
+
+    async def tg_logout(request, body):
+        await engine.tg.logout()
+        return engine.tg.status()
+
+    async def chats(request, body):
+        return {"chats": await engine.chats_list()}
+
+    async def chat_view(request, body):
+        return await engine.chat_view(cid(request))
+
+    async def chat_config(request, body):
+        return {"chat": engine.chat_config(cid(request), body)}
+
+    async def chat_suggest(request, body):
+        res = await engine.suggest(cid(request), tone_id=body.get("tone") or None, hint=str(body.get("hint") or ""),
+                                   n=int(body["n"]) if body.get("n") else None)
+        if res is None:
+            live = engine.live_public(cid(request))
+            if live.get("error"):
+                raise UserError(live["error"])
+        return {"live": engine.live_public(cid(request))}
+
+    async def chat_send(request, body):
+        messages = body.get("messages")
+        if isinstance(messages, str):
+            messages = [messages]
+        await engine.send(cid(request), messages or [])
+        return {"live": engine.live_public(cid(request))}
+
+    async def chat_dismiss(request, body):
+        engine.dismiss(cid(request))
+        return {"ok": True}
+
+    async def job_action(request, body):
+        engine.job_action(request.path_params["jid"], request.path_params["action"])
+        return {"ok": True}
+
+    async def style_get(request, body):
+        return engine.style_summary()
+
+    async def style_upload(request, body):
+        name = urllib.parse.unquote(request.headers.get("x-filename", "") or "upload.json")
+        if int(request.headers.get("content-length") or 0) > MAX_UPLOAD:
+            raise UserError("Файл больше 1 ГБ — сделай экспорт без фото и видео")
+        data = await request.body()
+        if not data:
+            raise UserError("Файл пустой")
+        return await engine.style_upload(name, data)
+
+    async def style_owner(request, body):
+        return await engine.style_owner(str(body.get("key", "")))
+
+    async def style_remove(request, body):
+        return await engine.style_remove(str(body.get("id", "")))
+
+    async def style_profile(request, body):
+        return await engine.style_profile_save(str(body.get("text", "")))
+
+    async def style_profile_build(request, body):
+        return await engine.style_profile_build()
+
+    async def style_learn(request, body):
+        engine.learn_start(body.get("chats") or [], int(body.get("limit") or 2000))
+        return {"learning": engine.learning}
+
+    async def people_list(request, body):
+        return {"people": engine.people_list()}
+
+    async def person_get(request, body):
+        fetch = request.query_params.get("fetch", "1") != "0"
+        return await engine.person_summary(request.path_params["key"], fetch=fetch)
+
+    async def person_card(request, body):
+        return await engine.person_card_save(request.path_params["key"], str(body.get("text", "")))
+
+    async def person_card_build(request, body):
+        return await engine.person_card_build(request.path_params["key"])
+
+    async def backup_get(request: Request):
+        if not allowed(request):
+            return JSONResponse({"error": "Нет доступа. Обнови страницу."}, status_code=403)
+        full = request.query_params.get("full") == "1"
+        try:
+            blob, name = await asyncio.to_thread(engine.backup, full)
+        except Exception as e:
+            log.exception("Не получилось сохранить данные в файл")
+            return JSONResponse({"error": f"Не получилось сохранить: {e}"}, status_code=500)
+        log.info("Сохранено в файл: %s (%d КБ)", name, len(blob) // 1024)
+        return Response(blob, media_type="application/zip", headers={
+            "Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+    async def restore(request, body):
+        if int(request.headers.get("content-length") or 0) > MAX_UPLOAD:
+            raise UserError("Файл больше 1 ГБ — это точно файл Двойника?")
+        data = await request.body()
+        if not data:
+            raise UserError("Файл пустой")
+        return await engine.restore(data)
+
+    async def data_open(request, body):
+        return {"path": engine.open_data_folder()}
+
+    async def migrated_ack(request, body):
+        engine.migrated_ack()
+        return {"ok": True}
+
+    async def tones_list(request, body):
+        return {"tones": engine.tones.list()}
+
+    async def tones_save(request, body):
+        engine.tones.upsert(body)
+        engine._emit_state()
+        return {"tones": engine.tones.list()}
+
+    async def tones_delete(request, body):
+        engine.tones.delete(str(body.get("id", "")))
+        engine._emit_state()
+        return {"tones": engine.tones.list()}
+
+    async def tones_reset(request, body):
+        engine.tones.reset()
+        engine._emit_state()
+        return {"tones": engine.tones.list()}
+
+    async def sandbox(request, body):
+        return await engine.sandbox(body)
+
+    async def journal(request, body):
+        return {"items": engine.journal.list(400)}
+
+    async def changelog(request, body):
+        from . import __version__
+        from .changelog import CHANGELOG
+        return {"version": __version__, "versions": CHANGELOG}
+
+    async def quit_(request, body):
+        log.info("Выключение по кнопке в интерфейсе")
+        asyncio.get_running_loop().call_later(0.3, quit_app)
+        return {"ok": True}
+
+    async def control(request: Request):
+        """Команды от значка в трее: состояние, пауза, выключение."""
+        ok = bool(CONTROL) and request.headers.get("host", "") in hosts \
+            and secrets.compare_digest(request.headers.get("x-control", ""), CONTROL)
+        if not ok:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        action = request.path_params["action"]
+        if action == "state":
+            return JSONResponse({"paused": engine.settings["paused"], "tg": engine.tg.state})
+        if action == "pause" and request.method == "POST":
+            try:
+                body = await request.json()
+            except ValueError:
+                body = {}
+            engine.set_paused(bool(body.get("paused")))
+            return JSONResponse({"paused": engine.settings["paused"]})
+        if action == "quit" and request.method == "POST":
+            log.info("Выключение из трея")
+            asyncio.get_running_loop().call_later(0.2, quit_app)
+            return JSONResponse({"ok": True})
+        return JSONResponse({"error": "unknown"}, status_code=404)
+
+    async def demo_incoming(request, body):
+        if not engine.demo:
+            raise UserError("Только в демо-режиме")
+        await engine.tg.simulate(str(body.get("chat_id")), str(body.get("text") or "привет"))
+        return {"ok": True}
+
+    def r(path: str, fn, methods=("GET",)):
+        return Route(path, api(fn), methods=list(methods))
+
+    P = ("POST",)
+    routes = [
+        Route("/", index),
+        Route("/ping", ping),
+        Route("/api/events", events),
+        r("/api/state", get_state),
+        r("/api/settings", post_settings, P),
+        r("/api/pause", post_pause, P),
+        r("/api/ai/check", ai_check, P),
+        r("/api/ai/cc/status", cc_status, P),
+        r("/api/ai/cc/{action}", cc_action, P),
+        r("/api/tg/start", tg_start, P),
+        r("/api/tg/code", tg_code, P),
+        r("/api/tg/signin", tg_signin, P),
+        r("/api/tg/password", tg_password, P),
+        r("/api/tg/logout", tg_logout, P),
+        r("/api/chats", chats),
+        r("/api/chats/{cid}", chat_view),
+        r("/api/chats/{cid}/config", chat_config, P),
+        r("/api/chats/{cid}/suggest", chat_suggest, P),
+        r("/api/chats/{cid}/send", chat_send, P),
+        r("/api/chats/{cid}/dismiss", chat_dismiss, P),
+        r("/api/jobs/{jid}/{action}", job_action, P),
+        r("/api/style", style_get),
+        r("/api/style/upload", style_upload, P),
+        r("/api/style/owner", style_owner, P),
+        r("/api/style/remove", style_remove, P),
+        r("/api/style/profile", style_profile, P),
+        r("/api/style/profile/build", style_profile_build, P),
+        r("/api/style/learn", style_learn, P),
+        r("/api/people", people_list),
+        r("/api/people/{key}", person_get),
+        r("/api/people/{key}/card", person_card, P),
+        r("/api/people/{key}/card/build", person_card_build, P),
+        Route("/api/backup", backup_get),
+        r("/api/restore", restore, P),
+        r("/api/data/open", data_open, P),
+        r("/api/migrated/ack", migrated_ack, P),
+        r("/api/tones", tones_list),
+        r("/api/tones/save", tones_save, P),
+        r("/api/tones/delete", tones_delete, P),
+        r("/api/tones/reset", tones_reset, P),
+        r("/api/sandbox", sandbox, P),
+        r("/api/journal", journal),
+        r("/api/changelog", changelog),
+        r("/api/demo/incoming", demo_incoming, P),
+        r("/api/quit", quit_, P),
+        Route("/api/control/{action}", control, methods=["GET", "POST"]),
+        Mount("/static", StaticFiles(directory=str(WEB)), name="static"),
+    ]
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        await engine.start()
+        try:
+            yield
+        finally:
+            await engine.stop()
+
+    app = Starlette(routes=routes, lifespan=lifespan)
+    return app
+
+
+async def serve(port: int, open_browser: bool = True, demo: bool = False) -> None:
+    import uvicorn
+
+    engine = Engine(demo=demo)
+    app = create_app(engine, port)
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False,
+                            lifespan="on", timeout_graceful_shutdown=2)
+    server = uvicorn.Server(config)
+    app.state.stop = lambda: setattr(server, "should_exit", True)
+    url = f"http://127.0.0.1:{port}"
+    from .config import DATA_DIR
+    server_file = DATA_DIR / "server.json"
+
+    async def announce() -> None:
+        while not server.started:
+            if server.should_exit:
+                return
+            await asyncio.sleep(0.1)
+        try:  # адрес для значка в трее и повторного запуска
+            server_file.write_text(json.dumps({"url": url, "pid": os.getpid()}), encoding="utf-8")
+        except OSError:
+            pass
+        if CONTROL:  # запущен из Dvoinik.exe: консоли нет, это пишется в журнал
+            print(f"Двойник работает: {url}" + (" (демо-режим)" if demo else ""), flush=True)
+        else:
+            print()
+            print(f"  Двойник работает: {url}" + ("  (демо-режим)" if demo else ""))
+            print("  Окно браузера откроется само. Не закрывай это окно — пока оно открыто, Двойник отвечает.")
+            print("  Остановить: Ctrl+C или просто закрыть окно.")
+            print()
+        if open_browser:
+            webbrowser.open(url)
+
+    asyncio.create_task(announce())
+    try:
+        await server.serve()
+    finally:
+        try:
+            server_file.unlink()
+        except OSError:
+            pass

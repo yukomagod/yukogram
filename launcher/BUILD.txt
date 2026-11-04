@@ -1,0 +1,13 @@
+Исходный код Dvoinik.exe (Go, без сторонних библиотек).
+
+Сборка (нужны Go 1.24+ и LLVM для ресурсов с иконкой):
+  llvm-rc -C 65001 -FO res/app.res res/app.rc
+  llvm-cvtres -machine:x64 -out:rsrc_windows_amd64.syso res/app.res
+  GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-H windowsgui -s -w" -o Dvoinik.exe .
+
+Что делает: при первом запуске скачивает официальный «встраиваемый» Python
+с python.org в общую папку %LOCALAPPDATA%\Dvoinik\runtime (один раз для всех версий),
+затем запускает app/main.py без консоли, показывает значок в трее и по команде оттуда
+ставит паузу или выключает Двойника. Данные лежат рядом с Python: %LOCALAPPDATA%\Dvoinik\data.
+Если уже работает другая версия Двойника, предлагает закрыть её (версии 1.4 и новее
+оставляют для этого файл control.json в общей папке).
