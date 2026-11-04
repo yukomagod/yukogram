@@ -11,7 +11,7 @@ import time
 import uuid
 from collections import defaultdict, deque
 
-from . import __version__, backup, claude_code, exports, llm, migrate
+from . import __version__, autostart, backup, claude_code, exports, llm, migrate
 from .brain import Brain, query_from, sandbox_history
 from .config import DATA_DIR, Chats, Journal, Settings, Tones, Usage, UserError
 from .people import RECENT_LIMIT, People
@@ -75,6 +75,7 @@ class Engine:
         self.learning: dict | None = None
         self.cc: dict = {"found": None, "logged_in": None, "path": "", "method": "", "account": ""}
         self._person_locks: dict[str, asyncio.Lock] = {}
+        self.autostart: dict = {"available": False, "reason": "", "mode": "off", "other": False}
         self.migrated = None if demo else migrate.load_info(DATA_DIR)
         if self.migrated and not self.migrated.get("journaled"):
             ver = self.migrated.get("from_version")
@@ -88,6 +89,41 @@ class Engine:
     async def start(self) -> None:
         self._spawn(self.tg.start())
         self._spawn(self.refresh_cc())
+        self._spawn(self._autostart_refresh())
+
+    # ------------------------------------------------------------------ автозапуск
+
+    async def _autostart_refresh(self) -> None:
+        if self.demo:
+            self.autostart = {"available": False, "reason": "В демо-режиме автозапуск не настраивается.",
+                              "mode": "off", "other": False}
+            return
+        try:
+            if await asyncio.to_thread(autostart.refresh):
+                log.info("Автозапуск теперь запускает эту копию Двойника: %s", autostart.exe_path())
+                self._log("info", "", "Автозапуск переключён на эту версию Двойника", autostart.exe_path())
+            self.autostart = await asyncio.to_thread(autostart.state)
+        except OSError as e:
+            log.warning("Не получилось прочитать автозапуск: %s", e)
+        self._emit_state()
+
+    async def set_autostart(self, mode: str) -> dict:
+        if self.demo:
+            raise UserError("В демо-режиме автозапуск не настраивается")
+        try:
+            res = await asyncio.to_thread(autostart.set_mode, mode)
+        except ValueError:
+            raise UserError("Неизвестный режим автозапуска")
+        except RuntimeError as e:
+            raise UserError(str(e))
+        except OSError as e:
+            raise UserError(f"Windows не дала изменить автозапуск: {e}")
+        self.autostart = {k: res[k] for k in ("available", "reason", "mode", "other")}
+        text = {"off": "Автозапуск выключен", "tray": "Автозапуск: тихо, у часов",
+                "window": "Автозапуск: с окном"}[mode]
+        self._log("info", "", text, ", ".join(res.get("removed") or []))
+        self._emit_state()
+        return res
 
     async def refresh_cc(self) -> dict:
         """Проверяет, установлен ли Claude Code и вошёл ли он в аккаунт (для ИИ по подписке)."""
@@ -139,6 +175,7 @@ class Engine:
             "windows": os.name == "nt",
             "learning": self.learning,
             "data_dir": str(DATA_DIR),
+            "autostart": self.autostart,
             "migrated": self._migrated_public(),
         }
 

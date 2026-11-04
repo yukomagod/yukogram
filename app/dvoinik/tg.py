@@ -70,6 +70,8 @@ def _flood(e) -> UserError:
 class TG:
     """Обёртка над Telethon. on_message(info, msg) вызывается на каждое новое сообщение."""
 
+    CONNECT_TIMEOUT = 45  # сек на подключение, дальше — повтор позже
+
     def __init__(self, settings, on_message, on_status) -> None:
         self.settings = settings
         self.on_message = on_message
@@ -82,6 +84,8 @@ class TG:
         self._chats: dict[str, dict] = {}  # id → {name, kind, entity}
         self._dialogs_cache: tuple[float, list] = (0.0, [])
         self._start_lock = asyncio.Lock()
+        self._retry_task: asyncio.Task | None = None
+        self._retry_n = 0
 
     # ---- состояние ----
 
@@ -106,9 +110,31 @@ class TG:
 
     # ---- запуск и вход ----
 
-    async def start(self) -> None:
+    async def start(self, retry: bool = False) -> None:
+        if not retry:
+            self._retry_n = 0  # запуск вручную — счёт попыток заново
         async with self._start_lock:
             await self._start()
+
+    def _cancel_retry(self) -> None:
+        t = self._retry_task
+        if t is not None and t is not asyncio.current_task() and not t.done():
+            t.cancel()
+        self._retry_task = None
+
+    def _schedule_retry(self) -> int:
+        """Нет сети (например, компьютер только включился) — пробуем снова сами, всё реже."""
+        delay = min(120, 10 * 2 ** min(self._retry_n, 4))
+        self._retry_n += 1
+        self._cancel_retry()
+
+        async def later() -> None:
+            await asyncio.sleep(delay)
+            if self.state == "error" and self._retry_task is asyncio.current_task():
+                self._retry_task = None
+                await self.start(retry=True)
+        self._retry_task = asyncio.create_task(later())
+        return delay
 
     async def _start(self) -> None:
         api_id = str(self.settings["tg_api_id"]).strip()
@@ -129,6 +155,8 @@ class TG:
                 str(data_path("telegram")), int(api_id), api_hash,
                 device_model="Двойник (ПК)", system_version=f"{platform.system()} {platform.release()}".strip(),
                 app_version=f"Dvoinik {__version__}", lang_code="ru", system_lang_code="ru", flood_sleep_threshold=30,
+                # связь пропала (сон, смена сети) — переподключаться без ограничения попыток
+                connection_retries=None, retry_delay=5, auto_reconnect=True,
             )
         except Exception as e:  # файл входа повреждён — откладываем его, чтобы можно было войти заново
             log.warning("Файл входа в Telegram не читается: %s", e)
@@ -141,11 +169,12 @@ class TG:
             self._set("error", "Файл входа в Telegram повреждён. Нажми «Попробовать снова» и войди заново.")
             return
         try:
-            await asyncio.wait_for(self.client.connect(), timeout=45)
+            await asyncio.wait_for(self.client.connect(), timeout=self.CONNECT_TIMEOUT)
             authorized = await self.client.is_user_authorized()
-        except (asyncio.TimeoutError, TimeoutError):
-            log.warning("Telegram connect timeout")
-            self._set("error", "Telegram не отвечает — проверь интернет и попробуй снова")
+        except (asyncio.TimeoutError, TimeoutError, ConnectionError, OSError) as e:
+            log.warning("Telegram connect failed: %s", str(e) or type(e).__name__)
+            delay = self._schedule_retry()
+            self._set("error", f"Нет связи с Telegram — проверь интернет. Двойник попробует снова сам через {delay} сек.")
             return
         except Exception as e:
             log.warning("Telegram connect failed: %s", e)
@@ -157,6 +186,7 @@ class TG:
             self._set("need_phone")
 
     async def stop(self) -> None:
+        self._cancel_retry()
         if self.client is not None:
             try:
                 await self.client.disconnect()
@@ -170,6 +200,7 @@ class TG:
         me = await self.client.get_me()
         self.me = {"id": me.id, "name": _name(me), "username": me.username or ""}
         self.client.add_event_handler(self._on_new, events.NewMessage())
+        self._retry_n = 0
         try:
             await self.dialogs(force=True)
         except Exception:

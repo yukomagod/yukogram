@@ -1020,6 +1020,17 @@ function transferHtml() {
   </section>`;
 }
 
+const AUTOSTART = [['off', 'Не запускать'], ['tray', 'У часов, без окна'], ['window', 'С окном']];
+function autostartHtml() {
+  const a = S.state.autostart || {};
+  if (!a.available) return field('autostart', 'Запускать вместе с Windows', `<span class="muted">${esc(a.reason || 'Недоступно')}</span>`);
+  const seg = `<div class="seg" role="group" aria-label="Автозапуск">${AUTOSTART.map(([v, n]) => `<button class="${a.mode === v ? 'on' : ''}" data-act="set-autostart" data-v="${v}" aria-pressed="${a.mode === v}">${n}</button>`).join('')}</div>`;
+  const help = a.mode === 'tray' ? 'Когда ты входишь в Windows, Двойник тихо запускается у часов и сразу отвечает. Окно — по щелчку на значке.'
+    : a.mode === 'window' ? 'Когда ты входишь в Windows, Двойник запускается и сразу открывает окно.'
+      : 'Сейчас Двойник запускается, только когда ты сам открываешь Dvoinik.exe.';
+  return field('autostart', 'Запускать вместе с Windows', seg, help + (a.other ? ' Сейчас автозапуск указывает на другую копию Двойника — выбери режим ещё раз, чтобы запускалась эта.' : ''));
+}
+
 const dataDirHtml = () => `<div class="datadir"><span class="lbl">Папка с данными</span><code>${esc(S.state.data_dir || '')}</code><button class="btn small" data-act="data-open">Открыть</button></div>`;
 
 function ownerHtml(s) {
@@ -1167,6 +1178,7 @@ const HELP_TIPS = [
   ['Собеседник', 'Кнопка «Собеседник» в чате: как ты пишешь именно этому человеку, как пишет он и его карточка. Двойник учитывает это в каждом ответе, а над вариантами пишет, что учёл.'],
   ['Спор и перепалка', 'Режимы «Переспорить» и «Перепалка» — внизу чата или в списке режимов. Двойник разбирает, где собеседник неправ, ищет, что он писал раньше, и предлагает ходы разными тактиками. В споре он никогда не отвечает сам.'],
   ['Новая версия', 'Стиль, настройки и вход в Telegram хранятся в общей папке и подхватываются новой версией сами. На другой компьютер — «Мой стиль» → «Сохранить стиль в файл».'],
+  ['Автозапуск', 'Настройки → Программа → «Запускать вместе с Windows»: не запускать, тихо у часов или с окном.'],
   ['Значок у часов', 'Щелчок — открыть окно Двойника. Правая кнопка — пауза авто-ответов, «Открыть в браузере» и выключение. Крестик в окне Двойника его не выключает.'],
   ['Если что-то не так', 'Загляни в «Журнал». Подробный журнал программы — файлы log.txt и console.log в папке с данными: Настройки → Программа → «Открыть».'],
 ];
@@ -1266,6 +1278,7 @@ function renderSettings() {
 
     <section class="sec" id="sec-app"><h2>Программа</h2>
       <p class="hint">Пока Двойник включён, он живёт в трее — значок у часов. ${NATIVE() ? 'Окно можно закрыть крестиком: Двойник продолжит отвечать. ' : ''}Выключить можно там или здесь. Снова включить — запустить Dvoinik.exe.</p>
+      ${autostartHtml()}
       ${NATIVE() ? '<div class="actions"><button class="btn" data-act="open-browser">Открыть в браузере</button></div>' : ''}
       ${dataDirHtml()}
       <p class="help">Здесь стиль, настройки, вход в Telegram и журналы. Новые версии Двойника берут данные отсюда сами. Удалить Двойника полностью — удалить папку программы и эту папку.</p>
@@ -1653,6 +1666,13 @@ const ACT = {
   },
   'backup-style': (a) => { location.href = a.href; toast('Сохраняю стиль в файл — он появится в папке «Загрузки»'); },
   'open-browser': () => { if (window.dvOpen) window.dvOpen(location.origin + '/'); },
+  'set-autostart': (a) => run(async () => {
+    const r = await api('/api/autostart', { mode: a.dataset.v });
+    S.state.autostart = { available: r.available, reason: r.reason, mode: r.mode, other: r.other };
+    if (S.page === 'settings') renderSettings();
+    const msg = { off: 'Автозапуск выключен', tray: 'Готово: Двойник будет тихо запускаться у часов вместе с Windows', window: 'Готово: Двойник будет запускаться вместе с Windows и открывать окно' }[r.mode];
+    toast(msg + (r.removed && r.removed.length ? '. Старый ярлык из папки автозагрузки убран — теперь автозапуск настраивается здесь.' : ''), '', 6000);
+  }),
   'backup-full': (a) => { location.href = a.href; toast('Сохраняю всё в файл. Храни его как пароль — в нём вход в Telegram.', '', 6000); },
   'data-open': () => run(async () => { const r = await api('/api/data/open', {}); toast('Открыл папку: ' + r.path); }),
 

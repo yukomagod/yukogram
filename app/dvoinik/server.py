@@ -246,6 +246,9 @@ def create_app(engine: Engine, port: int) -> Starlette:
             raise UserError("Файл пустой")
         return await engine.restore(data)
 
+    async def autostart_set(request, body):
+        return await engine.set_autostart(str(body.get("mode", "")))
+
     async def data_open(request, body):
         return {"path": engine.open_data_folder()}
 
@@ -355,6 +358,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         Route("/api/backup", backup_get),
         r("/api/restore", restore, P),
         r("/api/data/open", data_open, P),
+        r("/api/autostart", autostart_set, P),
         r("/api/migrated/ack", migrated_ack, P),
         r("/api/tones", tones_list),
         r("/api/tones/save", tones_save, P),

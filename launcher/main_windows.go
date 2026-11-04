@@ -66,7 +66,7 @@ func main() {
 		msgBox("Не получилось создать значок в трее: "+err.Error(), true)
 		return
 	}
-	h := &host{base: base, exeDir: exeDir, tray: t, pyArgs: pyArgs, trayOnly: trayOnly, browserOnly: browserOnly}
+	h := &host{base: base, exe: exe, exeDir: exeDir, tray: t, pyArgs: pyArgs, trayOnly: trayOnly, browserOnly: browserOnly}
 	h.win = newAppWindow(base, t)
 	t.onOpen = h.openUI
 	t.onBrowser = func() {
@@ -142,6 +142,7 @@ func showRunning(base string) {
 
 type host struct {
 	base        string
+	exe         string // путь к Dvoinik.exe — для автозапуска вместе с Windows
 	exeDir      string
 	pyArgs      []string
 	trayOnly    bool
@@ -191,7 +192,7 @@ func (h *host) run() {
 	cmd := exec.Command(py, args...)
 	cmd.Dir = filepath.Join(h.exeDir, "app")
 	cmd.Env = append(cleanEnv(os.Environ()),
-		"DVOINIK_DATA="+data, "DVOINIK_CONTROL="+h.secret, "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8")
+		"DVOINIK_DATA="+data, "DVOINIK_CONTROL="+h.secret, "DVOINIK_EXE="+h.exe, "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8")
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
 	if err := cmd.Start(); err != nil {
