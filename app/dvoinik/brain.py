@@ -39,7 +39,7 @@ SYSTEM_TEMPLATE = """Ты — «Двойник». Ты пишешь сообще
 7. Не копируй его старые сообщения дословно, кроме коротких устойчивых словечек.
 8. Учитывай время суток и паузы в переписке.
 9. needs_you=true, если: нужно решить что-то за него (встреча, время, деньги, одолжение, обещание); спрашивают то, чего ты не можешь знать; разговор серьёзный или тяжёлый (ссора, горе, признание, важная новость); главное — в голосовом, фото или видео, которых ты не видишь; пишет незнакомец, спамер или что-то подозрительное. В needs_you_reason — коротко, по-русски, почему.
-10. Учитывай собеседника. Если в запросе есть блок <person> — там видно, как он пишет именно этому человеку: если здесь он пишет иначе, чем обычно (короче, без мата, на «вы», другие словечки), держись манеры этого чата, она важнее общего портрета. Подстраивайся под настроение и темп собеседника в последних сообщениях: торопится — короче, расстроен — без шуток. В "considered" — одна короткая фраза по-русски: что ты учёл о собеседнике.
+10. Учитывай, какой человек собеседник. Если в запросе есть блок <person> — там его портрет: характер, что для него важно, чем он живёт, на что обижается, что любит и не любит. Решай, что и как сказать, исходя из того, кто он: обидчивому — без резких подколов, тому, кто ценит прямоту, — без увиливаний, тому, кто переживает, — поддержка, а не отмашка; вспоминай его интересы и обстоятельства, если к месту. Человек один и тот же в личке и в группах: что он писал в группе — это тоже он, но в группе собеседников несколько, и у каждого участника свой характер — отвечай тому, кто обратился, с оглядкой на то, какой это человек, и помни, что группу читают все. Манера письма при этом остаётся твоей — из общего портрета стиля, а не из того, как ты раньше писал именно этому человеку. Подстраивайся под настроение и темп собеседника в последних сообщениях: торопится — короче, расстроен — без шуток. В "considered" — одна короткая фраза по-русски: что ты учёл о том, какой это человек.
 
 Формат ответа — только JSON, без пояснений и без ```:
 {{"variants":[{{"label":"1–3 слова о подходе","messages":["сообщение 1","сообщение 2"],"why":"одно предложение: почему такой ответ"}}],"considered":"что учёл о собеседнике","needs_you":false,"needs_you_reason":""}}"""
@@ -50,30 +50,33 @@ ARGUE_RULES = """Это спор или словесная перепалка, �
 needs_you=true — только если речь о деньгах, встречах или обещаниях, если звучат угрозы или если это уже не игра, а настоящая ссора с близким человеком (тогда мягко скажи об этом в needs_you_reason).
 Добавь в JSON поле "weak_points" — список из 1–3 коротких пунктов по-русски: слабые места в словах собеседника."""
 
-PERSON_SYSTEM = ("Ты внимательно читаешь переписку и коротко описываешь собеседника и отношения с ним — так, "
-                 "чтобы владелец аккаунта мог отвечать этому человеку естественно, как обычно.")
+PERSON_SYSTEM = ("Ты внимательный психолог. По переписке ты коротко описываешь, что за человек собеседник: "
+                 "его характер, ценности и обстоятельства — так, чтобы владелец аккаунта понимал, с кем говорит. "
+                 "Тебя интересует сам человек, а не то, как с ним переписывается владелец.")
 
 PERSON_TEMPLATE = """Ниже — переписка владельца аккаунта (строки «Я:») {who}.
 
 <chat>
 {chat}
 </chat>
-
+{groups}
 {task}
 Не выдумывай: только то, что видно из переписки. Не пиши телефоны, адреса, пароли, номера карт и документов. Без вступления — сразу список."""
 
-PERSON_TASK_PRIVATE = """Составь по-русски короткую карточку собеседника: она поможет отвечать ему от лица владельца так, как ответил бы он сам. Коротким списком «— …», до 12 пунктов:
-— кто он(а) для владельца и насколько они близки — только если это видно;
-— как они общаются: на «ты» или на «вы», тон, подколы, общие шутки, прозвища, как владелец к нему обращается;
-— о чём обычно говорят, общие дела и планы;
-— что важно помнить о собеседнике: интересы, обстоятельства, о чём он просил;
-— как с ним лучше не общаться."""
+PERSON_TASK_PRIVATE = """Составь по-русски короткую карточку собеседника — портрет того, какой это человек. Опирайся на его собственные сообщения: что он пишет, о чём, как реагирует. Сообщения владельца — только чтобы понять контекст. Коротким списком «— …», до 12 пунктов:
+— кто он(а): возраст, занятие, роль в жизни владельца (друг, коллега, родственник) — только если это видно;
+— характер и темперамент: спокойный или вспыльчивый, весёлый или серьёзный, открытый или закрытый, обидчивый ли, как относится к шуткам и критике;
+— что для него важно: ценности, интересы, увлечения, чем живёт сейчас, его заботы и обстоятельства;
+— как он себя ведёт: как реагирует на отказ, на плохие новости, в споре; чего ждёт от собеседника (внимания, поддержки, конкретики, юмора);
+— что его радует, а что задевает или раздражает — больные темы;
+— что о нём важно помнить, чтобы отвечать ему по-человечески.
+Не описывай, как владелец пишет этому человеку (длину сообщений, его словечки, тон, «ты» или «вы») — только самого собеседника."""
 
-PERSON_TASK_GROUP = """Составь по-русски короткую карточку этой группы: она поможет отвечать в ней от лица владельца так, как ответил бы он сам. Коротким списком «— …», до 12 пунктов:
-— что это за группа и кто в ней для владельца (по именам) — только если это видно;
-— как здесь принято общаться и как пишет владелец: тон, «ты» или «вы», шутки;
-— о чём обычно говорят, общие дела;
-— кому и как владелец обычно отвечает, а где обычно молчит."""
+PERSON_TASK_GROUP = """Составь по-русски короткую карточку этой группы — кто в ней и что это за люди. Опирайся на сообщения участников. Коротким списком «— …», до 12 пунктов:
+— что это за группа и зачем она;
+— самые заметные участники (по именам): какой у каждого характер, чем он живёт, что для него важно, на что обижается;
+— какая здесь атмосфера: дружеская, деловая, напряжённая; что здесь ценят и что не принято.
+Не описывай, как пишет владелец, — только саму группу и её участников."""
 
 PROFILE_SYSTEM = ("Ты — внимательный лингвист. Ты описываешь манеру письма человека в мессенджере "
                   "так точно, чтобы другой человек мог писать неотличимо от него.")
@@ -205,19 +208,19 @@ def query_from(history: list[dict]) -> str:
 
 
 def person_block(ctx: dict) -> str:
-    """Всё, что Двойник знает о собеседнике, — для запроса к ИИ."""
+    """Что Двойник знает о том, какой человек собеседник, — для запроса к ИИ.
+
+    Только о самом собеседнике: его портрет, как пишет он, что говорил раньше. То, как владелец
+    обычно пишет этому человеку, сюда намеренно не попадает — манера берётся из общего портрета стиля.
+    """
     parts = []
     if ctx.get("card"):
-        parts.append("Карточка собеседника (что важно о нём знать):\n" + ctx["card"].strip())
-    if ctx.get("lines"):
-        vs = ", по сравнению с другими чатами" if ctx.get("compared") else ""
-        parts.append(f"Как он пишет в этом чате (по {ctx.get('n', 0)} его сообщениям здесь){vs}:\n"
-                     + "\n".join("— " + x for x in ctx["lines"]))
-    if ctx.get("words"):
-        label = "Словечки именно этого чата" if ctx.get("words_kind") == "distinct" else "Частые слова в этом чате"
-        parts.append(f"{label}: {', '.join(ctx['words'])}.")
+        parts.append("Какой это человек (портрет собеседника):\n" + ctx["card"].strip())
     if ctx.get("their"):
         parts.append("Как пишет сам собеседник:\n" + "\n".join("— " + x for x in ctx["their"]))
+    if ctx.get("groups"):
+        parts.append("Что он недавно писал в общих группах (это тот же человек, просто в другом чате):\n"
+                     + groups_text(ctx["groups"]))
     quotes = ctx.get("quotes") or []
     if quotes:
         lines = []
@@ -226,20 +229,39 @@ def person_block(ctx: dict) -> str:
             lines.append(f"[{d:%d.%m.%y}] {q.get('who') or ctx.get('name') or 'Собеседник'}: {q['text']}")
         parts.append("Что собеседник раньше писал на эту тему (если сейчас он говорит обратное — можно поймать "
                      "его на слове, коротко процитировав):\n<their_earlier>\n" + "\n".join(lines) + "\n</their_earlier>")
-    sender = ctx.get("sender")
-    if sender and sender.get("card"):
-        parts.append(f"Последнее сообщение написал(а) {sender.get('name') or 'участник'}. Что о нём(ней) известно:\n"
-                     + sender["card"].strip())
-    if not parts and not ctx.get("examples"):
+    members = ctx.get("members") or []
+    if members:
+        lines = []
+        for p in members:
+            about = []
+            if p.get("note"):
+                about.append(f"кто это для него (он сам написал): {p['note'].strip()}")
+            if p.get("card"):
+                about.append(p["card"].strip())
+            mark = (" — ему(ей) он сейчас отвечает" if p.get("target")
+                    else " — последнее сообщение в чате от него(неё)" if p.get("last") else "")
+            lines.append(f"{p.get('name') or 'Участник'}{mark}:\n" + ("\n".join(about) or "(пока ничего не известно)"))
+        parts.append("Участники этой группы — те же люди, что и в личке. Что известно о каждом:\n\n"
+                     + "\n\n".join(lines))
+    if not parts:
         return ""
-    block = "О собеседнике:\n<person>\n" + ("\n\n".join(parts) or "(пока мало данных)") + "\n</person>"
-    if ctx.get("examples"):
-        block += ("\n\nКак он раньше отвечал именно в этом чате:\n<person_examples>\n"
-                  + format_pairs(ctx["examples"], max_ctx=2, with_chat=False) + "\n</person_examples>")
-    return block
+    return "О собеседнике — какой это человек:\n<person>\n" + "\n\n".join(parts) + "\n</person>"
 
 
-def card_chat_text(msgs: list[dict], is_me, max_chars: int = 30000) -> str:
+def groups_text(msgs: list[dict], max_chars: int = 30000) -> str:
+    """Сообщения человека из общих групп — самые свежие, не длиннее max_chars."""
+    lines, total = [], 0
+    for m in reversed(msgs):
+        d = dt.datetime.fromtimestamp(m.get("t") or 0)
+        line = f"[{d:%d.%m.%y}, группа «{m.get('chat') or '?'}»] {' '.join(m['text'].split())[:500]}"
+        if total + len(line) > max_chars:
+            break
+        lines.append(line)
+        total += len(line) + 1
+    return "\n".join(reversed(lines))
+
+
+def card_chat_text(msgs: list[dict], is_me, max_chars: int = 90000) -> str:
     """Переписка для карточки собеседника: самые свежие сообщения, не длиннее max_chars."""
     lines, total = [], 0
     for m in reversed(msgs):
@@ -293,7 +315,7 @@ class Brain:
 
     def _reply_prompt(self, *, chat_title: str, chat_kind: str, note: str, history: list[dict],
                       similar: list[dict], tone: dict, hint: str, n: int, for_auto: bool,
-                      person: dict | None = None) -> str:
+                      person: dict | None = None, target: dict | None = None) -> str:
         now = dt.datetime.now()
         parts = [f"Сейчас: {WEEKDAYS[now.weekday()]}, {now:%d.%m}, {now:%H:%M}.",
                  f"Чат: {chat_title} ({'личная переписка' if chat_kind == 'private' else 'группа'})."]
@@ -303,7 +325,7 @@ class Brain:
         if block:
             parts.append(block)
         if similar:
-            where = "других его переписок" if block else "его переписок"
+            where = "других его переписок" if person and person.get("exclude") else "его переписок"
             parts.append(f"Похожие ситуации из {where} — как он реагировал:\n<similar>\n"
                          + format_pairs(similar) + "\n</similar>")
         parts.append("Переписка, на которую нужно ответить (старые сверху, новые снизу; «Я» — это он):\n<chat>\n"
@@ -312,9 +334,17 @@ class Brain:
         if hint.strip():
             parts.append(f"Что он хочет сказать по смыслу: «{hint.strip()}». Передай именно этот смысл — "
                          "его словами и в его манере.")
-        if chat_kind == "group":
+        if chat_kind == "group" and target:
+            d = dt.datetime.fromtimestamp(target["t"])
+            who = target.get("who") or "участник"
+            parts.append(f"Это группа, и он сам выбрал, кому отвечать: {who} — на сообщение "
+                         f"[{d:%H:%M}] «{msg_text(target) or '[вложение]'}». Отвечай именно этому человеку и именно "
+                         "на это сообщение (даже если после него писали другие): обращайся к нему(ней), а не ко всей "
+                         "группе, и учитывай, какой это человек (его портрет — в блоке <person>). Ответ уйдёт как "
+                         "reply на это сообщение, поэтому повторять, кому он, не обязательно.")
+        elif chat_kind == "group":
             parts.append("Это группа: отвечай тому, кто обратился к нему.")
-        if history and history[-1].get("out"):
+        if history and history[-1].get("out") and not target:
             parts.append("Последнее сообщение в переписке — его собственное. Предложи естественное продолжение.")
         if tone.get("argue"):
             parts.append(ARGUE_RULES)
@@ -343,12 +373,15 @@ class Brain:
 
     async def generate(self, *, chat_title: str, chat_kind: str, note: str, history: list[dict], tone: dict,
                        hint: str = "", n: int = 3, for_auto: bool = False, effort: str | None = None,
-                       person: dict | None = None) -> dict:
-        query = query_from(history)
+                       person: dict | None = None, target: dict | None = None) -> dict:
+        query = msg_text(target) if target else query_from(history)
+        # С учётом собеседника похожие ситуации берутся из других чатов: ответ строится на том, какой он
+        # человек, а не на том, как ты привык писать именно ему.
         exclude = set((person or {}).get("exclude") or ())
-        similar = self.style.similar(query, "" if exclude else chat_title, k=10 if person else 12, exclude=exclude)
+        similar = self.style.similar(query, "" if person else chat_title, k=12, exclude=exclude)
         user = self._reply_prompt(chat_title=chat_title, chat_kind=chat_kind, note=note, history=history,
-                                  similar=similar, tone=tone, hint=hint, n=n, for_auto=for_auto, person=person)
+                                  similar=similar, tone=tone, hint=hint, n=n, for_auto=for_auto, person=person,
+                                  target=target)
         system = self.system_prompt()
         text, usage, model, used = await llm.complete(self.settings, system, user, "reply", effort)
         cost = self.usage.add(model, usage)
@@ -376,13 +409,17 @@ class Brain:
         result["effort_requested"] = llm.pick_effort(self.settings, "reply", effort)
         return result
 
-    async def build_card(self, *, name: str, kind: str, msgs: list[dict]) -> str:
-        """Карточка собеседника по переписке с ним."""
+    async def build_card(self, *, name: str, kind: str, msgs: list[dict], group_msgs: list[dict] | None = None) -> str:
+        """Карточка собеседника по переписке с ним (и по тому, что он писал в общих группах)."""
         chat = card_chat_text(msgs, self.style.is_me)
-        if not chat.strip():
+        groups = groups_text(group_msgs or [])
+        if not chat.strip() and not groups:
             raise UserError("С этим человеком пока нет переписки — карточку не из чего составить")
         who = f"с человеком «{name}»" if kind == "private" else f"в группе «{name}» (участники подписаны именами)"
-        user = PERSON_TEMPLATE.format(who=who, chat=chat,
+        groups_block = ("\nА это сообщения того же человека из общих с владельцем групп — он там тот же самый, "
+                        "используй их наравне с личной перепиской:\n<in_groups>\n" + groups + "\n</in_groups>\n"
+                        ) if groups else ""
+        user = PERSON_TEMPLATE.format(who=who, chat=chat or "(в личке пока пусто)", groups=groups_block,
                                       task=PERSON_TASK_PRIVATE if kind == "private" else PERSON_TASK_GROUP)
         text, usage, model, _ = await llm.complete(self.settings, PERSON_SYSTEM, user, "profile")
         self.usage.add(model, usage)

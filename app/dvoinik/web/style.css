@@ -432,3 +432,8 @@ details.how p { color: var(--muted); font-size: 13px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Группа: кому ответить */
+.to-pick label { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); min-width: 0; }
+.to-pick select { width: auto; max-width: 340px; padding: 4px 8px; font-size: 13px; min-width: 0; }
+@media (max-width: 700px) { .to-pick select { max-width: 200px; } }

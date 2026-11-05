@@ -13,9 +13,20 @@ import time
 from .config import data_path, load_json, save_json
 from .style import MIN_MINE, StyleModel, analyze_chat
 
-RECENT_LIMIT = 400        # сколько последних сообщений чата смотреть, если он не выучен
+RECENT_LIMIT = 1500       # сколько последних сообщений чата смотреть, если он не выучен
 RECENT_TTL = 3 * 3600     # через сколько секунд скачать их заново
 CARD_MAX = 4000
+
+
+def user_id(value) -> str:
+    """id человека в Telegram: «user123» из экспорта и «123» из Telegram — один и тот же человек.
+
+    В личке id чата совпадает с id собеседника, поэтому по нему же находятся его сообщения в группах.
+    """
+    s = str(value or "").strip()
+    if s.startswith("user"):
+        s = s[4:]
+    return s if s.isdigit() and s != "0" else ""
 
 
 def _merge(sources: list[dict]) -> list[dict]:
@@ -38,6 +49,7 @@ class People:
         self.cards: dict[str, dict] = self._load()
         self._recent: dict[str, tuple[float, list]] = {}
         self._models: dict[str, tuple[tuple, dict]] = {}
+        self._groups: dict[str, tuple[tuple, list]] = {}
         self._lock = threading.Lock()
 
     def _load(self) -> dict:
@@ -84,6 +96,34 @@ class People:
     def set_recent(self, key: str, messages: list[dict]) -> None:
         self._recent[str(key)] = (time.time(), list(messages or []))
 
+    def group_messages(self, key: str) -> list[dict]:
+        """Что этот человек писал в общих группах (по выученным перепискам): он там тот же, что и в личке.
+
+        Каждое сообщение — {"t", "chat", "text"}, старые сверху.
+        """
+        uid = user_id(key)
+        if not uid:
+            return []
+        ver = ("groups", self.style.version)
+        with self._lock:
+            cached = self._groups.get(uid)
+        if cached and cached[0] == ver:
+            return cached[1]
+        out = []
+        for s in list(self.style.sources.values()):
+            if s.get("kind") != "group":
+                continue
+            for m in s.get("messages") or []:
+                if user_id(m.get("fid")) != uid or m.get("fwd"):
+                    continue
+                text = (m.get("text") or "").strip()
+                if text:
+                    out.append({"t": m.get("t") or 0, "chat": s.get("title", ""), "text": text})
+        out.sort(key=lambda m: m["t"])
+        with self._lock:
+            self._groups[uid] = (ver, out)
+        return out
+
     def messages(self, key: str) -> tuple[list[dict], str, list[str]]:
         """Вся известная переписка с этим чатом, откуда она и из каких выученных источников."""
         key = str(key)
@@ -123,6 +163,9 @@ class People:
         out = {"key": key, "name": name, "kind": kind, "note": note, "origin": "none", "count": 0, "mine": 0,
                "since": 0, "enough": False, "compared": False, "lines": [], "their": [], "words": [],
                "words_kind": "top", "min_mine": MIN_MINE, **self.card_info(key)}
+        if kind == "private":
+            gm = self.group_messages(key)
+            out.update(group_count=len(gm), group_chats=sorted({m["chat"] for m in gm if m["chat"]})[:8])
         if pm:
             out.update(origin=pm["origin"], count=pm["count"], mine=pm["mine"], since=pm["since"],
                        enough=pm["enough"], compared=pm["compared"], lines=pm["lines"], their=pm["their_lines"],

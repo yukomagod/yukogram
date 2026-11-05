@@ -76,9 +76,10 @@ DEFAULTS: dict = {
     # Подсказки
     "variants": 3,
     "auto_suggest": True,       # сразу предлагать варианты на новое сообщение
-    "history_len": 30,          # сколько последних сообщений чата видит ИИ
+    "history_len": 80,          # сколько последних сообщений чата видит ИИ (твоих и собеседников)
+    "settings_rev": 0,          # версия настроек — для разовых обновлений старых значений
     "style_polish": True,       # подгонять точки/заглавные под твои привычки
-    "consider_person": True,    # учитывать, как ты пишешь именно этому собеседнику
+    "consider_person": True,    # учитывать, какой человек собеседник (его карточку и то, как он пишет)
     # Авто
     "wait_typing": 8,           # сек ждать, пока собеседник допишет
     "auto_delay_min": 15,
@@ -102,7 +103,7 @@ SECRET_KEYS = ("anthropic_key", "openai_key", "tg_api_hash")
 
 LIMITS = {
     "variants": (1, 5),
-    "history_len": (6, 100),
+    "history_len": (6, 300),
     "wait_typing": (0, 120),
     "auto_delay_min": (0, 3600),
     "auto_delay_max": (0, 3600),
@@ -139,6 +140,12 @@ class Settings:
         if not isinstance(saved, dict):
             saved = {}
         self.data = {**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}}
+        if saved and int(self.data.get("settings_rev") or 0) < 1:
+            # 1.9.0: ИИ видит больше сообщений чата — старое значение по умолчанию (30) поднимаем
+            if self.data.get("history_len") == 30:
+                self.data["history_len"] = DEFAULTS["history_len"]
+            self.data["settings_rev"] = 1
+            save_json(self.file, self.data)
 
     def reload(self) -> None:
         self.__init__()

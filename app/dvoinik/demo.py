@@ -15,9 +15,13 @@ from . import exports
 _NOW = time.time()
 
 
+# id людей в демо: в личке id чата совпадает с id человека — так Двойник узнаёт его и в группах
+_UIDS = {"Аня": "101", "Макс": "102", "Мама": "103", "Ирина Петровна": "201", "Артём": "202"}
+
+
 def _m(i: int, out: bool, mins_ago: float, text: str, who: str = "", media: str = "", emoji: str = "") -> dict:
     return {"id": i, "out": out, "t": int(_NOW - mins_ago * 60), "who": "" if out else who, "text": text,
-            "media": media, "emoji": emoji, "fwd": False}
+            "media": media, "emoji": emoji, "fwd": False, "sid": "" if out else _UIDS.get(who, "")}
 
 
 def _chat(name: str, kind: str, script: list[tuple]) -> dict:
@@ -94,6 +98,16 @@ def _seed() -> dict:
             (1 * D - 5, "я", "У охраны, я вчера отдавал."),
             (200, "Ирина Петровна", "кто завтра может выйти вместо Димы?"), (190, "Артём", "я не могу"),
         ]),
+        "-1005": _chat("Друзья", "group", [
+            (4 * D, a, "народ, кто в субботу на шашлыки? я всё организую!!"), (4 * D - 3, mx, "я"),
+            (4 * D - 4, "я", "я тоже)"), (4 * D - 6, a, "ура! тогда беру мангал и плед"),
+            (4 * D - 30, a, "только давайте в этот раз никто не сольётся в последний момент, пожалуйста"),
+            (2 * D, mx, "кто опять сливается с субботы? честно скажите"),
+            (2 * D - 5, a, "я немного расстроилась, если честно, я же всё подготовила"),
+            (2 * D - 7, mx, "аня не грусти, я буду точно"), (2 * D - 9, "я", "я тоже буду)"),
+            (400, a, "мне сегодня наконец ответили с новой работы, взяли!!"), (395, mx, "красава"),
+            (390, "я", "поздравляю!)"),
+        ]),
     }
 
 
@@ -156,7 +170,8 @@ class DemoTG:
     async def history(self, cid: str, limit: int = 30) -> list[dict]:
         return [dict(m) for m in self._chats[str(cid)]["msgs"][-limit:]]
 
-    async def send(self, cid: str, messages: list[str], typing: bool = False, mark_read: bool = True) -> list[dict]:
+    async def send(self, cid: str, messages: list[str], typing: bool = False, mark_read: bool = True,
+                   reply_to: int | None = None) -> list[dict]:
         sent = []
         for text in messages:
             if typing:
@@ -168,18 +183,18 @@ class DemoTG:
             sent.append(m)
         return sent
 
-    async def learning_source(self, cid: str, limit: int) -> dict | None:
+    async def learning_source(self, cid: str, limit: int | None, progress=None) -> dict | None:
         c = self._chats[str(cid)]
-        msgs = [{"t": m["t"], "from": "Я" if m["out"] else m["who"], "fid": "me" if m["out"] else "x",
+        msgs = [{"t": m["t"], "from": "Я" if m["out"] else m["who"], "fid": "me" if m["out"] else (m.get("sid") or "x"),
                  "me": m["out"], "text": m["text"], "media": m["media"], "emoji": m["emoji"], "fwd": False}
                 for m in c["msgs"]]
-        return exports.make_source(c["name"], c["kind"], msgs[-limit:], "telegram", key=f"demo|{cid}", peer=str(cid))
+        return exports.make_source(c["name"], c["kind"], msgs[-limit:] if limit else msgs, "telegram", key=f"demo|{cid}", peer=str(cid))
 
     def demo_sources(self) -> list[dict]:
         """Демо: как будто ты уже выучил стиль по всем этим чатам."""
         out = []
         for cid, c in self._chats.items():
-            msgs = [{"t": m["t"], "from": "Я" if m["out"] else m["who"], "fid": "me" if m["out"] else "x",
+            msgs = [{"t": m["t"], "from": "Я" if m["out"] else m["who"], "fid": "me" if m["out"] else (m.get("sid") or "x"),
                      "me": m["out"], "text": m["text"], "media": m["media"], "emoji": m["emoji"], "fwd": False}
                     for m in c["msgs"]]
             out.append(exports.make_source(c["name"], c["kind"], msgs, "telegram", key=f"demo|{cid}", peer=str(cid)))
@@ -188,9 +203,10 @@ class DemoTG:
     async def simulate(self, cid: str, text: str) -> None:
         c = self._chats[str(cid)]
         self._next += 1
-        who = c["name"] if c["kind"] == "private" else "Ирина Петровна"
+        last_in = next((x["who"] for x in reversed(c["msgs"]) if not x["out"] and x["who"]), "Ирина Петровна")
+        who = c["name"] if c["kind"] == "private" else last_in
         m = {"id": self._next, "out": False, "t": int(time.time()), "who": who, "text": text, "media": "",
-             "emoji": "", "fwd": False}
+             "emoji": "", "fwd": False, "sid": _UIDS.get(who, "")}
         c["msgs"].append(m)
         await self.on_message({"chat_id": str(cid), "name": c["name"], "kind": c["kind"], "mentioned": True,
                                "reply_to_me": False}, dict(m))
@@ -232,16 +248,16 @@ _PROFILE = """— Пишет коротко: 2–6 слов, часто дроб
 
 
 _CARDS = {
-    "Аня": """— Подруга, общаетесь легко и по-дружески, на «ты».
-— Часто зовёт на встречи и концерты, любит сериалы и поездки на природу.
-— Смеётся «ахах», присылает стикеры; ты отвечаешь коротко и со скобочками.
-— Можно по-доброму подшучивать, но на приглашения лучше отвечать конкретно.""",
-    "Макс": """— Друг, вместе ходите в зал и играете в доту.
-— Общаетесь очень коротко: «го», «ок», «спс», бывает с матом.
-— Зовёт тебя «бро»; на предложения ты отвечаешь одним словом и уточняешь время.""",
-    "Мама": """— Мама, очень заботится: спрашивает, поел ли, не болеешь ли.
-— С ней ты пишешь вежливее и полными предложениями, без сленга и мата, с заглавной буквы.
-— Часто зовёт на обед в воскресенье; отвечаешь тепло, «мам», «целую».""",
+    "Аня": """— Подруга; общительная, лёгкая на подъём, всё время что-то организует.
+— Любит концерты, сериалы и поездки на природу.
+— Весёлая, шутки понимает, но расстраивается, когда на её приглашения отвечают неопределённо.
+— Ценит, когда её планы поддерживают и отвечают конкретно: да или нет.""",
+    "Макс": """— Друг; спортивный, прямолинейный, не любит долгих разговоров.
+— Увлекается залом и играми, легко зовёт куда-нибудь.
+— Не обидчивый, к подколам относится спокойно; ценит, когда не тянут с ответом.""",
+    "Мама": """— Мама; заботливая и немного тревожная: переживает, поел ли, не болеешь ли.
+— Для неё важны семья и общие обеды по воскресеньям.
+— Расстраивается, если долго не отвечают или отмахиваются; радуется вниманию и тёплым словам.""",
 }
 
 
@@ -274,8 +290,8 @@ async def fake_llm(system: str, user: str, purpose: str):
                                    "Сам себе противоречит: раньше говорил обратное."]}
     title = re.search(r"Чат: (.+?) \(", user)
     if "<person>" in user:
-        payload["considered"] = (f"Как ты обычно пишешь в чате «{title.group(1) if title else ''}»: "
-                                 "длину, скобочки и словечки.")
+        payload["considered"] = (f"Какой человек «{title.group(1) if title else ''}»: "
+                                 "что ему важно и на что он может обидеться.")
     else:
         payload["considered"] = "Собеседник пишет коротко — отвечаю так же."
     return json.dumps(payload, ensure_ascii=False), {}, "demo"

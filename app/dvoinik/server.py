@@ -162,7 +162,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
 
     async def chat_suggest(request, body):
         res = await engine.suggest(cid(request), tone_id=body.get("tone") or None, hint=str(body.get("hint") or ""),
-                                   n=int(body["n"]) if body.get("n") else None)
+                                   n=int(body["n"]) if body.get("n") else None, to=(int(body["to"]) if str(body.get("to") or "").strip().isdigit() else None))
         if res is None:
             live = engine.live_public(cid(request))
             if live.get("error"):
@@ -173,7 +173,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         messages = body.get("messages")
         if isinstance(messages, str):
             messages = [messages]
-        await engine.send(cid(request), messages or [])
+        await engine.send(cid(request), messages or [], reply_to=(int(body["reply_to"]) if str(body.get("reply_to") or "").strip().isdigit() else None))
         return {"live": engine.live_public(cid(request))}
 
     async def chat_dismiss(request, body):
@@ -209,7 +209,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         return await engine.style_profile_build()
 
     async def style_learn(request, body):
-        engine.learn_start(body.get("chats") or [], int(body.get("limit") or 2000))
+        engine.learn_start(body.get("chats") or [], int(body.get("limit") if body.get("limit") is not None else 0))
         return {"learning": engine.learning}
 
     async def people_list(request, body):

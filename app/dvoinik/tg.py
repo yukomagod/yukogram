@@ -332,7 +332,8 @@ class TG:
             out.append(msg_dict(m, who))
         return out
 
-    async def send(self, chat_id: str, messages: list[str], typing: bool = False, mark_read: bool = True) -> list[dict]:
+    async def send(self, chat_id: str, messages: list[str], typing: bool = False, mark_read: bool = True,
+                   reply_to: int | None = None) -> list[dict]:
         from telethon import errors
         self._require()
         peer = await self._peer(chat_id)
@@ -353,7 +354,8 @@ class TG:
             elif i:
                 await asyncio.sleep(0.5)
             try:
-                m = await self.client.send_message(peer, text, parse_mode=None)
+                # первое сообщение — ответом (reply) на выбранное, остальные — следом
+                m = await self.client.send_message(peer, text, parse_mode=None, reply_to=reply_to if not i else None)
             except errors.FloodWaitError as e:
                 raise _flood(e)
             except errors.RPCError as e:
@@ -361,13 +363,20 @@ class TG:
             sent.append(msg_dict(m))
         return sent
 
-    async def learning_source(self, chat_id: str, limit: int) -> dict | None:
-        """Скачивает историю чата, чтобы выучить на ней твой стиль."""
+    async def learning_source(self, chat_id: str, limit: int | None, progress=None) -> dict | None:
+        """Скачивает историю чата, чтобы выучить на ней твой стиль. limit=None — весь чат.
+
+        progress(n) вызывается по ходу скачивания: сколько сообщений уже получено.
+        """
         self._require()
         peer = await self._peer(chat_id)
         info = self._chats.get(str(chat_id), {"name": str(chat_id), "kind": "private"})
         msgs = []
+        seen = 0
         async for m in self.client.iter_messages(peer, limit=limit):
+            seen += 1
+            if progress and seen % 500 == 0:
+                progress(seen)
             if getattr(m, "action", None) is not None:
                 continue
             kind, emoji = media_kind(m)

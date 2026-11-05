@@ -20,7 +20,7 @@ const S = {
   page: 'chats', sub: '',
   chats: [], chatsLoaded: false, filter: 'all', q: '',
   cur: null, view: null, lastDay: '', editing: null, sending: false,
-  style: null, learnPick: null, learnSel: new Set(), learnLimit: 2000, ask: null,
+  style: null, learnPick: null, learnSel: new Set(), learnLimit: 0, ask: null, replyTo: {},
   journal: null, jfilter: 'all',
   sb: { who: 'Аня', note: '', lines: '', hint: '', tone: 'me', n: 3, res: null, busy: false, history: [], person: '' },
   person: null, people: null, restore: null,
@@ -446,7 +446,7 @@ function renderChat() {
       <div class="chead-row note-row"><input class="inp note" id="chat-note" maxlength="500" autocomplete="off"
         placeholder="Кто это для тебя? Например: лучший друг, общаемся с матом и подколами" value="${esc(c.note)}">
         <button class="btn small pbtn" id="pbtn" data-act="person-toggle" aria-controls="person" aria-expanded="false"
-          title="Как ты пишешь этому человеку, как пишет он и его карточка">${ICON.person}<span>Собеседник</span></button></div>
+          title="Какой это человек: его портрет и то, как он пишет">${ICON.person}<span>Собеседник</span></button></div>
     </div>
     <div class="msgs" id="msgs" aria-live="polite"></div>
     <div class="composer">
@@ -456,7 +456,7 @@ function renderChat() {
         <button class="btn primary" data-act="suggest-hint">Предложить ответ</button>
       </div>
       <div class="composer-row">
-        <span class="kbd-hint">Enter — ответ твоими словами, Ctrl+Enter — отправить как есть</span>
+        ${c.kind === 'group' ? '<span class="to-pick" id="to-pick"></span>' : '<span class="kbd-hint">Enter — ответ твоими словами, Ctrl+Enter — отправить как есть</span>'}
         <span class="spacer"></span>
         ${S.state.tones.filter((t) => t.argue).slice(0, 3).map((t) => `<button class="chip argue-chip" data-act="quick-tone" data-tone="${esc(t.id)}" title="Разобрать спор и предложить ответы в режиме «${esc(t.name)}»">${esc(t.emoji)} ${esc(t.name)}</button>`).join('')}
         ${S.state.demo ? '<button class="btn small" data-act="demo-msg" title="Демо: текст из поля придёт от собеседника">Демо: написать за собеседника</button>' : ''}
@@ -467,6 +467,41 @@ function renderChat() {
   renderMsgs();
   renderPerson();
 }
+
+// Группа: кому отвечать. Участники — по последним сообщениям; выбранный человек тот же, что и в личке.
+function groupMembers() {
+  const out = [], seen = new Set();
+  for (const m of [...(S.view?.messages || [])].reverse()) {
+    if (m.out || !m.id) continue;
+    const key = m.sid || m.who;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(m);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+function renderReplyTo() {
+  const el = $('#to-pick');
+  if (!el || !S.view || S.view.chat.kind !== 'group') return;
+  const members = groupMembers();
+  let cur = S.replyTo[S.cur] || '';
+  if (cur && !members.some((m) => String(m.id) === String(cur))) {
+    // человек написал ещё раз — отвечаем на его последнее сообщение
+    const old = S.view.messages.find((m) => String(m.id) === String(cur));
+    const again = old && members.find((m) => (m.sid || m.who) === (old.sid || old.who));
+    cur = again ? String(again.id) : '';
+    S.replyTo[S.cur] = cur;
+  }
+  const short = (m) => { const t = m.text || (m.media ? mediaLabel(m.media, m.emoji) : ''); return t.length > 40 ? t.slice(0, 40) + '…' : t; };
+  el.innerHTML = `<label>Кому ответить <select class="inp" id="reply-to" aria-label="Кому ответить в группе">
+    <option value="">тому, кто обратился последним</option>
+    ${members.map((m) => `<option value="${esc(m.id)}" ${String(m.id) === String(cur) ? 'selected' : ''}>${esc(m.who || 'Участник')}: «${esc(short(m))}»</option>`).join('')}
+  </select></label>`;
+}
+
+const replyToNow = () => (S.view?.chat?.kind === 'group' && S.replyTo[S.cur] ? +S.replyTo[S.cur] : null);
 
 function modeHint(mode, tone) {
   const s = S.state.settings;
@@ -510,6 +545,7 @@ function renderMsgs() {
   const body = S.view.messages.map((m) => msgHtml(m)).join('') || '<div class="day">Сообщений пока нет</div>';
   el.innerHTML = body + '<div class="double" id="double"></div>';
   renderDouble();
+  renderReplyTo();
   el.scrollTop = el.scrollHeight;
 }
 
@@ -520,6 +556,7 @@ function appendMsg(m) {
   const near = el.scrollHeight - el.scrollTop - el.clientHeight < 200;
   dbl.insertAdjacentHTML('beforebegin', msgHtml(m, m.out));
   if (near || m.out) el.scrollTop = el.scrollHeight;
+  if (!m.out) renderReplyTo();
 }
 
 function renderDouble() {
@@ -568,6 +605,7 @@ function suggestHtml(s) {
   let h = '';
   if (s.needs_you) h += `<div class="dnote warn"><span><b>Лучше ответь сам.</b> ${esc(s.reason || 'Тут нужно твоё решение.')}</span></div>`;
   else if (s.note) h += `<div class="dnote"><span>${esc(s.note)}</span></div>`;
+  if (s.to) h += `<div class="considered">${ICON.person}<span><b>Ответ для ${esc(s.to.name || 'участника')}</b> — на «${esc(s.to.text || '…')}»</span></div>`;
   h += consideredHtml(s) + weakHtml(s);
   h += '<div class="variants">' + s.variants.map((v, i) => {
     const editing = S.editing && S.editing.id === s.id && S.editing.i === i;
@@ -691,7 +729,8 @@ async function doSuggest(opts = {}) {
   S.editing = null;
   renderDouble();
   try {
-    const r = await api(`/api/chats/${enc(cid)}/suggest`, opts);
+    const to = replyToNow();
+    const r = await api(`/api/chats/${enc(cid)}/suggest`, to && opts.to === undefined ? { ...opts, to } : opts);
     if (S.cur === cid && S.view) { S.view.live = r.live; renderDouble(); }
     return true;
   } catch (e) {
@@ -701,10 +740,11 @@ async function doSuggest(opts = {}) {
   }
 }
 
-async function sendMessages(msgs) {
+async function sendMessages(msgs, replyTo = null) {
   if (S.sending) return false;
   S.sending = true;
-  try { return await run(() => api(`/api/chats/${enc(S.cur)}/send`, { messages: msgs })); } finally { S.sending = false; }
+  const body = replyTo ? { messages: msgs, reply_to: replyTo } : { messages: msgs };
+  try { return await run(() => api(`/api/chats/${enc(S.cur)}/send`, body)); } finally { S.sending = false; }
 }
 
 async function setChatField(field, value) {
@@ -769,7 +809,7 @@ function personLearnHtml(d) {
   if (L && L.running) return `<p class="hint"><span class="spin"></span> Учу переписку… ${L.done} из ${L.total}</p>`;
   if (d.learned || d.key.startsWith('src:') || S.state.tg.state !== 'ready') return '';
   return `<div class="actions"><button class="btn small" data-act="person-learn">Выучить всю переписку</button></div>
-    <p class="help">Тогда Двойник увидит больше примеров, а переписка попадёт и в твой общий стиль.</p>`;
+    <p class="help">Тогда портрет собеседника будет точнее, а переписка попадёт и в твой общий стиль.</p>`;
 }
 
 function renderPerson() {
@@ -791,36 +831,29 @@ function renderPerson() {
   if (P.error) { el.innerHTML = head + `<div class="person-body"><p class="err">${esc(P.error)}</p><div class="actions"><button class="btn small" data-act="person-retry">Ещё раз</button></div></div>`; return; }
   const d = P.data;
   const off = !S.state.settings.consider_person;
-  const words = d.words && d.words.length && d.enough ? `<div class="pwords"><div class="lbl">${d.words_kind === 'distinct' ? 'Словечки именно этого чата' : 'Частые слова здесь'}</div><div class="chips">${d.words.map((w) => `<span class="chip">${esc(w)}</span>`).join('')}</div></div>` : '';
-  let mine;
-  if (d.enough) {
-    mine = `<ul class="plines">${d.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>${words}`;
-    if (!d.compared) mine += '<p class="help">Сравнить с другими чатами пока не с чем — выучи ещё несколько переписок в «Моём стиле».</p>';
-  } else if (d.origin === 'none') {
-    mine = d.can_fetch ? '' : `<p class="hint">${S.state.tg.state === 'ready' ? '' : 'Подключи Telegram или '}выучи эту переписку в «Моём стиле» — тогда Двойник подстроится под ваше общение.</p>`;
-  } else {
-    mine = `<p class="hint">Твоих сообщений здесь пока мало (${fmtNum(d.mine)}) — Двойник пишет в общем стиле. Нужно хотя бы ${d.min_mine}.</p>`;
-  }
+  const noChat = d.origin === 'none' && !d.can_fetch
+    ? `<p class="hint">${S.state.tg.state === 'ready' ? '' : 'Подключи Telegram или '}выучи эту переписку в «Моём стиле» — тогда ИИ сможет составить портрет по переписке.</p>` : '';
   const card = P.draft !== undefined ? P.draft : d.card;
   const busy = P.building;
   el.innerHTML = head + `<div class="person-body">
-    ${off ? `<div class="dnote warn"><span>Учёт собеседника выключен — Двойник пишет всем в общем стиле.</span><a href="#settings/suggest">Включить</a></div>` : ''}
+    ${off ? `<div class="dnote warn"><span>Учёт собеседника выключен — Двойник отвечает всем одинаково, не думая о том, кто перед ним.</span><a href="#settings/suggest">Включить</a></div>` : ''}
     <section>
-      <h3>Как ты пишешь ${c.kind === 'group' ? 'в этой группе' : 'этому человеку'}</h3>
-      <p class="pmeta">${esc(personSourceText(d))}</p>
-      ${mine}
-      ${personLearnHtml(d)}
-    </section>
-    ${d.their && d.their.length ? `<section><h3>Как пишет собеседник</h3><ul class="plines">${d.their.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></section>` : ''}
-    <section>
-      <h3>Карточка ${c.kind === 'group' ? 'группы' : 'собеседника'}</h3>
-      <p class="hint">Что Двойнику важно знать: кто это, как вы общаетесь, о чём говорите. ИИ составит по переписке, а ты поправишь.</p>
-      <textarea class="inp pcard" id="person-card" rows="8" placeholder="Пока пусто. Нажми «Составить с ИИ» или напиши сам: например, «друг со школы, вместе ходим в зал, зовёт меня бро».">${esc(card)}</textarea>
+      <h3>${c.kind === 'group' ? 'Что это за группа' : 'Какой это человек'}</h3>
+      <p class="hint">${c.kind === 'group' ? 'Кто здесь и что это за люди: характер, что им важно, на что обижаются.' : 'Характер, что для него важно, чем живёт, что радует и что задевает.'} Двойник отвечает с оглядкой на это, но пишет в твоём обычном стиле. ИИ составит по переписке, а ты поправишь.</p>
+      <textarea class="inp pcard" id="person-card" rows="8" placeholder="Пока пусто. Нажми «Составить с ИИ» или напиши сам: например, «спокойный, ценит прямоту, обижается на шутки про работу, сейчас переезжает».">${esc(card)}</textarea>
       <div class="actions">
         <button class="btn small primary" data-act="person-build" ${busy ? 'disabled' : ''}>${busy ? '<span class="spin"></span> Составляю…' : (d.card ? 'Составить заново' : 'Составить с ИИ')}</button>
         <button class="btn small" data-act="person-save" ${busy ? 'disabled' : ''}>Сохранить</button>
       </div>
       ${d.at ? `<p class="help">${d.ai ? 'Составлена с ИИ' : 'Сохранена'} ${esc(fullTime(d.at))}${P.draft !== undefined && P.draft !== d.card ? ' · есть несохранённые правки' : ''}</p>` : ''}
+    </section>
+    ${d.their && d.their.length ? `<section><h3>Как пишет собеседник</h3><ul class="plines">${d.their.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></section>` : ''}
+    <section>
+      <h3>Переписка</h3>
+      <p class="pmeta">${esc(personSourceText(d))}</p>
+      ${d.group_count ? `<p class="pmeta">Ещё ${fmtNum(d.group_count)} ${plural(d.group_count, 'его сообщение', 'его сообщения', 'его сообщений')} в общих группах: ${esc(d.group_chats.join(', '))}. Это тот же человек — Двойник учитывает и их.</p>` : ''}
+      ${noChat}
+      ${personLearnHtml(d)}
     </section>
   </div>`;
   if (typing && !busy) {
@@ -852,7 +885,7 @@ function renderSandbox() {
             <option value="">Никто — только то, что написано ниже</option>
             ${(S.people || []).map((p) => `<option value="${esc(p.key)}" ${f.person === p.key ? 'selected' : ''}>${esc(p.name)}${p.kind === 'group' ? ' (группа)' : ''}${p.mine ? ` — ${fmtNum(p.mine)} ${plural(p.mine, 'твоё сообщение', 'твоих сообщения', 'твоих сообщений')}` : ''}${p.card ? ', есть карточка' : ''}</option>`).join('')}
           </select>
-          <span class="help">${S.people === null ? 'Загружаю список…' : S.people.length ? 'Двойник учтёт, как ты пишешь именно этому человеку, и его карточку.' : 'Список появится, когда Двойник выучит твои переписки.'}</span></label>
+          <span class="help">${S.people === null ? 'Загружаю список…' : S.people.length ? 'Двойник учтёт, какой это человек: его карточку и то, как он пишет.' : 'Список появится, когда Двойник выучит твои переписки.'}</span></label>
         <div class="two">
           <label>Кто пишет<input class="inp" id="sb-who" value="${esc(f.who)}" maxlength="60"></label>
           <label>Кто это для тебя<input class="inp" id="sb-note" value="${esc(f.note)}" placeholder="подруга, общаемся легко"></label>
@@ -1071,7 +1104,7 @@ function renderLearn() {
   if (st.tg.state !== 'ready') { el.innerHTML = '<p class="hint">Подключи Telegram в <a href="#settings/telegram">настройках</a> — и Двойник сам скачает нужные переписки.</p>'; return; }
   if (L && L.running) {
     el.innerHTML = `<div class="progress"><i style="width:${Math.round((L.done / Math.max(1, L.total)) * 100)}%"></i></div>
-      <p class="hint"><span class="spin"></span> ${esc(L.current || 'Готовлюсь…')} — ${L.done} из ${L.total}</p>`;
+      <p class="hint"><span class="spin"></span> ${esc(L.current || 'Готовлюсь…')} — ${L.done} из ${L.total}${L.fetched ? `, скачано ${fmtNum(L.fetched)} сообщений` : ''}</p>`;
     return;
   }
   let h = '';
@@ -1079,10 +1112,11 @@ function renderLearn() {
   if (!S.learnPick) { el.innerHTML = h + '<button class="btn primary" data-act="learn-pick">Выбрать чаты</button>'; return; }
   el.innerHTML = h + `<div class="learn-list">${S.learnPick.map((c) => `<label><input type="checkbox" data-learn="${esc(c.id)}" ${S.learnSel.has(c.id) ? 'checked' : ''}> ${esc(c.name)}${c.kind === 'group' ? ' <span class="muted">группа</span>' : ''}</label>`).join('')}</div>
     <div class="actions">
-      <select class="inp" id="learn-limit" style="width:auto" aria-label="Сколько сообщений брать">${[500, 2000, 5000, 10000].map((n) => `<option value="${n}" ${S.learnLimit === n ? 'selected' : ''}>последние ${fmtNum(n)} сообщений из каждого</option>`).join('')}</select>
+      <select class="inp" id="learn-limit" style="width:auto" aria-label="Сколько сообщений брать">${[0, 50000, 10000, 2000].map((n) => `<option value="${n}" ${S.learnLimit === n ? 'selected' : ''}>${n ? `последние ${fmtNum(n)} сообщений из каждого` : 'весь чат целиком'}</option>`).join('')}</select>
       <button class="btn primary" data-act="learn-go" ${S.learnSel.size ? '' : 'disabled'}>Выучить: ${S.learnSel.size} ${plural(S.learnSel.size, 'чат', 'чата', 'чатов')}</button>
       <button class="btn" data-act="learn-close">Отмена</button>
-    </div>`;
+    </div>
+    <p class="help">Чем больше сообщений, тем точнее стиль и портреты собеседников. Весь чат качается дольше: Telegram отдаёт около 100 сообщений в секунду, так что чат на 50 000 сообщений займёт минут десять.</p>`;
 }
 
 async function uploadFiles(files) {
@@ -1175,7 +1209,7 @@ const HELP_TIPS = [
   ['Режим ответа', 'Тон для каждого чата: «Как я», «Коротко», «С юмором» и другие. Под вариантами можно попросить ещё в другом тоне.'],
   ['Нижнее поле в чате', 'Enter — Двойник сформулирует ответ твоими словами (можно написать смысл). Ctrl+Enter — отправить текст как есть.'],
   ['Уровень усилий', 'В Настройках → ИИ. Выше — модель дольше думает: точнее, но медленнее и затратнее. В «Проверке» можно сравнить уровни.'],
-  ['Собеседник', 'Кнопка «Собеседник» в чате: как ты пишешь именно этому человеку, как пишет он и его карточка. Двойник учитывает это в каждом ответе, а над вариантами пишет, что учёл.'],
+  ['Собеседник', 'Кнопка «Собеседник» в чате: какой это человек — его характер, что ему важно, что его задевает, — и как он пишет. Двойник учитывает это в каждом ответе, но пишет в твоём обычном стиле, а над вариантами пишет, что учёл.'],
   ['Спор и перепалка', 'Режимы «Переспорить» и «Перепалка» — внизу чата или в списке режимов. Двойник разбирает, где собеседник неправ, ищет, что он писал раньше, и предлагает ходы разными тактиками. В споре он никогда не отвечает сам.'],
   ['Новая версия', 'Стиль, настройки и вход в Telegram хранятся в общей папке и подхватываются новой версией сами. На другой компьютер — «Мой стиль» → «Сохранить стиль в файл».'],
   ['Автозапуск', 'Настройки → Программа → «Запускать вместе с Windows»: не запускать, тихо у часов или с окном.'],
@@ -1243,9 +1277,9 @@ function renderSettings() {
     <section class="sec" id="sec-suggest"><h2>Подсказки</h2>
       ${field('variants', 'Сколько вариантов предлагать', num('variants', 1, 5))}
       ${field('auto_suggest', 'Предлагать варианты сразу', sw('auto_suggest'), 'Как только тебе написали в чате с подсказками. Если выключить — Двойник только сообщит о сообщении, а варианты будут по кнопке. Так дешевле.')}
-      ${field('history_len', 'Сколько сообщений видит ИИ', num('history_len', 6, 100, 'последних'))}
+      ${field('history_len', 'Сколько сообщений видит ИИ', num('history_len', 6, 300, 'последних, твоих и чужих'))}
       ${field('style_polish', 'Подгонять точки и заглавные', sw('style_polish'), 'Если ты почти не ставишь точку в конце и пишешь с маленькой буквы — Двойник тоже не будет.')}
-      ${field('consider_person', 'Учитывать собеседника', sw('consider_person'), 'Как ты пишешь именно этому человеку: короче или длиннее, на «ты» или на «вы», с матом или без, ваши словечки — и карточка собеседника. Если выключить, Двойник пишет всем в одном общем стиле.')}
+      ${field('consider_person', 'Учитывать собеседника', sw('consider_person'), 'Какой это человек: его характер, что для него важно, что его задевает (карточка собеседника), и как он пишет. Пишет Двойник всё равно в твоём общем стиле. Если выключить, Двойник отвечает всем одинаково.')}
     </section>
 
     <section class="sec" id="sec-auto"><h2>Авто-ответы</h2>
@@ -1478,7 +1512,7 @@ const ACT = {
     const ta = $('#compose');
     const text = ta.value.trim();
     if (!text) { ta.focus(); return; }
-    if (await sendMessages([text])) { ta.value = ''; autoGrow(ta); }
+    if (await sendMessages([text], replyToNow())) { ta.value = ''; autoGrow(ta); }
   },
   regen: (a) => doSuggest({ tone: a.dataset.tone, hint: S.view?.live?.suggest?.hint || '' }),
   dismiss: () => run(() => api(`/api/chats/${enc(S.cur)}/dismiss`, {})),
@@ -1497,7 +1531,7 @@ const ACT = {
     const msgs = ta ? ta.value.split('\n').map((x) => x.trim()).filter(Boolean) : s.variants[i].messages;
     if (!msgs.length) { toast('Пустое сообщение', 'err'); return; }
     S.editing = null;
-    await sendMessages(msgs);
+    await sendMessages(msgs, s.to ? s.to.id : null);
   },
   'job-cancel': (a) => run(() => api(`/api/jobs/${enc(a.dataset.id)}/cancel`, {})),
   'job-now': (a) => run(() => api(`/api/jobs/${enc(a.dataset.id)}/now`, {})),
@@ -1641,7 +1675,7 @@ const ACT = {
     renderPerson();
   },
   'person-learn': () => run(async () => {
-    const r = await api('/api/style/learn', { chats: [S.cur], limit: 5000 });
+    const r = await api('/api/style/learn', { chats: [S.cur], limit: 0 });
     S.state.learning = r.learning;
     renderPerson();
   }, 'Учу всю переписку — это займёт немного времени'),
@@ -1703,6 +1737,7 @@ document.addEventListener('change', (e) => {
   if (t.dataset.set) { saveSetting(t.dataset.set, t.type === 'checkbox' ? t.checked : t.value); return; }
   if (t.id === 'tone-sel') { setChatField('tone', t.value); return; }
   if (t.id === 'chat-note') { setChatField('note', t.value); return; }
+  if (t.id === 'reply-to') { S.replyTo[S.cur] = t.value; return; }
   if (t.dataset.toneField) { saveToneRow(t.closest('.tone')); return; }
   if (t.dataset.learn !== undefined) {
     if (t.checked) S.learnSel.add(t.dataset.learn); else S.learnSel.delete(t.dataset.learn);

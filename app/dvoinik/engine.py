@@ -14,10 +14,18 @@ from collections import defaultdict, deque
 from . import __version__, autostart, backup, claude_code, exports, llm, migrate
 from .brain import Brain, query_from, sandbox_history
 from .config import DATA_DIR, Chats, Journal, Settings, Tones, Usage, UserError
-from .people import RECENT_LIMIT, People
-from .style import StyleModel, person_examples, their_quotes
+from .people import RECENT_LIMIT, People, user_id
+from .style import StyleModel, msg_text, their_quotes
 
 log = logging.getLogger("dvoinik")
+
+LEARN_MAX = 1_000_000  # предел сообщений на чат при обучении (0 в запросе — весь чат)
+GROUP_MSGS_IN_REPLY = 20  # сколько свежих сообщений собеседника из общих групп видит ИИ в личке
+
+
+def _person_used(person: dict | None) -> bool:
+    """Было ли в запросе к ИИ хоть что-то о том, какой человек собеседник."""
+    return bool(person and any(person.get(k) for k in ("card", "their", "members", "groups")))
 
 
 class Bus:
@@ -350,7 +358,7 @@ class Engine:
     # ------------------------------------------------------------------ генерация
 
     async def _generate(self, cid: str, *, tone_id: str | None = None, hint: str = "", n: int = 1,
-                        for_auto: bool = False) -> dict | None:
+                        for_auto: bool = False, to: int | None = None) -> dict | None:
         cfg = self.chats.get(cid)
         info = self.tg.chat_info(cid)
         tone = self.tones.get(tone_id or cfg["tone"])
@@ -363,12 +371,21 @@ class Engine:
             raise UserError("В этом чате пока нет сообщений")
         if for_auto and history[-1]["out"]:
             return None
-        person = await self._person_ctx(cid, info["name"], info["kind"], history, argue=argue)
+        target = None
+        if to and info["kind"] == "group":  # в группе ты выбрал, кому отвечать
+            target = next((m for m in history if m.get("id") == to and not m.get("out")), None)
+            if target is None:
+                raise UserError("Не нашёл сообщение этого участника — выбери, кому ответить, ещё раз")
+        person = await self._person_ctx(cid, info["name"], info["kind"], history, argue=argue, target=target)
         res = await self.brain.generate(chat_title=info["name"], chat_kind=info["kind"], note=cfg["note"],
                                         history=history, tone=tone, hint=hint, n=n, for_auto=for_auto,
-                                        person=person)
+                                        person=person, target=target)
+        if target:
+            text = msg_text(target)
+            res["to"] = {"id": target["id"], "name": target.get("who", ""),
+                         "text": text if len(text) <= 80 else text[:80] + "…"}
         res.update(tone=tone["id"], hint=hint, id=uuid.uuid4().hex[:10], created=time.time(), argue=argue,
-                   person_used=bool(person and (person.get("lines") or person.get("card"))))
+                   person_used=_person_used(person))
         self.bus.emit("usage", usage=self.usage.summary())
         return res
 
@@ -389,13 +406,13 @@ class Engine:
         self._log("error", cid, "", msg)
 
     async def suggest(self, cid: str, tone_id: str | None = None, hint: str = "", n: int | None = None,
-                      note: str = "", automatic: bool = False) -> dict | None:
+                      note: str = "", automatic: bool = False, to: int | None = None) -> dict | None:
         lv = self._live(cid)
         if lv["busy"]:
             return None
         self._set_busy(cid, True)
         try:
-            res = await self._generate(cid, tone_id=tone_id, hint=hint, n=n or self.settings["variants"])
+            res = await self._generate(cid, tone_id=tone_id, hint=hint, n=n or self.settings["variants"], to=to)
         except Exception as e:
             self._live(cid)["busy"] = False
             self._fail(cid, e)
@@ -496,7 +513,7 @@ class Engine:
 
     # ------------------------------------------------------------------ действия из интерфейса
 
-    async def send(self, cid: str, messages: list[str]) -> None:
+    async def send(self, cid: str, messages: list[str], reply_to: int | None = None) -> None:
         msgs = [str(m).strip() for m in messages or [] if str(m).strip()]
         if not msgs:
             raise UserError("Пустое сообщение")
@@ -504,7 +521,7 @@ class Engine:
         if lv["job"] and lv["job"]["status"] == "waiting":
             self._cancel_job(lv["job"], "ты выбрал другой ответ")
         self._remember_ours(cid, msgs)
-        sent = await self.tg.send(cid, msgs, typing=False, mark_read=True)
+        sent = await self.tg.send(cid, msgs, typing=False, mark_read=True, reply_to=reply_to)
         for m in sent:
             self.bus.emit("message", chat_id=cid, name=self.tg.chat_info(cid)["name"], msg=m)
         lv.update(suggest=None, waiting=None, error=None)
@@ -638,9 +655,9 @@ class Engine:
         return await asyncio.to_thread(self.people.model, key, name, kind)
 
     async def _person_ctx(self, key: str, name: str, kind: str, history: list[dict],
-                          force: bool = False, argue: bool = False) -> dict | None:
+                          force: bool = False, argue: bool = False, target: dict | None = None) -> dict | None:
         """Что знаем о собеседнике — для запроса к ИИ. В споре — ещё и что он писал раньше на эту тему."""
-        full = force or self.settings["consider_person"]
+        full = force or self.settings["consider_person"] or target is not None
         if not full and not argue:
             return None
         try:
@@ -654,17 +671,42 @@ class Engine:
             return {"name": name, "kind": kind, "quotes": quotes} if quotes else None
         ctx: dict = {"name": name, "kind": kind, "card": self.people.card(key), "quotes": quotes}
         if pm:
+            # Только о самом собеседнике; как ты пишешь именно ему — не учитываем
             ctx.update(their=pm["their_lines"], exclude=set(pm["sources"]))
-            if pm["enough"]:
-                ctx.update(lines=pm["lines"], words=pm["words"], words_kind=pm["words_kind"], n=pm["mine"],
-                           compared=pm["compared"],
-                           examples=person_examples(pm, query_from(history), k=8, before=before))
         if kind == "group":
-            last_in = next((m for m in reversed(history) if not m.get("out")), None)
-            sid = str((last_in or {}).get("sid") or "")
-            if sid and self.people.card(sid):
-                ctx["sender"] = {"name": (last_in or {}).get("who", ""), "card": self.people.card(sid)}
+            ctx["members"] = self._group_members(history, target)
+        elif not key.startswith("src:"):
+            # Тот же человек в общих группах — что он там писал недавно
+            groups = await asyncio.to_thread(self.people.group_messages, key)
+            if groups:
+                ctx["groups"] = groups[-GROUP_MSGS_IN_REPLY:]
         return ctx
+
+    def _group_members(self, history: list[dict], target: dict | None = None, limit: int = 6) -> list[dict]:
+        """Участники группы из последних сообщений — с их карточками и заметками из лички.
+
+        Человек в группе тот же, что и в личке: его личный чат имеет тот же id, что и он сам.
+        """
+        out, seen = [], set()
+        notes = self.chats.all()
+        if target is not None:  # тот, кому ты решил ответить, — первым и даже без карточки
+            sid = user_id(target.get("sid"))
+            seen.add(sid or target.get("who", ""))
+            out.append({"name": target.get("who", ""), "card": self.people.card(sid) if sid else "",
+                        "note": (notes.get(sid) or {}).get("note", "") if sid else "", "target": True})
+        for m in reversed(history):
+            sid = user_id(m.get("sid")) if not m.get("out") else ""
+            if not sid or sid in seen:
+                continue
+            seen.add(sid)
+            card = self.people.card(sid)
+            note = (notes.get(sid) or {}).get("note", "")
+            if card or note:
+                out.append({"name": m.get("who", ""), "card": card, "note": note,
+                            "last": len(seen) == 1 and target is None})
+            if len(seen) >= limit:
+                break
+        return out
 
     async def person_summary(self, key: str, fetch: bool = True) -> dict:
         key = str(key)
@@ -687,9 +729,10 @@ class Engine:
         name, kind = self._person_name(key)
         await self._person_model(key, name, kind)  # скачает свежую переписку, если чат не выучен
         msgs, _, _ = self.people.messages(key)
-        if not msgs:
+        groups = await asyncio.to_thread(self.people.group_messages, key) if kind == "private" else []
+        if not msgs and not groups:
             raise UserError("С этим человеком пока нет переписки — подключи Telegram или выучи переписку в «Моём стиле»")
-        text = await self.brain.build_card(name=name, kind=kind, msgs=msgs)
+        text = await self.brain.build_card(name=name, kind=kind, msgs=msgs, group_msgs=groups)
         self.people.set_card(key, text, name, by_ai=True)
         self.bus.emit("usage", usage=self.usage.summary())
         return await self.person_summary(key, fetch=False)
@@ -817,25 +860,35 @@ class Engine:
         ids = [str(c) for c in chat_ids or []][:100]
         if not ids:
             raise UserError("Выбери хотя бы один чат")
-        limit = max(100, min(int(limit or 2000), 20000))
-        self.learning = {"running": True, "done": 0, "total": len(ids), "current": "", "added": 0, "error": ""}
+        limit = int(limit or 0)
+        limit = None if limit <= 0 else max(100, min(limit, LEARN_MAX))  # 0 — весь чат
+        self.learning = {"running": True, "done": 0, "total": len(ids), "current": "", "added": 0, "error": "",
+                         "fetched": 0}
         self._spawn(self._learn(ids, limit))
 
-    async def _learn(self, ids: list[str], limit: int) -> None:
+    async def _learn(self, ids: list[str], limit: int | None) -> None:
         added = []
+        last_emit = [0.0]
+
+        def progress(n: int) -> None:  # большой чат качается долго — показываем, сколько уже скачано
+            self.learning["fetched"] = n
+            if time.time() - last_emit[0] > 0.7:
+                last_emit[0] = time.time()
+                self.bus.emit("learn", learning=self.learning)
+
         try:
             for i, cid in enumerate(ids):
-                self.learning.update(current=self.tg.chat_info(cid)["name"], done=i)
+                self.learning.update(current=self.tg.chat_info(cid)["name"], done=i, fetched=0)
                 self.bus.emit("learn", learning=self.learning)
                 try:
-                    src = await self.tg.learning_source(cid, limit)
+                    src = await self.tg.learning_source(cid, limit, progress=progress)
                 except UserError as e:
                     self.learning["error"] = str(e)
                     continue
                 if src:
                     added.append(src)
                     self.learning["added"] += sum(1 for m in src["messages"] if m.get("me"))
-            self.learning.update(current="Пересчитываю стиль…", done=len(ids))
+            self.learning.update(current="Пересчитываю стиль…", done=len(ids), fetched=0)
             self.bus.emit("learn", learning=self.learning)
             await self._style_op(self.style.add_sources, added)
             n = len(added)
@@ -867,7 +920,7 @@ class Engine:
         res = await self.brain.generate(chat_title=name or who, chat_kind=kind, note=str(data.get("note", ""))[:500],
                                         history=history, tone=tone, hint=str(data.get("hint", ""))[:500], n=n,
                                         effort=effort, person=person)
-        res["person_used"] = bool(person and (person.get("lines") or person.get("card")))
+        res["person_used"] = _person_used(person)
         res["argue"] = bool(tone.get("argue"))
         self.bus.emit("usage", usage=self.usage.summary())
         return res
