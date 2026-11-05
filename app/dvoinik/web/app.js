@@ -584,7 +584,7 @@ function renderDouble() {
 function jobHtml(j) {
   const sending = j.status === 'sending';
   return `<div class="variant job">
-    <div class="vlabel">${sending ? 'Отправляю…' : `Отвечу сам через <span data-countdown="${j.send_at}">…</span>`}</div>
+    <div class="vlabel">${sending ? (j.manual ? 'Печатаю и отправляю…' : 'Отправляю…') : `${j.manual ? 'Отправлю через' : 'Отвечу сам через'} <span data-countdown="${j.send_at}">…</span>`}</div>
     ${j.messages.map((t) => `<div class="b out ghost">${esc(t)}</div>`).join('')}
     <div class="timer"><i data-from="${j.created}" data-to="${j.send_at}"></i></div>
     ${j.why ? `<div class="vwhy">${esc(j.why)}</div>` : ''}
@@ -1289,9 +1289,18 @@ function renderSettings() {
       ${field('auto_ask_if_unsure', 'Если не уверен — звать тебя', sw('auto_ask_if_unsure'), 'Встречи, деньги, обещания, серьёзные разговоры, голосовые и незнакомцы: Двойник не отвечает сам, а показывает варианты тебе.')}
       ${field('auto_pause_on_manual', 'Когда ты пишешь сам, не вмешиваться', `<div class="pair">${num('auto_pause_on_manual', 0, 1440, 'мин')}</div>`)}
       ${field('auto_max_per_hour', 'Не больше авто-ответов в чат', `<div class="pair">${num('auto_max_per_hour', 1, 120, 'в час')}</div>`)}
-      ${field('auto_typing', 'Показывать «печатает…»', sw('auto_typing'))}
+      ${field('auto_typing', 'Показывать «печатает…»', sw('auto_typing'), 'Сколько печатать — в разделе «Как Двойник печатает».')}
       ${field('auto_mark_read', 'Отмечать прочитанным перед ответом', sw('auto_mark_read'))}
       ${field('groups_only_mentions', 'В группах — только когда обращаются к тебе', sw('groups_only_mentions'), 'Когда тебя упомянули или ответили на твоё сообщение.')}
+    </section>
+
+    <section class="sec" id="sec-typing"><h2>Как Двойник печатает</h2>
+      <p class="hint">Пока Двойник «печатает», собеседник видит «печатает…». Общее для авто-ответов и для отправки из подсказок.</p>
+      ${field('typing_speed', 'Скорость печати', `<div class="pair">${num('typing_speed', 1, 60, 'символов в секунду')}</div>`, 'Длинное сообщение печатается дольше, короткое — быстрее. Обычный человек на телефоне — около 5–15 символов в секунду.')}
+      ${field('typing_max', 'Не дольше', `<div class="pair">${num('typing_max', 1, 120, 'сек на сообщение')}</div>`)}
+      ${field('typing_gap', 'Пауза между сообщениями', `<div class="pair">${num('typing_gap', 0, 60, 'сек')}</div>`, 'Когда ответ — несколько коротких сообщений подряд.')}
+      ${field('send_typing', 'Печатать и когда отправляю сам', sw('send_typing'), 'Кнопки «Отправить» в подсказках и «Отправить как есть»: сначала «печатает…», потом сообщение.')}
+      ${field('send_delay_min', 'Когда отправляю сам — отправлять через', `<div class="pair">${num('send_delay_min', 0, 3600)}<span>до</span>${num('send_delay_max', 0, 3600, 'сек')}</div>`, '0 и 0 — сразу. Иначе, как в авто-ответе, идёт отсчёт: его можно отменить, поправить текст или отправить сейчас.')}
     </section>
 
     <section class="sec" id="sec-view"><h2>Уведомления и вид</h2>

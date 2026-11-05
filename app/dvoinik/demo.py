@@ -171,11 +171,14 @@ class DemoTG:
         return [dict(m) for m in self._chats[str(cid)]["msgs"][-limit:]]
 
     async def send(self, cid: str, messages: list[str], typing: bool = False, mark_read: bool = True,
-                   reply_to: int | None = None) -> list[dict]:
+                   reply_to: int | None = None, pace: dict | None = None) -> list[dict]:
+        from .tg import gap_seconds, typing_seconds
         sent = []
-        for text in messages:
+        for i, text in enumerate(messages):
+            if i:
+                await asyncio.sleep(gap_seconds(pace))
             if typing:
-                await asyncio.sleep(min(2.0, 0.6 + len(text) * 0.03))
+                await asyncio.sleep(typing_seconds(text, pace))
             self._next += 1
             m = {"id": self._next, "out": True, "t": int(time.time()), "who": "", "text": text, "media": "",
                  "emoji": "", "fwd": False}

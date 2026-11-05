@@ -233,7 +233,12 @@ class Engine:
         if not job:
             return None
         return {k: job.get(k) for k in ("id", "chat_id", "messages", "why", "label", "send_at", "created",
-                                         "status", "reason")}
+                                         "status", "reason", "manual")}
+
+    def _pace(self) -> dict:
+        """Как Двойник печатает — общие настройки для авто-ответов и отправки из подсказок."""
+        return {"speed": self.settings["typing_speed"], "max": self.settings["typing_max"],
+                "gap": self.settings["typing_gap"]}
 
     def live_public(self, cid: str) -> dict:
         lv = self._live(cid)
@@ -283,7 +288,7 @@ class Engine:
             return
         lv = self._live(cid)
         job = lv["job"]
-        if job and job["status"] == "waiting":
+        if job and job["status"] == "waiting" and not job.get("manual"):
             self._cancel_job(job, "пришло новое сообщение — Двойник перепишет ответ")
         old = self._debounce.pop(cid, None)
         if old:
@@ -467,20 +472,27 @@ class Engine:
                 pass
             if job["status"] != "waiting":
                 return
-            reason = None if job.get("forced") else self._auto_blocked(cid)
+            reason = None if job.get("forced") or job.get("manual") else self._auto_blocked(cid)
             if reason:
                 self._cancel_job(job, reason, cancel_task=False)
                 return
             job["status"] = "sending"
             self._emit_live(cid)
             self._remember_ours(cid, job["messages"])
-            sent = await self.tg.send(cid, job["messages"], typing=self.settings["auto_typing"],
-                                      mark_read=self.settings["auto_mark_read"])
+            manual = bool(job.get("manual"))
+            sent = await self.tg.send(cid, job["messages"],
+                                      typing=self.settings["send_typing" if manual else "auto_typing"],
+                                      mark_read=True if manual else self.settings["auto_mark_read"],
+                                      reply_to=job.get("reply_to"), pace=self._pace())
             job["status"] = "sent"
-            self._auto_times[cid].append(time.time())
+            if not manual:
+                self._auto_times[cid].append(time.time())
             for m in sent:
                 self.bus.emit("message", chat_id=cid, name=self.tg.chat_info(cid)["name"], msg=m)
-            self._log("auto_sent", cid, "\n".join(job["messages"]), job["why"])
+            if manual:
+                self._log("you_sent", cid, "\n".join(job["messages"]), "через Двойника, с паузой")
+            else:
+                self._log("auto_sent", cid, "\n".join(job["messages"]), job["why"])
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -520,8 +532,21 @@ class Engine:
         lv = self._live(cid)
         if lv["job"] and lv["job"]["status"] == "waiting":
             self._cancel_job(lv["job"], "ты выбрал другой ответ")
+        lo, hi = self.settings["send_delay_min"], self.settings["send_delay_max"]
+        if max(lo, hi) > 0:
+            # Как в авто-ответе: отсчёт, который можно отменить, потом «печатает…» и отправка
+            now = time.time()
+            job = {"id": uuid.uuid4().hex[:10], "chat_id": cid, "messages": msgs, "why": "", "label": "",
+                   "created": now, "send_at": now + random.uniform(min(lo, hi), max(lo, hi)), "status": "waiting",
+                   "reason": "", "manual": True, "reply_to": reply_to, "go": asyncio.Event()}
+            job["task"] = asyncio.create_task(self._job_runner(job))
+            self._jobs[job["id"]] = job
+            lv.update(job=job, suggest=None, waiting=None, error=None)
+            self._emit_live(cid)
+            return
         self._remember_ours(cid, msgs)
-        sent = await self.tg.send(cid, msgs, typing=False, mark_read=True, reply_to=reply_to)
+        sent = await self.tg.send(cid, msgs, typing=self.settings["send_typing"], mark_read=True,
+                                  reply_to=reply_to, pace=self._pace())
         for m in sent:
             self.bus.emit("message", chat_id=cid, name=self.tg.chat_info(cid)["name"], msg=m)
         lv.update(suggest=None, waiting=None, error=None)
@@ -550,7 +575,7 @@ class Engine:
                              name=info["name"])
         if cfg["mode"] != "auto":
             lv = self._live(cid)
-            if lv["job"] and lv["job"]["status"] == "waiting":
+            if lv["job"] and lv["job"]["status"] == "waiting" and not lv["job"].get("manual"):
                 self._cancel_job(lv["job"], "авто выключено для этого чата")
         if cfg["mode"] == "off":
             t = self._debounce.pop(cid, None)
@@ -565,7 +590,8 @@ class Engine:
         self.settings.update({"paused": paused})
         if paused:
             for job in list(self._jobs.values()):
-                self._cancel_job(job, "авто-ответы на паузе")
+                if not job.get("manual"):  # то, что ты отправил сам с паузой, всё равно уйдёт
+                    self._cancel_job(job, "авто-ответы на паузе")
         self._emit_state()
 
     async def chats_list(self) -> list[dict]:

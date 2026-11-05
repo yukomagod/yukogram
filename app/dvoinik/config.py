@@ -86,6 +86,13 @@ DEFAULTS: dict = {
     "auto_delay_max": 60,
     "auto_typing": True,
     "auto_mark_read": True,
+    # Как Двойник печатает — и в авто-ответах, и когда отправляешь из подсказок
+    "typing_speed": 15,         # символов в секунду, пока висит «печатает…»
+    "typing_max": 8,            # сек — дольше одно сообщение не печатается
+    "typing_gap": 1,            # сек паузы между сообщениями одной серии
+    "send_typing": False,       # «печатает…» и при отправке из подсказок
+    "send_delay_min": 0,        # пауза перед отправкой из подсказок (0 и 0 — сразу)
+    "send_delay_max": 0,
     "auto_max_per_hour": 12,
     "auto_pause_on_manual": 20,  # мин тишины после того, как ты сам написал
     "auto_ask_if_unsure": True,
@@ -109,6 +116,11 @@ LIMITS = {
     "auto_delay_max": (0, 3600),
     "auto_max_per_hour": (1, 120),
     "auto_pause_on_manual": (0, 1440),
+    "typing_speed": (1, 60),
+    "typing_max": (1, 120),
+    "typing_gap": (0, 60),
+    "send_delay_min": (0, 3600),
+    "send_delay_max": (0, 3600),
 }
 
 CHOICES = {

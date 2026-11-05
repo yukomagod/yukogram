@@ -63,6 +63,20 @@ def msg_dict(m, who: str = "") -> dict:
     }
 
 
+def typing_seconds(text: str, pace: dict | None = None) -> float:
+    """Сколько «печатать» сообщение: по длине и скорости, не дольше максимума, с живым разбросом."""
+    pace = pace or {}
+    speed = max(1.0, float(pace.get("speed") or 15))
+    top = max(1.0, float(pace.get("max") or 8))
+    return min(top, max(0.8, len(text) / speed)) * random.uniform(0.85, 1.2)
+
+
+def gap_seconds(pace: dict | None = None) -> float:
+    """Пауза между сообщениями одной серии."""
+    gap = float((pace or {}).get("gap", 0.5))
+    return gap * random.uniform(0.8, 1.25) if gap > 0 else 0.0
+
+
 def _flood(e) -> UserError:
     return UserError(f"Telegram просит подождать {getattr(e, 'seconds', '?')} сек перед следующей попыткой")
 
@@ -333,7 +347,8 @@ class TG:
         return out
 
     async def send(self, chat_id: str, messages: list[str], typing: bool = False, mark_read: bool = True,
-                   reply_to: int | None = None) -> list[dict]:
+                   reply_to: int | None = None, pace: dict | None = None) -> list[dict]:
+        """pace — как печатать: {"speed": симв/сек, "max": сек на сообщение, "gap": сек между сообщениями}."""
         from telethon import errors
         self._require()
         peer = await self._peer(chat_id)
@@ -344,15 +359,15 @@ class TG:
                 pass
         sent = []
         for i, text in enumerate(messages):
+            if i:
+                await asyncio.sleep(gap_seconds(pace))
             if typing:
-                pause = min(8.0, max(1.2, len(text) * 0.06)) * random.uniform(0.8, 1.25)
+                pause = typing_seconds(text, pace)
                 try:
                     async with self.client.action(peer, "typing"):
                         await asyncio.sleep(pause)
                 except errors.RPCError:
                     await asyncio.sleep(pause)
-            elif i:
-                await asyncio.sleep(0.5)
             try:
                 # первое сообщение — ответом (reply) на выбранное, остальные — следом
                 m = await self.client.send_message(peer, text, parse_mode=None, reply_to=reply_to if not i else None)
