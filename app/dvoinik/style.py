@@ -43,12 +43,31 @@ def media_label(kind: str, emoji: str = "") -> str:
     return f"[{name} {emoji}]" if emoji else f"[{name}]"
 
 
+def _dur(sec) -> str:
+    try:
+        s = int(sec or 0)
+    except (TypeError, ValueError):
+        return ""
+    return f" {s // 60}:{s % 60:02d}" if s > 0 else ""
+
+
 def msg_text(m: dict) -> str:
-    """Текст сообщения для показа ИИ, с пометкой о медиа."""
+    """Текст сообщения для показа ИИ, с пометкой о медиа.
+
+    Голосовое или кружок, которые расшифровал Telegram, — вместе с расшифровкой ("heard");
+    не расшифрованное — с пометкой почему ("heard_error"); фото, приложенное к запросу, — с номером ("photo_no").
+    """
     text = (m.get("text") or "").strip()
-    if m.get("media"):
-        return f"{media_label(m['media'], m.get('emoji', ''))} {text}".strip()
-    return text
+    kind = m.get("media")
+    if not kind:
+        return text
+    if kind in ("voice", "videonote") and (m.get("heard") or m.get("heard_error")):
+        name = MEDIA_RU.get(kind, "вложение")
+        body = f"«{m['heard']}»" if m.get("heard") else f"(не расшифровано: {m['heard_error']})"
+        return f"[{name}{_dur(m.get('dur'))}] {body} {text}".strip()
+    if kind == "photo" and m.get("photo_no"):
+        return f"[фото №{m['photo_no']} — приложено к запросу] {text}".strip()
+    return f"{media_label(kind, m.get('emoji', ''))} {text}".strip()
 
 
 def _short(text: str, limit: int) -> str:

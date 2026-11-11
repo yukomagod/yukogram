@@ -119,15 +119,29 @@ def _friendly(status: int, msg: str, who: str) -> str:
     return f"Ошибка ИИ ({status}): {msg[:300]}"
 
 
+def claude_content(user: str, images: list[dict] | None):
+    """Сообщение для Claude: сначала фото (у каждого — подпись, чьё и когда), потом текст запроса.
+
+    images — [{"mime", "data" (base64), "label"}]. Без фото — просто строка, как раньше."""
+    if not images:
+        return user
+    blocks: list[dict] = []
+    for im in images:
+        blocks.append({"type": "text", "text": im["label"]})
+        blocks.append({"type": "image", "source": {"type": "base64", "media_type": im["mime"], "data": im["data"]}})
+    blocks.append({"type": "text", "text": user})
+    return blocks
+
+
 def _anthropic_sync(key: str, model: str, system: str, user: str, max_tokens: int, effort: str | None,
-                    timeout: int = 120) -> tuple[str, dict, str | None]:
+                    timeout: int = 120, images: list[dict] | None = None) -> tuple[str, dict, str | None]:
     headers = {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION, "content-type": "application/json"}
     body = {
         "model": model,
         "max_tokens": max_tokens,
         # Длинная неизменная часть (твой стиль) кэшируется — повторные запросы дешевле
         "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-        "messages": [{"role": "user", "content": user}],
+        "messages": [{"role": "user", "content": claude_content(user, images)}],
     }
     use_effort = bool(effort) and (model, effort) not in _bad_effort
     for attempt in range(4):
@@ -161,13 +175,25 @@ def _anthropic_sync(key: str, model: str, system: str, user: str, max_tokens: in
 _OPENAI_EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high"}
 
 
+def _openai_content(user: str, images: list[dict] | None):
+    if not images:
+        return user
+    parts: list[dict] = []
+    for im in images:
+        parts.append({"type": "text", "text": im["label"]})
+        parts.append({"type": "image_url", "image_url": {"url": f"data:{im['mime']};base64,{im['data']}"}})
+    parts.append({"type": "text", "text": user})
+    return parts
+
+
 def _openai_sync(base: str, key: str, model: str, system: str, user: str, max_tokens: int, timeout: int = 120,
-                 effort: str | None = None) -> tuple[str, dict, str | None]:
+                 effort: str | None = None, images: list[dict] | None = None) -> tuple[str, dict, str | None]:
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
     body = {"model": model, "max_tokens": max_tokens,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+            "messages": [{"role": "system", "content": system},
+                         {"role": "user", "content": _openai_content(user, images)}]}
     if effort in _OPENAI_EFFORT and (model, effort) not in _bad_effort:
         body["reasoning_effort"] = _OPENAI_EFFORT[effort]
     for attempt in range(5):
@@ -209,7 +235,7 @@ _cc_slots: asyncio.Semaphore | None = None
 
 
 async def _claude_code(settings, system: str, user: str, purpose: str,
-                       effort: str) -> tuple[str, dict, str, str | None]:
+                       effort: str, images: list[dict] | None = None) -> tuple[str, dict, str, str | None]:
     global _cc_slots
     binary = claude_code.find_binary(settings["claude_path"])
     if not binary:
@@ -226,7 +252,7 @@ async def _claude_code(settings, system: str, user: str, purpose: str,
         try:
             text, usage, used = await asyncio.to_thread(
                 claude_code.complete_sync, binary, DATA_DIR / "claude-code", system, user, model,
-                None if effort == "auto" else effort, timeout, cancel)
+                None if effort == "auto" else effort, timeout, cancel, images)
         except asyncio.CancelledError:
             cancel.set()  # ответ больше не нужен (сменили режим, пришло новое сообщение) — Claude Code закрываем
             raise
@@ -236,17 +262,18 @@ async def _claude_code(settings, system: str, user: str, purpose: str,
 
 
 async def complete(settings, system: str, user: str, purpose: str = "reply",
-                   effort: str | None = None) -> tuple[str, dict, str, str | None]:
+                   effort: str | None = None, images: list[dict] | None = None) -> tuple[str, dict, str, str | None]:
     """Возвращает (текст ответа, расход токенов, модель, уровень усилий, который реально применился).
 
     effort — разовая замена уровня из настроек (например, в «Проверке»); None — как в настройках.
+    images — фото для ИИ: [{"mime", "data" (base64), "label"}], уходят перед текстом запроса.
     """
     level = pick_effort(settings, purpose, effort)
     if FAKE is not None and not is_configured(settings):
-        text, usage, model = await FAKE(system, user, purpose)
+        text, usage, model = await FAKE(system, user, purpose, images)
         return text, usage, model, None if level == "auto" else level
     if settings["llm_provider"] == "claude_code":
-        return await _claude_code(settings, system, user, purpose, level)
+        return await _claude_code(settings, system, user, purpose, level, images)
     max_tokens, timeout = _BUDGET[purpose][level]
     send = None if level == "auto" else level
     if settings["llm_provider"] == "openai":
@@ -255,13 +282,14 @@ async def complete(settings, system: str, user: str, purpose: str = "reply",
             raise LLMError("Укажи адрес сервиса и модель ИИ в настройках")
         text, usage, used = await asyncio.to_thread(_openai_sync, base, settings["openai_key"], model, system, user,
                                                     min(max_tokens, 8000 if purpose == "reply" else 16000),
-                                                    timeout, send)
+                                                    timeout, send, images)
         return text, usage, model, used
     key = settings["anthropic_key"]
     if not key:
         raise LLMError("Добавь ключ Claude API в настройках")
     model = settings["model"] if purpose == "reply" else (settings["profile_model"] or settings["model"])
-    text, usage, used = await asyncio.to_thread(_anthropic_sync, key, model, system, user, max_tokens, send, timeout)
+    text, usage, used = await asyncio.to_thread(_anthropic_sync, key, model, system, user, max_tokens, send, timeout,
+                                                images)
     return text, usage, model, used
 
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -15,6 +16,8 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+
+log = logging.getLogger("dvoinik")
 
 MODELS = [
     {"id": "haiku", "name": "Haiku", "note": "быстро и почти не тратит лимиты"},
@@ -188,17 +191,55 @@ def _system_file(workdir: Path, system: str) -> Path:
     return path
 
 
+def stream_message(user: str, images: list[dict]) -> str:
+    """Запрос с фото для `claude -p --input-format stream-json`: одна строка JSON с блоками, как в Claude API."""
+    content: list[dict] = []
+    for im in images:
+        content.append({"type": "text", "text": im["label"]})
+        content.append({"type": "image", "source": {"type": "base64", "media_type": im["mime"], "data": im["data"]}})
+    content.append({"type": "text", "text": user})
+    return json.dumps({"type": "user", "message": {"role": "user", "content": content}}, ensure_ascii=False) + "\n"
+
+
+def parse_stream(out: str) -> dict | None:
+    """Итог из потока `--output-format stream-json`: последнее событие с type=result (те же поля, что у json)."""
+    result = None
+    for line in out.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and ev.get("type") == "result":
+            result = ev
+    return result
+
+
+STREAM_FLAGS = ("--input-format", "--verbose")
+
+
 def complete_sync(binary: str, workdir: Path, system: str, user: str, model: str, effort: str | None,
-                  timeout: int, cancel: threading.Event | None = None) -> tuple[str, dict, str | None]:
-    """Один ответ через `claude -p`. Возвращает (текст, расход токенов, применённый уровень усилий)."""
+                  timeout: int, cancel: threading.Event | None = None,
+                  images: list[dict] | None = None) -> tuple[str, dict, str | None]:
+    """Один ответ через `claude -p`. Возвращает (текст, расход токенов, применённый уровень усилий).
+
+    images — фото: тогда запрос уходит потоком JSON (--input-format stream-json), где картинки — блоками,
+    как в Claude API. Совсем старый Claude Code так не умеет — тогда отвечаем по тексту и пишем в журнал."""
     sys_file = _system_file(workdir, system)
     last_err = ""
-    for _ in range(len(OPTIONAL_FLAGS) + 2):
+    for _ in range(len(OPTIONAL_FLAGS) + 3):
         if cancel is not None and cancel.is_set():
             raise Cancelled("Ответ больше не нужен")
         use_effort = bool(effort) and "--effort" not in _dropped and (model, effort) not in _bad_effort
-        args = [binary, "-p", "--output-format", "json", "--model", model, "--max-turns", "1",
-                "--tools", "", "--system-prompt-file", str(sys_file)]
+        stream = bool(images) and "stream-input" not in _dropped
+        args = [binary, "-p"]
+        if stream:
+            args += ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+        else:
+            args += ["--output-format", "json"]
+        args += ["--model", model, "--max-turns", "1", "--tools", "", "--system-prompt-file", str(sys_file)]
         for flag in OPTIONAL_FLAGS:
             if flag in _dropped:
                 continue
@@ -207,12 +248,17 @@ def complete_sync(binary: str, workdir: Path, system: str, user: str, model: str
                     args += [flag, effort]
             else:
                 args.append(flag)
-        code, out, err = _run(args, user, str(workdir), timeout, cancel)
+        code, out, err = _run(args, stream_message(user, images) if stream else user, str(workdir), timeout, cancel)
         bad = _unknown_flag(err + "\n" + out)
+        if stream and bad in STREAM_FLAGS:
+            _dropped.add("stream-input")  # старый Claude Code: фото не передать — ответим по тексту
+            log.warning("Эта версия Claude Code не принимает фото (%s) — Двойник отвечает без них. Обнови Claude Code.",
+                        bad)
+            continue
         if bad in OPTIONAL_FLAGS and bad not in _dropped:
             _dropped.add(bad)  # старая версия Claude Code не знает этот флаг
             continue
-        data = _parse_json(out)
+        data = parse_stream(out) if stream else _parse_json(out)
         result = str((data or {}).get("result") or "")
         failed = data is None or data.get("is_error") or data.get("subtype") not in (None, "success")
         if failed:

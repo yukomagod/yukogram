@@ -16,6 +16,7 @@ from collections import OrderedDict, defaultdict, deque
 from . import __version__, autostart, backup, claude_code, exports, llm, migrate
 from .brain import Brain, query_from, sandbox_history
 from .config import DATA_DIR, Chats, Journal, Settings, Tones, Usage, UserError
+from .media import Media
 from .people import RECENT_LIMIT, People, user_id
 from .style import StyleModel, msg_text, their_quotes
 from .tg import FloodWait
@@ -112,6 +113,7 @@ class Engine:
         else:
             from .tg import TG
             self.tg = TG(self.settings, self._on_message, self._on_tg_status)
+        self.media = Media(self.tg, self.settings)  # фото и голосовые для ИИ
         self.live: dict[str, dict] = {}
         self._debounce: dict[str, asyncio.Task] = {}
         # Что Двойник сейчас подбирает сам (после паузы на новое сообщение): чат → задача.
@@ -243,6 +245,7 @@ class Engine:
                       "profile": bool(self.style.profile), "needs_owner": self.style.needs_owner()},
             "usage": self.usage.summary(),
             "limit": {"today": self.usage.calls_today(), "max": self.settings["daily_max_calls"]},
+            "media": self._media_state(),
             "settings": self.settings.public(),
             "tones": self.tones.list(),
             "models": llm.CLAUDE_MODELS,
@@ -254,6 +257,13 @@ class Engine:
             "autostart": self.autostart,
             "migrated": self._migrated_public(),
         }
+
+    def _media_state(self) -> dict:
+        """Для настроек: есть ли Telegram Premium и не упёрлась ли расшифровка голосовых в его отсутствие."""
+        me = getattr(self.tg, "me", None) or {}
+        block = self.media.voice_block if self.media.voice_block and self.media.voice_block["until"] > time.time() else None
+        return {"premium": me.get("premium"), "voice_block": block["reason"] if block else "",
+                "trial_left": self.media.trial_left}
 
     def _migrated_public(self) -> dict | None:
         m = self.migrated
@@ -331,9 +341,9 @@ class Engine:
     def _notify(self, cid: str, body: str, level: str = "info", quote: str = "") -> None:
         """Уведомление: кто пишет (заголовок), что написал (цитата) и что Двойник понял (body)."""
         name = self.tg.chat_info(cid)["name"]
-        if quote:
+        if quote:  # цитата — самое свежее: длинную обрезаем с начала
             q = " ".join(quote.split())
-            body = f"«{q if len(q) <= 90 else q[:89] + '…'}»\n{body}"
+            body = f"«{q if len(q) <= 90 else '…' + q[-89:]}»\n{body}"
         self.bus.emit("notify", chat_id=cid, title=name, body=body, level=level)
 
     def _ctx(self, cid: str) -> dict:
@@ -599,10 +609,16 @@ class Engine:
             target = next((m for m in history if m.get("id") == to and not m.get("out")), None)
             if target is None:
                 raise UserError("Не нашёл сообщение этого участника — выбери, кому ответить, ещё раз")
+        seen = await self._prepare_media(cid, history, target)  # фото — картинками, голосовые — расшифровкой
+        heard = {str(m["id"]): m["heard"] for m in history if m.get("heard")}
+        if heard:  # расшифровки — сразу в окно чата
+            self.bus.emit("heard", chat_id=cid, items=heard)
         person = await self._person_ctx(cid, info["name"], info["kind"], history, argue=argue, target=target)
         res = await self.brain.generate(chat_title=info["name"], chat_kind=info["kind"], note=cfg["note"],
                                         history=history, tone=tone, hint=hint, n=n, for_auto=for_auto,
-                                        person=person, target=target)
+                                        person=person, target=target, images=seen["images"])
+        res["seen"] = {"photos": len(seen["images"]), "voices": seen["voices"],
+                       "voice_errors": seen["voice_errors"][:2]}
         if target:
             text = msg_text(target)
             res["to"] = {"id": target["id"], "name": target.get("who", ""),
@@ -618,6 +634,22 @@ class Engine:
         self.bus.emit("usage", usage=self.usage.summary())
         self._limit_check()
         return res
+
+    async def _prepare_media(self, cid: str, history: list[dict], target: dict | None) -> dict:
+        """Фото и голосовые из свежих сообщений для ИИ. Если что-то не вышло — отвечаем по тексту."""
+        try:
+            return await self.media.prepare(cid, history, target)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Не получилось подготовить фото и голосовые для ИИ")
+            return {"images": [], "voices": 0, "voice_errors": []}
+
+    async def media_photo(self, cid: str, mid: int) -> tuple[str, bytes] | None:
+        """Фото для окна чата."""
+        if not self.tg.ready():
+            raise UserError("Telegram не подключён")
+        return await self.media.photo_raw(cid, mid)
 
     def _keep_prompt(self, res: dict) -> None:
         """Запоминает, что ушло в ИИ для этого ответа, — для «Что видел ИИ» в интерфейсе."""
@@ -713,9 +745,13 @@ class Engine:
         # Проверки без ИИ: стоп-слова (деньги, коды, пароли) и ответ, совсем не похожий на тебя
         word = escalation_hit(res.get("last_in", ""), self.settings["escalate_words"])
         odd = style_mismatch(v["messages"], self.style.stats)
+        unheard = (res.get("seen") or {}).get("voice_errors") or []
         if word:
             res.update(needs_you=True, reason=f"в сообщении есть «{word}» — такое Двойник сам не решает")
             trigger = "stop_word"
+        elif unheard:  # не знаешь, что сказали, — не отвечай вслепую
+            res.update(needs_you=True, reason=f"голосовое не расшифровано ({unheard[0]}) — послушай сам")
+            trigger = "voice"
         elif odd:
             res.update(needs_you=True, reason=f"не похоже на тебя: {odd}")
             trigger = "style"
@@ -939,6 +975,7 @@ class Engine:
 
     async def chat_view(self, cid: str) -> dict:
         history = await self.tg.history(cid, 50)
+        self.media.attach_known(cid, history)  # что Двойник уже расшифровал — видно и в окне чата
         cfg = self.chats.get(cid)
         info = self.tg.chat_info(cid)
         return {"chat": {"id": cid, **info, **{k: cfg[k] for k in ("mode", "tone", "note")}},
@@ -1330,8 +1367,15 @@ class Engine:
             raise UserError("Только в демо-режиме")
         from . import demo
         cid = str(cid or "")
-        if name in ("flood", "injection", "style", "money") and not cid:
+        if name in ("flood", "injection", "style", "money", "photo", "voice") and not cid:
             raise UserError("Открой чат, в котором проверить")
+        if name == "photo":
+            await self.tg.simulate(cid, "глянь, что у нас тут", media="photo")
+            return {"message": "Пришло фото. Двойник посмотрит его и ответит с учётом того, что на нём."}
+        if name == "voice":
+            await self.tg.simulate(cid, "слушай, ты сегодня вечером свободен? хочу позвать тебя в кино на девять",
+                                   media="voice")
+            return {"message": "Пришло голосовое. Telegram его расшифрует, и Двойник ответит на то, что сказали."}
         if name == "flood":  # 10 сообщений за 3 секунды — Двойник ответит один раз, когда собеседник допишет
             texts = ["слушай", "тут такое", "короче", "помнишь Лену?", "ну с работы", "она звонила",
                      "спрашивала про тебя", "я сказал что не знаю", "ты чего пропал вообще?", "ответь как сможешь"]

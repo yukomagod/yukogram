@@ -1,0 +1,192 @@
+"""Фото и голосовые: что Двойник «видит» и «слышит», прежде чем ответить.
+
+Claude смотрит фото сам — они уходят в запрос картинками. Звук Claude не принимает, поэтому
+голосовые и кружки расшифровывает Telegram (встроенная расшифровка; без Premium — несколько
+бесплатных в неделю), а в запрос идёт текст. Берутся только свежие сообщения собеседника, на которые
+ещё не ответили (и сообщение, которое ты выбрал в группе), — и не больше нескольких штук за раз.
+
+Расшифровки хранятся в data/voice.json (30 дней), чтобы не расшифровывать одно и то же снова.
+Фото на диск не сохраняются — только в памяти, пока Двойник работает.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import time
+from collections import OrderedDict
+
+from .brain import neutral
+from .config import UserError, data_path, load_json, save_json
+
+log = logging.getLogger("dvoinik")
+
+MAX_PHOTOS = 4            # фото в одном запросе к ИИ
+MAX_VOICES = 3            # голосовых, которые расшифровываются для одного ответа
+MAX_VOICE_SEC = 300       # голосовые длиннее не расшифровываем
+FRESH = 48 * 3600         # вложения старше — не смотрим
+VOICE_KEEP_DAYS = 30
+PHOTO_CACHE = 24          # фото в памяти
+VOICE_KINDS = ("voice", "videonote")
+PREMIUM_PAUSE = 6 * 3600  # Telegram сказал «нужен Premium» — столько не пробуем снова
+
+
+def unanswered(history: list[dict], target: dict | None = None) -> list[dict]:
+    """Сообщения собеседника после твоего последнего ответа (и выбранное в группе) — старые сверху."""
+    tail = []
+    for m in reversed(history):
+        if m.get("out"):
+            break
+        tail.append(m)
+    tail.reverse()
+    if target is not None and all(m is not target and m.get("id") != target.get("id") for m in tail):
+        tail.insert(0, target)
+    return tail
+
+
+class Media:
+    def __init__(self, tg, settings) -> None:
+        self.tg = tg
+        self.settings = settings
+        self._photos: OrderedDict[tuple, tuple[str, str]] = OrderedDict()  # (чат, id) → (mime, base64)
+        self.file = data_path("voice.json")
+        data = load_json(self.file, {})
+        self._voice: dict[str, dict] = data if isinstance(data, dict) else {}
+        self._prune()
+        self.voice_block: dict | None = None  # {"until", "reason"} — Telegram не расшифровывает (нет Premium)
+        self.trial_left: int | None = None
+
+    # ---- голосовые ----
+
+    @staticmethod
+    def _key(cid, mid) -> str:
+        return f"{cid}:{mid}"
+
+    def _prune(self) -> None:
+        border = time.time() - VOICE_KEEP_DAYS * 86400
+        old = [k for k, v in self._voice.items() if not isinstance(v, dict) or float(v.get("at") or 0) < border]
+        for k in old:
+            self._voice.pop(k, None)
+        if len(self._voice) > 1500:
+            for k in sorted(self._voice, key=lambda k: self._voice[k].get("at", 0))[:len(self._voice) - 1200]:
+                self._voice.pop(k, None)
+
+    def heard(self, cid, mid) -> str:
+        v = self._voice.get(self._key(cid, mid))
+        return v.get("text", "") if isinstance(v, dict) else ""
+
+    def attach_known(self, cid: str, msgs: list[dict]) -> None:
+        """Уже расшифрованные голосовые — прямо в сообщения (для окна чата)."""
+        for m in msgs:
+            if m.get("media") in VOICE_KINDS and m.get("id"):
+                text = self.heard(cid, m["id"])
+                if text:
+                    m["heard"] = text
+
+    def _blocked(self) -> str:
+        b = self.voice_block
+        if b and b["until"] > time.time():
+            return b["reason"]
+        self.voice_block = None
+        return ""
+
+    async def _hear(self, cid: str, m: dict) -> None:
+        text = self.heard(cid, m["id"])
+        if text:
+            m["heard"] = text
+            return
+        why = self._blocked()
+        if why:
+            m["heard_error"] = why
+            return
+        try:
+            res = await self.tg.transcribe(cid, m["id"])
+        except asyncio.CancelledError:
+            raise
+        except UserError as e:
+            m["heard_error"] = str(e)
+            if getattr(e, "premium", False):
+                self.voice_block = {"until": time.time() + PREMIUM_PAUSE, "reason": str(e)}
+            return
+        except Exception as e:  # расшифровка — не повод не ответить
+            log.warning("Не получилось расшифровать голосовое: %s", e)
+            m["heard_error"] = "не получилось расшифровать"
+            return
+        m["heard"] = res["text"]
+        if res.get("trial_left") is not None:
+            self.trial_left = res["trial_left"]
+        self._voice[self._key(cid, m["id"])] = {"text": res["text"], "at": time.time()}
+        self._prune()
+        try:
+            save_json(self.file, self._voice)
+        except OSError:
+            pass
+
+    # ---- фото ----
+
+    async def _photo(self, cid: str, mid) -> tuple[str, str] | None:
+        key = (str(cid), int(mid))
+        if key in self._photos:
+            self._photos.move_to_end(key)
+            return self._photos[key]
+        got = await self.tg.photo_bytes(cid, mid)
+        if not got:
+            return None
+        mime, data = got
+        item = (mime, base64.b64encode(data).decode("ascii"))
+        self._photos[key] = item
+        while len(self._photos) > PHOTO_CACHE:
+            self._photos.popitem(last=False)
+        return item
+
+    async def photo_raw(self, cid: str, mid) -> tuple[str, bytes] | None:
+        """Фото для окна чата (в нём Двойник показывает и сами фото)."""
+        item = await self._photo(cid, mid)
+        return (item[0], base64.b64decode(item[1])) if item else None
+
+    # ---- для ответа ----
+
+    async def prepare(self, cid: str, history: list[dict], target: dict | None = None) -> dict:
+        """Готовит то, что увидит и «услышит» ИИ. Расшифровки и номера фото записывает прямо в сообщения
+        истории (m["heard"], m["heard_error"], m["photo_no"]) и возвращает
+        {"images": [{"mime", "data", "label"}], "voices": сколько расшифровано, "voice_errors": [...]}."""
+        out: dict = {"images": [], "voices": 0, "voice_errors": []}
+        now = time.time()
+        fresh = [m for m in unanswered(history, target) if m.get("id") and (m.get("t") or 0) >= now - FRESH]
+        if self.settings["hear_voice"]:
+            all_voices = [m for m in fresh if m.get("media") in VOICE_KINDS]
+            short = [m for m in all_voices if int(m.get("dur") or 0) <= MAX_VOICE_SEC]
+            take = short[-MAX_VOICES:]
+            for m in all_voices:  # то, что не расшифровываем, — честно помечаем: «Авто» тогда позовёт тебя
+                if m in take or self.heard(cid, m["id"]):
+                    continue
+                m["heard_error"] = (f"длиннее {MAX_VOICE_SEC // 60} минут — такие Двойник не расшифровывает"
+                                    if m not in short else "слишком много голосовых подряд")
+                out["voice_errors"].append(m["heard_error"])
+            for m in all_voices:
+                if m in take or self.heard(cid, m["id"]):
+                    await self._hear(cid, m)
+                    if m.get("heard"):
+                        out["voices"] += 1
+                    elif m.get("heard_error"):
+                        out["voice_errors"].append(m["heard_error"])
+        if self.settings["see_photos"]:
+            photos = [m for m in fresh if m.get("media") == "photo"][-MAX_PHOTOS:]
+            for m in photos:
+                try:
+                    item = await self._photo(cid, m["id"])
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # фото не скачалось — отвечаем по тексту
+                    log.warning("Не получилось скачать фото для ИИ: %s", e)
+                    continue
+                if not item:
+                    continue
+                n = len(out["images"]) + 1
+                m["photo_no"] = n
+                who = m.get("who") or "собеседник"
+                stamp = time.strftime("%H:%M", time.localtime(m.get("t") or now))
+                caption = (m.get("text") or "").strip()
+                label = f"Фото №{n} — прислал(а) {who} в {stamp}" + (f", подпись: «{caption[:200]}»" if caption else "")
+                out["images"].append({"mime": item[0], "data": item[1], "label": neutral(label)})
+        return out

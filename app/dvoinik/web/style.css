@@ -446,3 +446,8 @@ details.how p { color: var(--muted); font-size: 13px; }
 .prompt-pre { margin: 0; max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 ui-monospace, Consolas, monospace; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; color: var(--ink-2); }
 .jmeta { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
 .demo-chaos { width: auto; max-width: 230px; font-size: 13px; padding: 5px 9px; }
+
+/* 1.11: фото и голосовые прямо в чате */
+.b .ph { display: block; max-width: min(260px, 100%); max-height: 260px; border-radius: 10px; margin: 2px 0 6px; object-fit: cover; background: var(--panel-2); }
+.b .heard { display: block; margin-top: 4px; font-style: italic; color: var(--ink-2); }
+.considered.seen span b { font-weight: 600; }

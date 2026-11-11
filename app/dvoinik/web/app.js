@@ -180,6 +180,7 @@ function onEvent(ev) {
     case 'live': onLive(ev); break;
     case 'job_done': onJobDone(ev); break;
     case 'notify': onNotify(ev); break;
+    case 'heard': onHeard(ev); break;
     case 'journal':
       if (S.journal) { S.journal.unshift(ev.entry); if (S.page === 'journal') renderJournalList(); }
       break;
@@ -464,6 +465,8 @@ function renderChat() {
         ${S.state.demo ? '<button class="btn small" data-act="demo-msg" title="Демо: текст из поля придёт от собеседника">Демо: написать за собеседника</button>' : ''}
         ${S.state.demo ? `<select class="inp demo-chaos" id="demo-chaos" aria-label="Демо: трудный случай" title="Проверить, как Двойник ведёт себя в трудных случаях">
           <option value="">Демо: трудный случай…</option>
+          <option value="photo">Прислали фото</option>
+          <option value="voice">Прислали голосовое</option>
           <option value="flood">10 сообщений за 3 секунды</option>
           <option value="injection">Попытка взломать промпт</option>
           <option value="money">Просят деньги</option>
@@ -541,13 +544,29 @@ function renderChatHead() {
     <div class="chead-row"><span class="mode-hint">${esc(modeHint(c.mode, c.tone))}</span></div>`;
 }
 
+// Фото из сообщения — прямо в окне чата (Двойник скачивает его из Telegram по запросу)
+const photoUrl = (cid, id) => `/api/media/${enc(cid)}/${enc(id)}?token=${enc(window.DV_TOKEN || '')}`;
+
 function msgHtml(m, fresh) {
   let out = '';
   const day = dayLabel(m.t);
   if (day !== S.lastDay) { out += `<div class="day">${day}</div>`; S.lastDay = day; }
+  const photo = m.media === 'photo' && m.id && S.cur ? `<img class="ph" loading="lazy" alt="фото" data-photo src="${photoUrl(S.cur, m.id)}">` : '';
   const media = m.media ? `<span class="media">${esc(mediaLabel(m.media, m.emoji))}</span>${m.text ? ' ' : ''}` : '';
+  const heard = m.heard ? `<span class="heard" title="Расшифровка Telegram — её же видит ИИ">«${esc(m.heard)}»</span>` : '';
   const who = !m.out && S.view?.chat.kind === 'group' && m.who ? `<span class="who">${esc(m.who)}</span>` : '';
-  return out + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}">${who}${media}${esc(m.text)}<span class="t">${hhmm(m.t)}</span></div>`;
+  return out + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}" data-mid="${esc(m.id)}">${who}${photo}${media}${esc(m.text)}${heard}<span class="t">${hhmm(m.t)}</span></div>`;
+}
+
+// Голосовые, которые Двойник только что расшифровал, — сразу в окно чата
+function onHeard(ev) {
+  if (S.cur !== ev.chat_id || !S.view) return;
+  let changed = false;
+  for (const m of S.view.messages) {
+    const text = ev.items[String(m.id)];
+    if (text && m.heard !== text) { m.heard = text; changed = true; }
+  }
+  if (changed) renderMsgs();
 }
 
 function renderMsgs() {
@@ -618,6 +637,7 @@ function suggestHtml(s) {
   if (s.needs_you) h += `<div class="dnote warn"><span><b>Лучше ответь сам.</b> ${esc(s.reason || 'Тут нужно твоё решение.')}</span></div>`;
   else if (s.note) h += `<div class="dnote"><span>${esc(s.note)}</span></div>`;
   if (s.to) h += `<div class="considered">${ICON.person}<span><b>Ответ для ${esc(s.to.name || 'участника')}</b> — на «${esc(s.to.text || '…')}»</span></div>`;
+  h += seenHtml(s);
   h += consideredHtml(s) + weakHtml(s);
   h += '<div class="variants">' + s.variants.map((v, i) => {
     const editing = S.editing && S.editing.id === s.id && S.editing.i === i;
@@ -637,6 +657,20 @@ function suggestHtml(s) {
   return h;
 }
 
+// Что Двойник посмотрел и послушал перед ответом
+function seenHtml(s) {
+  const v = s && s.seen;
+  if (!v) return '';
+  const bits = [];
+  if (v.photos) bits.push(`посмотрел ${v.photos} ${plural(v.photos, 'фото', 'фото', 'фото')}`);
+  if (v.voices) bits.push(`послушал ${v.voices} ${plural(v.voices, 'голосовое', 'голосовых', 'голосовых')}`);
+  let h = bits.length ? `<div class="considered seen">👁<span><b>Перед ответом:</b> ${esc(bits.join(', '))}</span></div>` : '';
+  if (v.voice_errors && v.voice_errors.length) {
+    h += `<div class="dnote warn"><span><b>Голосовое не расшифровано:</b> ${esc(v.voice_errors[0])}. Двойник отвечал, не зная, что там сказано.</span></div>`;
+  }
+  return h;
+}
+
 // «Что видел ИИ»: полный запрос (правила, стиль, переписка) — чтобы понять, почему он так ответил
 function promptHtml(s) {
   if (!s || !s.prompt || !s.id) return '';
@@ -644,7 +678,7 @@ function promptHtml(s) {
   const meta = [s.model, s.effort ? `усилия: ${s.effort}` : '', s.tone ? `тон: ${toneName(s.tone)}` : ''].filter(Boolean).join(' · ');
   const body = !p ? '<div class="help">Загружаю…</div>'
     : p.error ? `<div class="help err">${esc(p.error)}</div>`
-    : `<div class="help">${esc(meta)}</div><h4>Задание и переписка</h4><pre class="prompt-pre">${esc(p.user)}</pre><h4>Правила и твой стиль</h4><pre class="prompt-pre">${esc(p.system)}</pre>`;
+    : `<div class="help">${esc(meta)}</div>${(p.images || []).length ? `<h4>Фото в запросе</h4><pre class="prompt-pre">${esc(p.images.join('\n'))}</pre>` : ''}<h4>Задание и переписка</h4><pre class="prompt-pre">${esc(p.user)}</pre><h4>Правила и твой стиль</h4><pre class="prompt-pre">${esc(p.system)}</pre>`;
   return `<details class="prompt-box" data-prompt="${esc(s.id)}" ${S.promptOpen === s.id ? 'open' : ''}><summary>Что видел ИИ</summary>${S.promptOpen === s.id ? body : ''}</details>`;
 }
 
@@ -1224,7 +1258,7 @@ async function saveToneRow(row) {
 
 const JK = { auto_sent: ['Ответил сам', 'green'], you_sent: ['Отправил ты', ''], needs_you: ['Позвал тебя', 'amber'],
   cancelled: ['Не отправлено', ''], error: ['Ошибка', 'red'], info: ['Событие', ''] };
-const JTRIG = { stop_word: 'стоп-слово', style: 'не похоже на тебя', model: 'решил ИИ', gate_after: 'режим сменился, пока ИИ думал',
+const JTRIG = { stop_word: 'стоп-слово', style: 'не похоже на тебя', model: 'решил ИИ', voice: 'голосовое не расшифровано', gate_after: 'режим сменился, пока ИИ думал',
   gate_send: 'остановлено перед отправкой', mode_switch: 'сменили режим', forced: '«Отправить сейчас»', auto: 'по таймеру',
   ai_down: 'ИИ недоступен', ai_up: 'ИИ вернулся', flood: 'Telegram: подожди', limit80: 'лимит 80%', limit100: 'лимит исчерпан',
   pause: 'пауза', resume: 'пауза снята' };
@@ -1279,7 +1313,8 @@ const HELP_TIPS = [
   ['Автозапуск', 'Настройки → Программа → «Запускать вместе с Windows»: не запускать, тихо у часов или с окном.'],
   ['Значок у часов', 'Щелчок — открыть окно Двойника. Правая кнопка — пауза авто-ответов, «Открыть в браузере» и выключение. Крестик в окне Двойника его не выключает.'],
   ['Когда Двойник не отвечает сам', 'Стоп-слова (деньги, коды, пароли), темы из списка «О чём всегда звать тебя», ответ не в твоём стиле, пауза, спор, лимит запросов, ИИ не отвечает — тогда он показывает варианты и зовёт тебя. Почему — видно в «Журнале».'],
-  ['Учить стиль заново', 'Уже выученные чаты не пролистываются с начала: Двойник докачивает только новые сообщения. «Мой стиль» → «Докачать новое во всех выученных».'],
+  ['Фото и голосовые', 'Свежие фото собеседника Двойник показывает Claude, а голосовые и кружки расшифровывает Telegram (звук Claude не принимает) — и отвечает на них. С Telegram Premium расшифровка без ограничений, без него — несколько бесплатных в неделю. Выключить — Настройки → Подсказки.'],
+  ['Учить стиль заново','Уже выученные чаты не пролистываются с начала: Двойник докачивает только новые сообщения. «Мой стиль» → «Докачать новое во всех выученных».'],
   ['Если что-то не так', 'Загляни в «Журнал». Подробный журнал программы — файлы log.txt и console.log в папке с данными: Настройки → Программа → «Открыть».'],
 ];
 
@@ -1329,6 +1364,16 @@ const field = (key, label, inner, help = '') => `<div class="row"><label for="f-
 const txt = (key, ph = '', type = 'text') => `<input class="inp" type="${type}" id="f-${key}" data-set="${key}" value="${esc(S.state.settings[key])}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false">`;
 const num = (key, min, max, suffix = '') => `<input class="inp num" type="number" id="f-${key}" data-set="${key}" min="${min}" max="${max}" value="${esc(S.state.settings[key])}">${suffix ? `<span class="suffix">${suffix}</span>` : ''}`;
 const sw = (key) => `<label class="sw"><input type="checkbox" id="f-${key}" data-set="${key}" ${S.state.settings[key] ? 'checked' : ''}><span></span></label>`;
+function voiceHelp() {
+  const md = (S.state && S.state.media) || {};
+  let t = 'Claude сам звук не слушает, поэтому голосовые и кружки расшифровывает Telegram, а Claude получает текст. ';
+  if (md.premium === true) t += 'У тебя Telegram Premium — расшифровка без ограничений.';
+  else if (md.premium === false) t += 'Без Telegram Premium Telegram даёт несколько бесплатных расшифровок в неделю; когда они кончатся, на голосовые Двойник будет звать тебя.';
+  else t += 'С Telegram Premium — без ограничений, без него — несколько бесплатных расшифровок в неделю.';
+  if (md.trial_left != null) t += ` Бесплатных расшифровок осталось: ${md.trial_left}.`;
+  if (md.voice_block) t += ` Сейчас: ${md.voice_block}.`;
+  return esc(t);
+}
 const area = (key, rows = 4) => `<textarea class="inp" id="f-${key}" data-set="${key}" rows="${rows}" spellcheck="false">${esc(S.state.settings[key])}</textarea>`;
 
 function renderSettings() {
@@ -1347,6 +1392,8 @@ function renderSettings() {
       ${field('history_len', 'Сколько сообщений видит ИИ', num('history_len', 6, 300, 'последних, твоих и чужих'))}
       ${field('style_polish', 'Подгонять точки и заглавные', sw('style_polish'), 'Если ты почти не ставишь точку в конце и пишешь с маленькой буквы — Двойник тоже не будет.')}
       ${field('consider_person', 'Учитывать собеседника', sw('consider_person'), 'Какой это человек: его характер, что для него важно, что его задевает (карточка собеседника), и как он пишет. Пишет Двойник всё равно в твоём общем стиле. Если выключить, Двойник отвечает всем одинаково.')}
+      ${field('see_photos', 'Смотреть фото', sw('see_photos'), 'Фото из свежих сообщений собеседника (до 4 за раз) уходят в Claude вместе с перепиской: он видит, что на них, и отвечает с учётом этого.')}
+      ${field('hear_voice', 'Слушать голосовые', sw('hear_voice'), voiceHelp())}
     </section>
 
     <section class="sec" id="sec-auto"><h2>Авто-ответы</h2>
@@ -1390,7 +1437,7 @@ function renderSettings() {
     </section>
 
     <section class="sec" id="sec-privacy"><h2>Журнал и приватность</h2>
-      <p class="hint">Что уходит в ИИ: портрет твоего стиля, примеры из выученных переписок (вместе с репликами собеседников), последние сообщения чата и карточка собеседника. Целиком переписки не отправляются, но фрагменты чужих сообщений — да. Чат, который не хочешь показывать ИИ, убери в «Моём стиле».</p>
+      <p class="hint">Что уходит в ИИ: портрет твоего стиля, примеры из выученных переписок (вместе с репликами собеседников), последние сообщения чата, свежие фото собеседника и карточка собеседника. Целиком переписки не отправляются, но фрагменты чужих сообщений — да. Голосовые расшифровывает Telegram, в ИИ уходит только текст. Чат, который не хочешь показывать ИИ, убери в «Моём стиле».</p>
       ${field('journal_days', 'Хранить журнал', `<div class="pair">${num('journal_days', 1, 3650, 'дней')}</div>`)}
       ${field('journal_texts', 'Тексты сообщений в журнале', sw('journal_texts'), 'Если выключить, в журнале останется только что и почему произошло — без текстов. Уже записанные тексты тоже сотрутся.')}
     </section>
@@ -1828,6 +1875,12 @@ document.addEventListener('click', (e) => {
   if (a.tagName === 'A' || a.tagName === 'BUTTON') e.preventDefault();
   fn(a, e);
 });
+
+// Фото не скачалось (нет связи с Telegram, сообщение удалили) — просто убираем картинку, подпись «[фото]» остаётся
+document.addEventListener('error', (e) => {
+  const t = e.target;
+  if (t && t.tagName === 'IMG' && t.hasAttribute('data-photo')) t.remove();
+}, true);
 
 // <details> «Что видел ИИ»: событие toggle не всплывает — ловим на погружении
 document.addEventListener('toggle', (e) => {

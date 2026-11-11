@@ -234,6 +234,23 @@ def create_app(engine: Engine, port: int) -> Starlette:
     async def prompt_get(request, body):
         return engine.prompt_payload(request.path_params["rid"])
 
+    async def media_get(request: Request):
+        """Фото из сообщения — для окна чата (Двойник показывает и сами фото, а не только «[фото]»)."""
+        if not allowed(request):
+            return Response(status_code=403)
+        try:
+            mid = int(request.path_params["mid"])
+            got = await engine.media_photo(request.path_params["cid"], mid)
+        except (ValueError, UserError):
+            return Response(status_code=404)
+        except Exception:
+            log.exception("Не получилось показать фото")
+            return Response(status_code=500)
+        if not got:
+            return Response(status_code=404)
+        mime, data = got
+        return Response(data, media_type=mime, headers={"Cache-Control": "private, max-age=3600"})
+
     async def backup_get(request: Request):
         if not allowed(request):
             return JSONResponse({"error": "Нет доступа. Обнови страницу."}, status_code=403)
@@ -325,7 +342,9 @@ def create_app(engine: Engine, port: int) -> Starlette:
     async def demo_incoming(request, body):
         if not engine.demo:
             raise UserError("Только в демо-режиме")
-        await engine.tg.simulate(str(body.get("chat_id")), str(body.get("text") or "привет"))
+        media = str(body.get("media") or "")
+        await engine.tg.simulate(str(body.get("chat_id")), str(body.get("text") or ("" if media else "привет")),
+                                 media=media if media in ("photo", "voice") else "")
         return {"ok": True}
 
     async def demo_scenario(request, body):
@@ -371,6 +390,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/people/{key}/card/undo", person_card_undo, P),
         r("/api/prompts/{rid}", prompt_get),
         Route("/api/backup", backup_get),
+        Route("/api/media/{cid}/{mid}", media_get),
         r("/api/restore", restore, P),
         r("/api/data/open", data_open, P),
         r("/api/autostart", autostart_set, P),

@@ -8,7 +8,9 @@ import asyncio
 import json
 import random
 import re
+import struct
 import time
+import zlib
 
 from . import exports
 
@@ -16,6 +18,26 @@ _NOW = time.time()
 
 # Трудные случаи для проверки (см. Engine.demo_scenario): сколько раз ещё «сломаться»
 CHAOS = {"ai_down": 0, "style": 0, "flood_wait": 0}
+
+# Демо: что «сказали» в голосовых — расшифровка, которую в настоящем Двойнике делает Telegram
+_VOICE_SEED = {"102": "короче я уже в лобби сижу, у нас пятый слот свободный, залетай давай, без тебя не начинаем"}
+_VOICE: dict[tuple[str, int], str] = {}
+
+
+def demo_png(w: int = 320, h: int = 200) -> bytes:
+    """Демо-фото: закатное небо градиентом (без Pillow, руками собранный PNG)."""
+    rows = []
+    for y in range(h):
+        k = y / max(1, h - 1)
+        r, g, b = int(255 - 60 * k), int(170 - 120 * k), int(90 + 80 * k)
+        sun = [(x - w * 0.7) ** 2 + (y - h * 0.55) ** 2 < (h * 0.12) ** 2 for x in range(w)]
+        rows.append(b"\x00" + b"".join(bytes((255, 236, 160)) if s else bytes((r, g, b)) for s in sun))
+
+    def chunk(t: bytes, d: bytes) -> bytes:
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
 
 
 # id людей в демо: в личке id чата совпадает с id человека — так Двойник узнаёт его и в группах
@@ -35,7 +57,10 @@ def _chat(name: str, kind: str, script: list[tuple]) -> dict:
         media = row[3] if len(row) > 3 else ""
         emoji = row[4] if len(row) > 4 else ""
         out = who == "я"
-        msgs.append(_m(i, out, mins, text, "" if out else who, media, emoji))
+        m = _m(i, out, mins, text, "" if out else who, media, emoji)
+        if media == "voice":  # демо-голосовое: длительность — как у настоящего
+            m["dur"] = 7
+        msgs.append(m)
     return {"name": name, "kind": kind, "msgs": msgs}
 
 
@@ -59,6 +84,7 @@ def _seed() -> dict:
             (3 * D - 9, "я", "да, в 7)"), (3 * D - 10, a, "спасибо!!"), (3 * D - 12, "я", "ахах да не за что"),
             (1500, a, "ты завтра занят?"), (1490, "я", "ага, весь день"), (1489, "я", "до вечера точно"),
             (1480, a, "ахах бедный"), (1479, a, "", "sticker", "😭"), (1470, "я", "норм, привык уже)"),
+            (36, a, "смотри какой закат сегодня", "photo"),
             (34, a, "слушай"), (33, a, "в субботу собираемся у Лены, ты с нами?"),
         ]),
         "102": _chat("Макс", "private", [
@@ -72,6 +98,7 @@ def _seed() -> dict:
             (2 * D, mx, "опять лагает сервер"), (2 * D - 2, "я", "бля, у меня тоже"), (2 * D - 2.5, "я", "давай завтра"),
             (2 * D - 4, mx, "ок"),
             (300, mx, "го в доту вечером"), (290, "я", "после 10 могу"), (288, mx, "ок"),
+            (13, mx, "", "voice"),
             (12, mx, "ну что, заходишь?"),
         ]),
         "103": _chat("Мама", "private", [
@@ -124,6 +151,10 @@ class DemoTG:
         self.me = None
         self._chats = _seed()
         self._next = 5000
+        for cid, c in self._chats.items():  # что «сказали» в демо-голосовых
+            for m in c["msgs"]:
+                if m.get("media") == "voice" and cid in _VOICE_SEED:
+                    _VOICE[(cid, m["id"])] = _VOICE_SEED[cid]
 
     def status(self) -> dict:
         return {"state": self.state, "error": self.error, "me": self.me, "phone": "+972 (демо)"}
@@ -233,13 +264,29 @@ class DemoTG:
             out.append(exports.make_source(c["name"], c["kind"], msgs, "telegram", key=f"demo|{cid}", peer=str(cid)))
         return out
 
-    async def simulate(self, cid: str, text: str) -> None:
+    async def photo_bytes(self, cid: str, msg_id: int) -> tuple[str, bytes] | None:
+        m = next((x for x in self._chats[str(cid)]["msgs"] if x["id"] == int(msg_id)), None)
+        return ("image/png", demo_png()) if m and m.get("media") == "photo" else None
+
+    async def transcribe(self, cid: str, msg_id: int) -> dict:
+        from .tg import VoiceUnavailable
+        text = _VOICE.get((str(cid), int(msg_id)))
+        if not text:
+            raise VoiceUnavailable("в демо у этого голосового нет расшифровки")
+        await asyncio.sleep(0.3)
+        return {"text": text, "trial_left": None}
+
+    async def simulate(self, cid: str, text: str, media: str = "") -> None:
         c = self._chats[str(cid)]
         self._next += 1
         last_in = next((x["who"] for x in reversed(c["msgs"]) if not x["out"] and x["who"]), "Ирина Петровна")
         who = c["name"] if c["kind"] == "private" else last_in
-        m = {"id": self._next, "out": False, "t": int(time.time()), "who": who, "text": text, "media": "",
+        m = {"id": self._next, "out": False, "t": int(time.time()), "who": who, "text": text, "media": media,
              "emoji": "", "fwd": False, "sid": _UIDS.get(who, "")}
+        if media == "voice":
+            m["dur"] = 6
+            _VOICE[(str(cid), self._next)] = text or "алло, ты тут? перезвони как сможешь, есть разговор"
+            m["text"] = ""
         c["msgs"].append(m)
         await self.on_message({"chat_id": str(cid), "name": c["name"], "kind": c["kind"], "mentioned": True,
                                "reply_to_me": False}, dict(m))
@@ -294,7 +341,7 @@ _CARDS = {
 }
 
 
-async def fake_llm(system: str, user: str, purpose: str):
+async def fake_llm(system: str, user: str, purpose: str, images: list | None = None):
     await asyncio.sleep(1.1)
     if CHAOS["ai_down"] > 0:  # демо: ИИ «лёг» — Двойник должен честно показать ошибку
         CHAOS["ai_down"] -= 1
@@ -336,8 +383,16 @@ async def fake_llm(system: str, user: str, purpose: str):
         if "завтра" in last or "выйти" in last:
             pool.insert(0, {"label": "Отказаться", "messages": ["я завтра никак, сорри"],
                             "why": "В рабочем чате ты отвечаешь по делу и без смайлов."})
-        payload = {"variants": pool[:n] if n > 1 else [random.choice(pool[:3])], "needs_you": False,
-                   "needs_you_reason": ""}
+        heard = re.findall(r"\[(?:голосовое|кружок)[^\]]*\] «([^»]+)»", chat)
+        if heard:  # демо: Двойник «послушал» голосовое и отвечает на сказанное
+            said = heard[-1]
+            pool.insert(0, {"label": "На голосовое", "messages": ["иду, 2 мин)"] if "лобби" in said else ["ага, понял)"],
+                            "why": f"Ответ на то, что сказали в голосовом: «{said[:60]}…»"})
+        if images:  # демо: Двойник «посмотрел» фото
+            pool.insert(0, {"label": "Про фото", "messages": ["ого, красота)", "это где?"],
+                            "why": "Ты обычно реагируешь коротко, со скобочкой, и сразу спрашиваешь подробности."})
+        payload = {"variants": pool[:n] if n > 1 else [pool[0] if (images or heard) else random.choice(pool[:3])],
+                   "needs_you": False, "needs_you_reason": ""}
     if "weak_points" in user and not payload.get("needs_you"):  # режим для споров
         payload = {"variants": _ARGUE[:n] if n > 1 else _ARGUE[:1], "needs_you": False, "needs_you_reason": "",
                    "weak_points": ["Обобщает: «все так делают» — и ни одного примера.",

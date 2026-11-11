@@ -53,10 +53,12 @@ class FakeLLM:
         self.reply = dict(REPLY)
         self.exc: Exception | None = None
         self.users: list[str] = []
+        self.images: list[list] = []
 
-    async def __call__(self, system: str, user: str, purpose: str):
+    async def __call__(self, system: str, user: str, purpose: str, images=None):
         self.calls += 1
         self.users.append(user)
+        self.images.append(list(images or []))
         self.started.set()
         try:
             if self.gate is not None:
@@ -420,6 +422,192 @@ class Learning(EngineCase):
         self.assertEqual([m["t"] for m in merged], [100, 200, 300])
         src = tg._with_ids({"messages": merged})
         self.assertEqual((src["last_id"], src["first_id"]), (8, 0))
+
+
+class PhotosAndVoice(EngineCase):
+    """Двойник смотрит фото и «слушает» голосовые (расшифровка Telegram) — и отвечает на них."""
+
+    async def test_photo_goes_to_ai_as_image(self) -> None:
+        cid = "101"  # Аня прислала фото заката и ещё не получила ответ
+        self.set_chat(cid, mode="auto")
+        await self.incoming("ну как тебе?", cid)
+        self.assertTrue(await until(lambda: len(self.outs(cid)) == 1))
+        imgs = self.fake.images[-1]
+        self.assertEqual(len(imgs), 1)
+        self.assertEqual(imgs[0]["mime"], "image/png")
+        self.assertTrue(imgs[0]["data"] and "Фото №1" in imgs[0]["label"] and "Аня" in imgs[0]["label"])
+        self.assertIn("[фото №1 — приложено к запросу] смотри какой закат сегодня", self.fake.users[-1])
+        self.assertIn("фото из этой переписки", self.fake.users[-1])
+
+    async def test_photos_off_sends_no_images(self) -> None:
+        cid = "101"
+        self.engine.settings.update({"see_photos": False})
+        res = await self.engine.suggest(cid)
+        self.assertEqual(self.fake.images[-1], [])
+        self.assertEqual(res["seen"]["photos"], 0)
+        self.assertIn("[фото] смотри какой закат", self.fake.users[-1])
+
+    async def test_voice_is_transcribed_and_answered(self) -> None:
+        self.drain()
+        res = await self.engine.suggest(self.CHAT)  # Макс прислал голосовое
+        self.assertEqual(res["seen"]["voices"], 1)
+        self.assertIn("[голосовое 0:07] «короче я уже в лобби сижу", self.fake.users[-1])
+        heard = [ev for ev in self.drain() if ev["type"] == "heard"]
+        self.assertTrue(heard and any("лобби" in t for t in heard[-1]["items"].values()))
+        view = await self.engine.chat_view(self.CHAT)  # расшифровка видна и в окне чата
+        self.assertTrue(any("лобби" in (m.get("heard") or "") for m in view["messages"]))
+        calls = []
+        orig = self.engine.tg.transcribe
+
+        async def counting(cid, mid):
+            calls.append(mid)
+            return await orig(cid, mid)
+        self.engine.tg.transcribe = counting
+        await self.engine.suggest(self.CHAT)
+        self.assertEqual(calls, [], "одно и то же голосовое не расшифровывается дважды")
+
+    async def test_voice_said_money_is_caught_by_stop_words(self) -> None:
+        self.set_chat(mode="auto")
+        await self.engine.tg.simulate(self.CHAT, "слушай, займи пять тысяч до пятницы", media="voice")
+        self.assertTrue(await until(lambda: bool(self.journal("needs_you"))))
+        self.assertEqual(self.journal("needs_you")[-1]["trigger"], "stop_word")
+        self.assertEqual(self.outs(), [])
+
+    async def test_unheard_voice_in_auto_calls_you(self) -> None:
+        self.set_chat(mode="auto")
+        await self.engine.tg.simulate(self.CHAT, "что-то важное", media="voice")
+        demo._VOICE.pop((self.CHAT, self.engine.tg._next), None)  # Telegram не смог расшифровать
+        self.assertTrue(await until(lambda: bool(self.journal("needs_you"))))
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.outs(), [])
+        self.assertEqual(self.journal("needs_you")[-1]["trigger"], "voice")
+        self.assertIn("не расшифровано", self.fake.users[-1])
+
+    async def test_no_premium_stops_trying_for_a_while(self) -> None:
+        calls = []
+
+        async def no_premium(cid, mid):
+            calls.append(mid)
+            raise tg.VoiceUnavailable("нужен Telegram Premium", premium=True)
+        self.engine.tg.transcribe = no_premium
+        res = await self.engine.suggest(self.CHAT)
+        self.assertEqual(res["seen"]["voice_errors"], ["нужен Telegram Premium"])
+        self.engine.media._voice.clear()
+        await self.engine.suggest(self.CHAT)
+        self.assertEqual(len(calls), 1, "после «нужен Premium» Двойник не дёргает Telegram на каждое сообщение")
+        self.assertIn("Premium", self.engine.state()["media"]["voice_block"])
+
+    async def test_too_long_voice_is_flagged_not_ignored(self) -> None:
+        self.set_chat(mode="auto")
+        await self.engine.tg.simulate(self.CHAT, "очень длинный рассказ", media="voice")
+        self.engine.tg._chats[self.CHAT]["msgs"][-1]["dur"] = 600  # 10 минут
+        self.assertTrue(await until(lambda: bool(self.journal("needs_you"))))
+        self.assertEqual(self.journal("needs_you")[-1]["trigger"], "voice")
+        self.assertIn("длиннее 5 минут", self.fake.users[-1])
+        self.assertEqual(self.outs(), [])
+
+    async def test_photo_for_chat_window(self) -> None:
+        mid = next(m["id"] for m in self.engine.tg._chats["101"]["msgs"] if m["media"] == "photo")
+        mime, data = await self.engine.media_photo("101", mid)
+        self.assertEqual(mime, "image/png")
+        self.assertTrue(data.startswith(b"\x89PNG"))
+
+
+class MediaFormats(unittest.IsolatedAsyncioTestCase):
+    def test_claude_content_puts_images_first(self) -> None:
+        self.assertEqual(llm.claude_content("привет", []), "привет")
+        blocks = llm.claude_content("ответь", [{"mime": "image/jpeg", "data": "QUJD", "label": "Фото №1"}])
+        self.assertEqual([b["type"] for b in blocks], ["text", "image", "text"])
+        self.assertEqual(blocks[1]["source"], {"type": "base64", "media_type": "image/jpeg", "data": "QUJD"})
+        self.assertEqual(blocks[-1]["text"], "ответь")
+
+    def test_claude_code_stream_roundtrip(self) -> None:
+        line = claude_code.stream_message("вопрос", [{"mime": "image/png", "data": "QUJD", "label": "Фото №1"}])
+        msg = json.loads(line)
+        self.assertEqual(msg["type"], "user")
+        self.assertEqual([b["type"] for b in msg["message"]["content"]], ["text", "image", "text"])
+        out = '{"type":"system","subtype":"init"}\n{"type":"assistant"}\n' \
+              '{"type":"result","subtype":"success","is_error":false,"result":"Красный.","usage":{"input_tokens":5}}\n'
+        res = claude_code.parse_stream(out)
+        self.assertEqual((res["result"], res["usage"]["input_tokens"]), ("Красный.", 5))
+        self.assertIsNone(claude_code.parse_stream("мусор"))
+
+    def test_msg_text_shows_what_ai_sees(self) -> None:
+        from dvoinik.style import msg_text
+        self.assertEqual(msg_text({"media": "voice", "dur": 75, "heard": "привет"}), "[голосовое 1:15] «привет»")
+        self.assertEqual(msg_text({"media": "voice", "heard_error": "нужен Premium"}),
+                         "[голосовое] (не расшифровано: нужен Premium)")
+        self.assertEqual(msg_text({"media": "photo", "photo_no": 2, "text": "смотри"}),
+                         "[фото №2 — приложено к запросу] смотри")
+        self.assertEqual(msg_text({"media": "photo", "text": "смотри"}), "[фото] смотри")
+
+    async def test_tg_transcribe_waits_for_telegram(self) -> None:
+        from telethon import errors
+        clean_data()
+        t = tg.TG(config.Settings(), None, lambda s: None)
+        t.state = "ready"
+        t._chats["5"] = {"name": "Макс", "kind": "private", "entity": object()}
+
+        class R:
+            def __init__(self, pending, text=""):
+                self.pending, self.text, self.transcription_id, self.trial_remains_num = pending, text, 77, 1
+
+        class Client:
+            def __init__(self):
+                self.mode = "pending"
+
+            async def get_messages(self, peer, ids):
+                return object()
+
+            async def __call__(self, req):
+                if self.mode == "premium":
+                    raise errors.PremiumAccountRequiredError(request=None)
+                return R(self.mode == "pending", "" if self.mode == "pending" else "сразу готово")
+
+        t.client = Client()
+        task = asyncio.create_task(t.transcribe("5", 10))
+        self.assertTrue(await until(lambda: 77 in t._tr_wait))
+
+        class Upd:
+            pending, transcription_id, text = False, 77, "расшифровка пришла позже"
+        await t._on_transcribed(Upd())
+        self.assertEqual(await task, {"text": "расшифровка пришла позже", "trial_left": 1})
+        t.client.mode = "ready"
+        self.assertEqual((await t.transcribe("5", 11))["text"], "сразу готово")
+        t.client.mode = "premium"
+        with self.assertRaises(tg.VoiceUnavailable) as cm:
+            await t.transcribe("5", 12)
+        self.assertTrue(cm.exception.premium)
+
+    async def test_tg_photo_takes_size_up_to_1600(self) -> None:
+        clean_data()
+        t = tg.TG(config.Settings(), None, lambda s: None)
+        t.state = "ready"
+        t._chats["5"] = {"name": "Аня", "kind": "private", "entity": object()}
+
+        class S:
+            def __init__(self, typ, w, h):
+                self.type, self.w, self.h = typ, w, h
+
+        class Photo:
+            sizes = [S("m", 320, 240), S("x", 800, 600), S("y", 1280, 960), S("w", 2560, 1920)]
+
+        class Msg:
+            photo, file, sticker = Photo(), None, None
+
+        got = {}
+
+        class Client:
+            async def get_messages(self, peer, ids):
+                return Msg()
+
+            async def download_media(self, m, file, thumb=None):
+                got["thumb"] = thumb
+                return b"\xff\xd8jpeg"
+
+        t.client = Client()
+        self.assertEqual(await t.photo_bytes("5", 3), ("image/jpeg", b"\xff\xd8jpeg"))
+        self.assertEqual(got["thumb"], "y", "размер передаётся буквой и не больше 1600 по большей стороне")
 
 
 class Data(unittest.TestCase):

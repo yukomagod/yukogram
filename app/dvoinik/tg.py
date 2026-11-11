@@ -33,6 +33,8 @@ def media_kind(m) -> tuple[str, str]:
                        ("photo", "photo"), ("audio", "audio"), ("poll", "poll"), ("geo", "geo"),
                        ("contact", "contact"), ("dice", "dice"), ("document", "file")):
         if getattr(m, attr, None):
+            if kind == "file" and _image_mime(m):
+                return "photo", ""  # картинку прислали файлом — для Двойника это тоже фото
             return kind, ""
     if getattr(m, "media", None) is not None and not getattr(m, "web_preview", None):
         return "other", ""
@@ -49,9 +51,31 @@ def _name(entity) -> str:
         return ""
 
 
+IMAGE_MIMES = ("image/jpeg", "image/png", "image/webp")
+IMAGE_MAX_BYTES = 4_500_000  # больше — Claude не примет (у него предел 5 МБ на картинку)
+PHOTO_MAX_SIDE = 1600        # фото берём в размере не больше этого: ИИ хватает, а запрос легче
+
+
+def _image_mime(m) -> str:
+    """mime картинки, присланной файлом (jpeg/png/webp), или ''."""
+    try:
+        f = m.file
+        mime = (getattr(f, "mime_type", "") or "").lower() if f else ""
+    except Exception:
+        return ""
+    return mime if mime in IMAGE_MIMES and not getattr(m, "sticker", None) else ""
+
+
+def _duration(m) -> int:
+    try:
+        return int(getattr(m.file, "duration", 0) or 0) if m.file else 0
+    except Exception:
+        return 0
+
+
 def msg_dict(m, who: str = "") -> dict:
     kind, emoji = media_kind(m)
-    return {
+    d = {
         "id": m.id,
         "out": bool(getattr(m, "out", False)),
         "t": int(m.date.timestamp()) if getattr(m, "date", None) else int(time.time()),
@@ -62,6 +86,29 @@ def msg_dict(m, who: str = "") -> dict:
         "fwd": bool(getattr(m, "fwd_from", None)),
         "sid": str(getattr(m, "sender_id", "") or ""),
     }
+    if kind in ("voice", "videonote", "audio", "video"):
+        d["dur"] = _duration(m)
+    return d
+
+
+def _pick_size(photo, limit: int = PHOTO_MAX_SIDE):
+    """Самый крупный размер фото, у которого большая сторона не больше limit (None — брать как есть)."""
+    best = None
+    for s in getattr(photo, "sizes", None) or []:
+        w, h = getattr(s, "w", 0) or 0, getattr(s, "h", 0) or 0
+        if not w or not h or max(w, h) > limit:
+            continue
+        if best is None or w * h > best.w * best.h:
+            best = s
+    return best
+
+
+class VoiceUnavailable(UserError):
+    """Telegram не расшифровал голосовое. premium=True — без Telegram Premium (кончились бесплатные)."""
+
+    def __init__(self, message: str, premium: bool = False) -> None:
+        super().__init__(message)
+        self.premium = premium
 
 
 def _msg_key(m: dict) -> tuple:
@@ -173,6 +220,9 @@ class TG:
         self._retry_task: asyncio.Task | None = None
         self._retry_n = 0
         self._watch_task: asyncio.Task | None = None
+        # Расшифровки голосовых, которые Telegram делает не сразу: id расшифровки → ожидание / готовый текст
+        self._tr_wait: dict[int, asyncio.Future] = {}
+        self._tr_done: dict[int, str] = {}
 
     # ---- состояние ----
 
@@ -353,10 +403,12 @@ class TG:
         self._set("error", f"Связь с Telegram потеряна. Двойник переподключится сам через {delay} сек.")
 
     async def _ready(self) -> None:
-        from telethon import events
+        from telethon import events, types
         me = await self.client.get_me()
-        self.me = {"id": me.id, "name": _name(me), "username": me.username or ""}
+        self.me = {"id": me.id, "name": _name(me), "username": me.username or "",
+                   "premium": bool(getattr(me, "premium", False))}
         self.client.add_event_handler(self._on_new, events.NewMessage())
+        self.client.add_event_handler(self._on_transcribed, events.Raw(types.UpdateTranscribedAudio))
         self._retry_n = 0
         try:
             await self.dialogs(force=True)
@@ -537,6 +589,87 @@ class TG:
                 raise UserError(f"Telegram не отправил сообщение: {e}")
             sent.append(msg_dict(m))
         return sent
+
+    # ---- фото и голосовые ----
+
+    async def _message(self, chat_id: str, msg_id: int):
+        self._require()
+        peer = await self._peer(chat_id)
+        m = await self._guard(self.client.get_messages(peer, ids=int(msg_id)))
+        return peer, m
+
+    async def photo_bytes(self, chat_id: str, msg_id: int) -> tuple[str, bytes] | None:
+        """Фото из сообщения — (mime, байты) в размере не больше PHOTO_MAX_SIDE, или None, если фото нет."""
+        _, m = await self._message(chat_id, msg_id)
+        if m is None:
+            return None
+        if getattr(m, "photo", None):
+            size = _pick_size(m.photo)
+            # размер передаём буквой ("x", "y"…): объект PhotoSizeProgressive Telethon молча не скачает
+            data = await self._guard(self.client.download_media(m, bytes, thumb=size.type if size else None))
+            mime = "image/jpeg"
+        elif _image_mime(m):
+            size = getattr(m.file, "size", 0) or 0
+            if size > IMAGE_MAX_BYTES:
+                return None
+            data, mime = await self._guard(self.client.download_media(m, bytes)), _image_mime(m)
+        else:
+            return None
+        if not data or len(data) > IMAGE_MAX_BYTES:
+            return None
+        return mime, bytes(data)
+
+    async def transcribe(self, chat_id: str, msg_id: int, timeout: float = 40.0) -> dict:
+        """Расшифровка голосового или кружка средствами Telegram: {"text", "trial_left"}.
+
+        С Telegram Premium — без ограничений; без него Telegram даёт несколько бесплатных расшифровок
+        в неделю, потом — VoiceUnavailable(premium=True). Иногда Telegram расшифровывает не сразу —
+        тогда ждём событие UpdateTranscribedAudio (и один раз переспрашиваем)."""
+        from telethon import errors, functions
+        peer, m = await self._message(chat_id, msg_id)
+        if m is None:
+            raise VoiceUnavailable("сообщение не найдено")
+        req = functions.messages.TranscribeAudioRequest(peer=peer, msg_id=int(msg_id))
+        try:
+            r = await self._guard(self.client(req))
+        except errors.FloodWaitError as e:
+            raise _flood(e)
+        except errors.RPCError as e:
+            if "PREMIUM" in str(e).upper() or e.__class__.__name__.startswith("Premium"):
+                raise VoiceUnavailable("бесплатные расшифровки Telegram на этой неделе закончились — нужен "
+                                       "Telegram Premium", premium=True)
+            raise VoiceUnavailable(f"Telegram не расшифровал: {e}")
+        text = r.text or ""
+        if getattr(r, "pending", False):
+            tid = r.transcription_id
+            text = self._tr_done.pop(tid, None) or ""
+            if not text:
+                fut = self._tr_wait.setdefault(tid, asyncio.get_running_loop().create_future())
+                try:
+                    text = await asyncio.wait_for(asyncio.shield(fut), timeout=timeout)
+                except asyncio.TimeoutError:
+                    r2 = await self._guard(self.client(req))  # вдруг событие потерялось — спросим ещё раз
+                    if getattr(r2, "pending", False):
+                        raise VoiceUnavailable("Telegram слишком долго расшифровывает")
+                    text = r2.text or ""
+                finally:
+                    self._tr_wait.pop(tid, None)
+        if not text.strip():
+            raise VoiceUnavailable("в голосовом не нашлось слов")
+        return {"text": text.strip(), "trial_left": getattr(r, "trial_remains_num", None)}
+
+    async def _on_transcribed(self, update) -> None:
+        """Telegram дорасшифровал голосовое: отдаём текст тому, кто его ждёт."""
+        if getattr(update, "pending", False):
+            return
+        tid, text = update.transcription_id, update.text or ""
+        fut = self._tr_wait.get(tid)
+        if fut is not None and not fut.done():
+            fut.set_result(text)
+        else:
+            self._tr_done[tid] = text
+            while len(self._tr_done) > 50:
+                self._tr_done.pop(next(iter(self._tr_done)))
 
     def _learn_msg(self, m, info: dict) -> dict | None:
         if getattr(m, "action", None) is not None:
