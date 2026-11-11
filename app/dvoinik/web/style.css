@@ -437,3 +437,12 @@ details.how p { color: var(--muted); font-size: 13px; }
 .to-pick label { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); min-width: 0; }
 .to-pick select { width: auto; max-width: 340px; padding: 4px 8px; font-size: 13px; min-width: 0; }
 @media (max-width: 700px) { .to-pick select { max-width: 200px; } }
+
+/* 1.10: «Что видел ИИ», подробности в журнале, демо трудных случаев */
+.prompt-box { margin-top: 10px; font-size: 13px; }
+.prompt-box summary { cursor: pointer; color: var(--muted); width: max-content; }
+.prompt-box summary:hover { color: var(--ink); }
+.prompt-box h4 { margin: 10px 0 4px; font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.prompt-pre { margin: 0; max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 ui-monospace, Consolas, monospace; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; color: var(--ink-2); }
+.jmeta { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
+.demo-chaos { width: auto; max-width: 230px; font-size: 13px; padding: 5px 9px; }

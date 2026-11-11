@@ -10,12 +10,14 @@ from __future__ import annotations
 import threading
 import time
 
-from .config import data_path, load_json, save_json
+from .config import UserError, data_path, load_json, save_json
 from .style import MIN_MINE, StyleModel, analyze_chat
 
 RECENT_LIMIT = 1500       # сколько последних сообщений чата смотреть, если он не выучен
 RECENT_TTL = 3 * 3600     # через сколько секунд скачать их заново
+RECENT_KEEP = 60          # сколько таких скачанных переписок держать в памяти
 CARD_MAX = 4000
+HISTORY_MAX = 5           # сколько прежних версий карточки хранить
 
 
 def user_id(value) -> str:
@@ -70,16 +72,39 @@ class People:
 
     def card_info(self, key) -> dict:
         c = self.cards.get(str(key)) or {}
-        return {"card": c.get("card", ""), "at": c.get("at", 0), "ai": bool(c.get("ai"))}
+        return {"card": c.get("card", ""), "at": c.get("at", 0), "ai": bool(c.get("ai")),
+                "prev": len(c.get("history") or [])}
 
     def set_card(self, key, text: str, name: str = "", by_ai: bool = False) -> dict:
+        """Новая версия карточки. Прежние версии не теряются: последние HISTORY_MAX хранятся рядом."""
         key = str(key)
         text = (text or "").strip()[:CARD_MAX]
-        if text:
-            self.cards[key] = {"card": text, "name": name or (self.cards.get(key) or {}).get("name", ""),
-                               "at": time.time(), "ai": by_ai}
+        old = self.cards.get(key) or {}
+        hist = [h for h in (old.get("history") or []) if isinstance(h, dict) and h.get("card")]
+        if old.get("card") and old["card"] != text:
+            hist.insert(0, {"card": old["card"], "at": old.get("at", 0), "ai": bool(old.get("ai"))})
+        hist = hist[:HISTORY_MAX]
+        name = name or old.get("name", "")
+        if text or hist:  # стёртую карточку можно вернуть, пока есть прежние версии
+            self.cards[key] = {"card": text, "name": name, "at": time.time(), "ai": by_ai and bool(text),
+                               "history": hist}
         else:
             self.cards.pop(key, None)
+        save_json(self.file, self.cards)
+        return self.card_info(key)
+
+    def undo_card(self, key) -> dict:
+        """Вернуть прошлую версию карточки (нынешняя становится прошлой — так можно вернуться обратно)."""
+        key = str(key)
+        c = self.cards.get(key) or {}
+        hist = [h for h in (c.get("history") or []) if isinstance(h, dict) and h.get("card")]
+        if not hist:
+            raise UserError("Прошлых версий карточки нет")
+        prev = hist.pop(0)
+        if c.get("card"):
+            hist.insert(0, {"card": c["card"], "at": c.get("at", 0), "ai": bool(c.get("ai"))})
+        self.cards[key] = {"card": prev["card"], "name": c.get("name", ""), "at": prev.get("at") or time.time(),
+                           "ai": bool(prev.get("ai")), "history": hist[:HISTORY_MAX]}
         save_json(self.file, self.cards)
         return self.card_info(key)
 
@@ -95,6 +120,9 @@ class People:
 
     def set_recent(self, key: str, messages: list[dict]) -> None:
         self._recent[str(key)] = (time.time(), list(messages or []))
+        if len(self._recent) > RECENT_KEEP:  # память не растёт с каждым новым собеседником
+            for k in sorted(self._recent, key=lambda k: self._recent[k][0])[:len(self._recent) - RECENT_KEEP]:
+                self._recent.pop(k, None)
 
     def group_messages(self, key: str) -> list[dict]:
         """Что этот человек писал в общих группах (по выученным перепискам): он там тот же, что и в личке.
@@ -186,6 +214,8 @@ class People:
             out[key] = {"key": key, "name": s.get("title", ""), "kind": s.get("kind", "private"), "mine": mine,
                         "card": bool(self.card(key))}
         for key, c in self.cards.items():
+            if not c.get("card"):
+                continue  # стёртая карточка (остались только прежние версии)
             if key not in out:
                 out[key] = {"key": key, "name": c.get("name") or key, "kind": "private", "mine": 0, "card": True}
             else:

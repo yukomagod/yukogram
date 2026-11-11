@@ -30,6 +30,8 @@ MAX_UPLOAD = 1024 * 1024 * 1024
 log = logging.getLogger("dvoinik")
 # Секрет для команд от значка в трее (Dvoinik.exe передаёт его при запуске)
 CONTROL = os.environ.get("DVOINIK_CONTROL", "")
+# Версия команд для значка в трее (/api/control/…): state, pause, quit. Новые команды — только добавляются.
+CONTROL_API = 1
 
 # Windows иногда хранит в реестре неверные типы файлов (.js как text/plain) — задаём явно
 for _ext, _type in ((".js", "text/javascript"), (".css", "text/css"), (".woff", "font/woff"),
@@ -209,7 +211,8 @@ def create_app(engine: Engine, port: int) -> Starlette:
         return await engine.style_profile_build()
 
     async def style_learn(request, body):
-        engine.learn_start(body.get("chats") or [], int(body.get("limit") if body.get("limit") is not None else 0))
+        engine.learn_start(body.get("chats") or [], int(body.get("limit") if body.get("limit") is not None else 0),
+                           only_new=bool(body.get("only_new")))
         return {"learning": engine.learning}
 
     async def people_list(request, body):
@@ -224,6 +227,12 @@ def create_app(engine: Engine, port: int) -> Starlette:
 
     async def person_card_build(request, body):
         return await engine.person_card_build(request.path_params["key"])
+
+    async def person_card_undo(request, body):
+        return await engine.person_card_undo(request.path_params["key"])
+
+    async def prompt_get(request, body):
+        return engine.prompt_payload(request.path_params["rid"])
 
     async def backup_get(request: Request):
         if not allowed(request):
@@ -297,8 +306,9 @@ def create_app(engine: Engine, port: int) -> Starlette:
         if not ok:
             return JSONResponse({"error": "forbidden"}, status_code=403)
         action = request.path_params["action"]
-        if action == "state":
-            return JSONResponse({"paused": engine.settings["paused"], "tg": engine.tg.state})
+        if action == "state":  # api — версия договора «значок в трее ↔ программа»: меняется, только если он ломается
+            return JSONResponse({"paused": engine.settings["paused"], "tg": engine.tg.state, "api": CONTROL_API,
+                                 "version": __version__})
         if action == "pause" and request.method == "POST":
             try:
                 body = await request.json()
@@ -317,6 +327,9 @@ def create_app(engine: Engine, port: int) -> Starlette:
             raise UserError("Только в демо-режиме")
         await engine.tg.simulate(str(body.get("chat_id")), str(body.get("text") or "привет"))
         return {"ok": True}
+
+    async def demo_scenario(request, body):
+        return await engine.demo_scenario(str(body.get("name") or ""), str(body.get("chat_id") or ""))
 
     def r(path: str, fn, methods=("GET",)):
         return Route(path, api(fn), methods=list(methods))
@@ -355,6 +368,8 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/people/{key}", person_get),
         r("/api/people/{key}/card", person_card, P),
         r("/api/people/{key}/card/build", person_card_build, P),
+        r("/api/people/{key}/card/undo", person_card_undo, P),
+        r("/api/prompts/{rid}", prompt_get),
         Route("/api/backup", backup_get),
         r("/api/restore", restore, P),
         r("/api/data/open", data_open, P),
@@ -368,6 +383,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/journal", journal),
         r("/api/changelog", changelog),
         r("/api/demo/incoming", demo_incoming, P),
+        r("/api/demo/scenario", demo_scenario, P),
         r("/api/quit", quit_, P),
         Route("/api/control/{action}", control, methods=["GET", "POST"]),
         Mount("/static", StaticFiles(directory=str(WEB)), name="static"),

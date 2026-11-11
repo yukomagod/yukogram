@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -38,6 +39,10 @@ _bad_effort: set[tuple[str, str]] = set()
 
 class ClaudeCodeError(Exception):
     pass
+
+
+class Cancelled(ClaudeCodeError):
+    """Ответ больше не нужен — Claude Code остановлен."""
 
 
 def find_binary(custom: str = "") -> str | None:
@@ -69,20 +74,55 @@ def _env() -> dict:
     return env
 
 
-def _run(args: list[str], stdin_text: str | None, cwd: str | None, timeout: int) -> tuple[int, str, str]:
+def _kill(p: subprocess.Popen) -> None:
+    """Останавливает Claude Code вместе с дочерними процессами (claude.cmd запускает node)."""
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, timeout=10,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        p.kill()
+    except OSError:
+        pass
+    try:
+        p.communicate(timeout=5)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+
+
+def _run(args: list[str], stdin_text: str | None, cwd: str | None, timeout: int,
+         cancel: threading.Event | None = None) -> tuple[int, str, str]:
+    """Запускает claude и ждёт ответа. cancel — флаг «ответ больше не нужен»: процесс останавливается сразу."""
     kwargs = {}
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW  # без мелькающего чёрного окна
     try:
-        p = subprocess.run(args, input=(stdin_text or "").encode("utf-8"), capture_output=True, cwd=cwd,
-                           env=_env(), timeout=timeout, **kwargs)
+        p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd,
+                             env=_env(), **kwargs)
     except FileNotFoundError:
         raise ClaudeCodeError(NOT_INSTALLED)
-    except subprocess.TimeoutExpired:
-        raise ClaudeCodeError("Claude Code слишком долго не отвечал — попробуй ещё раз")
     except OSError as e:
         raise ClaudeCodeError(f"Не получилось запустить Claude Code: {e}")
-    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+    deadline = time.monotonic() + timeout
+    data: bytes | None = (stdin_text or "").encode("utf-8")
+    while True:
+        try:
+            out, err = p.communicate(input=data, timeout=0.5)
+            break
+        except subprocess.TimeoutExpired:
+            data = None  # запрос уже отдан — при повторе передавать его нельзя
+            if cancel is not None and cancel.is_set():
+                _kill(p)
+                raise Cancelled("Ответ больше не нужен")
+            if time.monotonic() > deadline:
+                _kill(p)
+                raise ClaudeCodeError("Claude Code слишком долго не отвечал — попробуй ещё раз")
+        except OSError as e:
+            _kill(p)
+            raise ClaudeCodeError(f"Не получилось поговорить с Claude Code: {e}")
+    return p.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
 
 def _parse_json(out: str) -> dict | None:
@@ -149,11 +189,13 @@ def _system_file(workdir: Path, system: str) -> Path:
 
 
 def complete_sync(binary: str, workdir: Path, system: str, user: str, model: str, effort: str | None,
-                  timeout: int) -> tuple[str, dict, str | None]:
+                  timeout: int, cancel: threading.Event | None = None) -> tuple[str, dict, str | None]:
     """Один ответ через `claude -p`. Возвращает (текст, расход токенов, применённый уровень усилий)."""
     sys_file = _system_file(workdir, system)
     last_err = ""
     for _ in range(len(OPTIONAL_FLAGS) + 2):
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("Ответ больше не нужен")
         use_effort = bool(effort) and "--effort" not in _dropped and (model, effort) not in _bad_effort
         args = [binary, "-p", "--output-format", "json", "--model", model, "--max-turns", "1",
                 "--tools", "", "--system-prompt-file", str(sys_file)]
@@ -165,7 +207,7 @@ def complete_sync(binary: str, workdir: Path, system: str, user: str, model: str
                     args += [flag, effort]
             else:
                 args.append(flag)
-        code, out, err = _run(args, user, str(workdir), timeout)
+        code, out, err = _run(args, user, str(workdir), timeout, cancel)
         bad = _unknown_flag(err + "\n" + out)
         if bad in OPTIONAL_FLAGS and bad not in _dropped:
             _dropped.add(bad)  # старая версия Claude Code не знает этот флаг

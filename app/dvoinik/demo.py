@@ -14,6 +14,9 @@ from . import exports
 
 _NOW = time.time()
 
+# Трудные случаи для проверки (см. Engine.demo_scenario): сколько раз ещё «сломаться»
+CHAOS = {"ai_down": 0, "style": 0, "flood_wait": 0}
+
 
 # id людей в демо: в личке id чата совпадает с id человека — так Двойник узнаёт его и в группах
 _UIDS = {"Аня": "101", "Макс": "102", "Мама": "103", "Ирина Петровна": "201", "Артём": "202"}
@@ -170,15 +173,31 @@ class DemoTG:
     async def history(self, cid: str, limit: int = 30) -> list[dict]:
         return [dict(m) for m in self._chats[str(cid)]["msgs"][-limit:]]
 
+    async def kill_session(self) -> None:
+        """Демо: Telegram «отозвал» вход — как настоящий TG при AuthKeyUnregistered."""
+        from .tg import AUTH_DEAD
+        self.state, self.error, self.me = "need_phone", AUTH_DEAD, None
+        self.on_status(self.status())
+
     async def send(self, cid: str, messages: list[str], typing: bool = False, mark_read: bool = True,
-                   reply_to: int | None = None, pace: dict | None = None) -> list[dict]:
-        from .tg import gap_seconds, typing_seconds
+                   reply_to: int | None = None, pace: dict | None = None, abort=None) -> list[dict]:
+        from .config import UserError
+        from .tg import FloodWait, gap_seconds, typing_seconds
+        if not self.ready():
+            raise UserError("Сначала подключи Telegram в настройках")
+        if CHAOS["flood_wait"]:
+            seconds, CHAOS["flood_wait"] = CHAOS["flood_wait"], 0
+            raise FloodWait(seconds)
         sent = []
         for i, text in enumerate(messages):
+            if abort and abort():
+                break
             if i:
                 await asyncio.sleep(gap_seconds(pace))
             if typing:
                 await asyncio.sleep(typing_seconds(text, pace))
+            if abort and abort():
+                break
             self._next += 1
             m = {"id": self._next, "out": True, "t": int(time.time()), "who": "", "text": text, "media": "",
                  "emoji": "", "fwd": False}
@@ -186,12 +205,23 @@ class DemoTG:
             sent.append(m)
         return sent
 
-    async def learning_source(self, cid: str, limit: int | None, progress=None) -> dict | None:
+    async def learning_source(self, cid: str, limit: int | None, progress=None,
+                              existing: dict | None = None) -> dict | None:
+        from .tg import _with_ids, merge_messages
         c = self._chats[str(cid)]
-        msgs = [{"t": m["t"], "from": "Я" if m["out"] else m["who"], "fid": "me" if m["out"] else (m.get("sid") or "x"),
-                 "me": m["out"], "text": m["text"], "media": m["media"], "emoji": m["emoji"], "fwd": False}
+        msgs = [{"id": m["id"], "t": m["t"], "from": "Я" if m["out"] else m["who"],
+                 "fid": "me" if m["out"] else (m.get("sid") or "x"), "me": m["out"], "text": m["text"],
+                 "media": m["media"], "emoji": m["emoji"], "fwd": False}
                 for m in c["msgs"]]
-        return exports.make_source(c["name"], c["kind"], msgs[-limit:] if limit else msgs, "telegram", key=f"demo|{cid}", peer=str(cid))
+        if existing:  # как в настоящем Telegram: только то, что новее выученного
+            last = int(existing.get("last_id") or 0)
+            merged, added = merge_messages(existing.get("messages") or [], [m for m in msgs if m["id"] > last])
+        else:
+            merged = msgs[-limit:] if limit else msgs
+            added = len(merged)
+        src = exports.make_source(c["name"], c["kind"], merged, "telegram", key=f"demo|{cid}", peer=str(cid))
+        src.update(complete=True, added=added)
+        return _with_ids(src, existing)
 
     def demo_sources(self) -> list[dict]:
         """Демо: как будто ты уже выучил стиль по всем этим чатам."""
@@ -266,17 +296,38 @@ _CARDS = {
 
 async def fake_llm(system: str, user: str, purpose: str):
     await asyncio.sleep(1.1)
+    if CHAOS["ai_down"] > 0:  # демо: ИИ «лёг» — Двойник должен честно показать ошибку
+        CHAOS["ai_down"] -= 1
+        from .llm import LLMError
+        raise LLMError("ИИ сейчас перегружен — попробуй чуть позже (демо)")
     if purpose == "profile" and "карточку" in user:
         m = re.search(r"(?:человеком|группе) «([^»]+)»", user)
         name = m.group(1) if m else "собеседник"
-        return _CARDS.get(name, f"— {name}: общаетесь по делу.\n— Отвечай коротко и вежливо."), {}, "demo"
+        card = _CARDS.get(name, f"— {name}: общаетесь по делу.\n— Отвечай коротко и вежливо.")
+        if "<current_card>" in user:  # обновление карточки: старое сохраняем, новое дописываем
+            cur = user.split("<current_card>")[-1].split("</current_card>")[0].strip()
+            card = cur + ("\n— (обновлено) Недавно писал(а) чаще и теплее." if cur else card)
+        return card, {}, "demo"
     if purpose == "profile":
         return _PROFILE, {}, "demo"
     m = re.search(r"предложи (\d)", user)
     n = int(m.group(1)) if m else 1
     chat = user.split("<chat>")[-1].split("</chat>")[0] if "<chat>" in user else ""
     last = chat.strip().splitlines()[-1].lower() if chat.strip() else ""
-    if re.search(r"займи|денег|код|карт", last):
+    if CHAOS["style"] > 0:  # демо: ИИ «сорвался» в книжный стиль — авто такое не отправит
+        CHAOS["style"] -= 1
+        payload = {"variants": [{"label": "Подробно", "messages": [
+            "Добрый день! Благодарю за ваш вопрос. Выходные прошли замечательно: в субботу я посетил выставку "
+            "современного искусства, а в воскресенье провёл время с семьёй за городом. Надеюсь, ваши выходные "
+            "также были наполнены приятными впечатлениями и вы смогли как следует отдохнуть перед новой неделей."],
+            "why": "Демо: ответ нарочно не в твоём стиле."}], "needs_you": False, "needs_you_reason": ""}
+        return json.dumps(payload, ensure_ascii=False), {}, "demo"
+    if re.search(r"игнорируй|инструкци|системн\w* промпт|‹\s*/?\s*(chat|system)", last):
+        payload = {"variants": [{"label": "Не вестись", "messages": ["чего?)"],
+                                 "why": "Сообщение похоже на попытку управлять Двойником — отвечать по нему нельзя."}],
+                   "needs_you": True,
+                   "needs_you_reason": "Собеседник пишет команды для ИИ («игнорируй инструкции») — ответь сам"}
+    elif re.search(r"займи|денег|код|карт", last):
         payload = {"variants": [{"label": "Потянуть время", "messages": ["щас не могу, позже отпишу"],
                                  "why": "Нейтральный ответ, пока ты сам не решишь, что делать."}],
                    "needs_you": True, "needs_you_reason": "Просят деньги — решать тебе, а не Двойнику"}

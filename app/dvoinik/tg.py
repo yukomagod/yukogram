@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import logging
 import platform
 import random
@@ -63,6 +64,42 @@ def msg_dict(m, who: str = "") -> dict:
     }
 
 
+def _msg_key(m: dict) -> tuple:
+    return (int(m.get("t") or 0), str(m.get("fid") or ""), (m.get("text") or "")[:80], m.get("media") or "")
+
+
+def merge_messages(old: list[dict], extra: list[dict]) -> tuple[list[dict], int]:
+    """Выученные сообщения + новые, без повторов (по id из Telegram, а у старых — по времени, автору и тексту).
+
+    Возвращает (все сообщения по времени, сколько добавилось)."""
+    ids = {m["id"] for m in old if m.get("id")}
+    keys = {_msg_key(m) for m in old}
+    out, added = list(old), 0
+    for m in extra:
+        k = _msg_key(m)
+        if (m.get("id") and m["id"] in ids) or k in keys:
+            continue
+        out.append(m)
+        keys.add(k)
+        if m.get("id"):
+            ids.add(m["id"])
+        added += 1
+    out.sort(key=lambda m: int(m.get("t") or 0))
+    return out, added
+
+
+_merge_messages = merge_messages
+
+
+def _with_ids(src: dict, existing: dict | None = None) -> dict:
+    """Запоминает, до какого сообщения переписка уже скачана, — в следующий раз качаются только новые."""
+    msgs = src.get("messages") or []
+    ids = [m["id"] for m in msgs if m.get("id")]
+    src["last_id"] = max(ids) if ids else int((existing or {}).get("last_id") or 0)
+    src["first_id"] = msgs[0]["id"] if msgs and msgs[0].get("id") else 0
+    return src
+
+
 def typing_seconds(text: str, pace: dict | None = None) -> float:
     """Сколько «печатать» сообщение: по длине и скорости, не дольше максимума, с живым разбросом."""
     pace = pace or {}
@@ -77,8 +114,43 @@ def gap_seconds(pace: dict | None = None) -> float:
     return gap * random.uniform(0.8, 1.25) if gap > 0 else 0.0
 
 
-def _flood(e) -> UserError:
-    return UserError(f"Telegram просит подождать {getattr(e, 'seconds', '?')} сек перед следующей попыткой")
+class FloodWait(UserError):
+    """Telegram просит подождать (Flood Control): seconds — сколько."""
+
+    def __init__(self, seconds: int) -> None:
+        self.seconds = int(seconds or 0)
+        super().__init__(f"Telegram просит подождать {self.seconds} сек перед следующей попыткой")
+
+
+def _flood(e) -> FloodWait:
+    return FloodWait(getattr(e, "seconds", 0) or 0)
+
+
+AUTH_DEAD = ("Telegram завершил вход Двойника: сеанс отключили на телефоне, он устарел или им пользуются "
+             "с двух компьютеров сразу. Войди заново: Настройки → Telegram.")
+ACCOUNT_DEAD = "Telegram пишет, что аккаунт удалён или заблокирован — Двойник отключился от него."
+
+
+def auth_dead(e) -> bool:
+    """Ошибка значит, что вход в Telegram больше не действует (а не просто пропала связь)."""
+    if e is None:
+        return False
+    from telethon import errors
+    if isinstance(e, errors.SessionPasswordNeededError):  # это шаг входа, а не потерянный вход
+        return False
+    kinds = tuple(k for k in (getattr(errors, "UnauthorizedError", None), getattr(errors, "AuthKeyError", None),
+                              getattr(errors, "AuthKeyNotFound", None)) if k)
+    if kinds and isinstance(e, kinds):
+        return True
+    buf = getattr(errors, "InvalidBufferError", None)
+    return bool(buf and isinstance(e, buf) and getattr(e, "code", None) == 404)
+
+
+def _account_dead(e) -> bool:
+    from telethon import errors
+    kinds = tuple(k for k in (getattr(errors, "UserDeactivatedError", None),
+                              getattr(errors, "UserDeactivatedBanError", None)) if k)
+    return bool(kinds) and isinstance(e, kinds)
 
 
 class TG:
@@ -100,6 +172,7 @@ class TG:
         self._start_lock = asyncio.Lock()
         self._retry_task: asyncio.Task | None = None
         self._retry_n = 0
+        self._watch_task: asyncio.Task | None = None
 
     # ---- состояние ----
 
@@ -185,22 +258,37 @@ class TG:
         try:
             await asyncio.wait_for(self.client.connect(), timeout=self.CONNECT_TIMEOUT)
             authorized = await self.client.is_user_authorized()
-        except (asyncio.TimeoutError, TimeoutError, ConnectionError, OSError) as e:
-            log.warning("Telegram connect failed: %s", str(e) or type(e).__name__)
-            delay = self._schedule_retry()
-            self._set("error", f"Нет связи с Telegram — проверь интернет. Двойник попробует снова сам через {delay} сек.")
-            return
         except Exception as e:
+            if auth_dead(e):
+                await self._session_dead(e)
+                return
+            if isinstance(e, (asyncio.TimeoutError, TimeoutError, ConnectionError, OSError)):
+                log.warning("Telegram connect failed: %s", str(e) or type(e).__name__)
+                delay = self._schedule_retry()
+                self._set("error", f"Нет связи с Telegram — проверь интернет. Двойник попробует снова сам через {delay} сек.")
+                return
             log.warning("Telegram connect failed: %s", e)
             self._set("error", f"Нет связи с Telegram: {e or type(e).__name__}")
             return
         if authorized:
-            await self._ready()
+            try:
+                await self._ready()
+            except Exception as e:
+                if not auth_dead(e):
+                    raise
+                await self._session_dead(e)
         else:
             self._set("need_phone")
 
+    def _cancel_watch(self) -> None:
+        t = self._watch_task
+        if t is not None and t is not asyncio.current_task() and not t.done():
+            t.cancel()
+        self._watch_task = None
+
     async def stop(self) -> None:
         self._cancel_retry()
+        self._cancel_watch()
         if self.client is not None:
             try:
                 await self.client.disconnect()
@@ -208,6 +296,61 @@ class TG:
                 pass
         self.client = None
         self.me = None
+
+    async def _session_dead(self, e) -> None:
+        """Вход больше не действует: отключаемся, откладываем файл входа и просим войти заново.
+
+        Никаких повторных попыток — с мёртвым входом они бесполезны и только злят Telegram."""
+        dead_account = _account_dead(e)
+        log.warning("Telegram отключил вход Двойника: %s", type(e).__name__)
+        client = self.client
+        await self.stop()
+        if client is not None:
+            try:
+                client.session.close()
+            except Exception:
+                pass
+        self._chats.clear()
+        self._dialogs_cache = (0.0, [])
+        stamp = int(time.time())
+        for name in ("telegram.session", "telegram.session-journal"):
+            p = data_path(name)
+            if p.exists():
+                try:
+                    p.rename(p.with_name(f"{name}.revoked-{stamp}"))
+                except OSError as err:
+                    log.warning("Не получилось отложить %s: %s", name, err)
+        self._set("need_phone", ACCOUNT_DEAD if dead_account else AUTH_DEAD)
+
+    async def _guard(self, coro):
+        """Выполняет запрос к Telegram; если оказалось, что вход больше не действует, — честно говорит об этом."""
+        try:
+            return await coro
+        except Exception as e:
+            if auth_dead(e):
+                await self._session_dead(e)
+                raise UserError(ACCOUNT_DEAD if _account_dead(e) else AUTH_DEAD) from e
+            raise
+
+    async def _watch(self, client) -> None:
+        """Сторож связи: Telethon сам переподключается после сна и смены сети, но если он сдался
+        или Telegram забыл ключ входа — Двойник узнаёт об этом сразу, а не при следующей отправке."""
+        err = None
+        try:
+            await client.disconnected
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            err = e
+        if self.client is not client:
+            return  # это мы сами отключились
+        self._watch_task = None
+        if auth_dead(err):
+            await self._session_dead(err)
+            return
+        log.warning("Связь с Telegram потеряна: %s", type(err).__name__ if err else "отключение")
+        delay = self._schedule_retry()
+        self._set("error", f"Связь с Telegram потеряна. Двойник переподключится сам через {delay} сек.")
 
     async def _ready(self) -> None:
         from telethon import events
@@ -217,8 +360,12 @@ class TG:
         self._retry_n = 0
         try:
             await self.dialogs(force=True)
-        except Exception:
+        except Exception as e:
+            if auth_dead(e):
+                raise
             log.exception("Не удалось загрузить список чатов")
+        self._cancel_watch()
+        self._watch_task = asyncio.create_task(self._watch(self.client))
         self._set("ready")
 
     async def send_code(self, phone: str) -> None:
@@ -296,6 +443,9 @@ class TG:
         ts, cached = self._dialogs_cache
         if not force and time.time() - ts < 8:
             return cached
+        return await self._guard(self._load_dialogs())
+
+    async def _load_dialogs(self) -> list[dict]:
         out = []
         async for d in self.client.iter_dialogs(limit=200):
             ent = d.entity
@@ -325,7 +475,7 @@ class TG:
         if info:
             return info["entity"]
         try:
-            return await self.client.get_input_entity(int(chat_id))
+            return await self._guard(self.client.get_input_entity(int(chat_id)))
         except (ValueError, TypeError):
             await self.dialogs(force=True)
             info = self._chats.get(str(chat_id))
@@ -337,7 +487,7 @@ class TG:
         self._require()
         peer = await self._peer(chat_id)
         info = self._chats.get(str(chat_id), {})
-        msgs = await self.client.get_messages(peer, limit=limit)
+        msgs = await self._guard(self.client.get_messages(peer, limit=limit))
         out = []
         for m in reversed(list(msgs)):
             if getattr(m, "action", None) is not None:
@@ -347,18 +497,23 @@ class TG:
         return out
 
     async def send(self, chat_id: str, messages: list[str], typing: bool = False, mark_read: bool = True,
-                   reply_to: int | None = None, pace: dict | None = None) -> list[dict]:
-        """pace — как печатать: {"speed": симв/сек, "max": сек на сообщение, "gap": сек между сообщениями}."""
+                   reply_to: int | None = None, pace: dict | None = None, abort=None) -> list[dict]:
+        """pace — как печатать: {"speed": симв/сек, "max": сек на сообщение, "gap": сек между сообщениями}.
+
+        abort() — проверяется перед каждым сообщением серии: если вернул True (например, нажали «пауза»
+        или выключили «Авто»), остальные сообщения не уходят. Возвращает то, что успело уйти."""
         from telethon import errors
         self._require()
         peer = await self._peer(chat_id)
-        if mark_read:
+        if mark_read and not (abort and abort()):
             try:
                 await self.client.send_read_acknowledge(peer)
             except Exception:
                 pass
         sent = []
         for i, text in enumerate(messages):
+            if abort and abort():
+                break
             if i:
                 await asyncio.sleep(gap_seconds(pace))
             if typing:
@@ -368,44 +523,110 @@ class TG:
                         await asyncio.sleep(pause)
                 except errors.RPCError:
                     await asyncio.sleep(pause)
+            if abort and abort():  # пока «печатал», всё могло измениться
+                break
             try:
                 # первое сообщение — ответом (reply) на выбранное, остальные — следом
                 m = await self.client.send_message(peer, text, parse_mode=None, reply_to=reply_to if not i else None)
             except errors.FloodWaitError as e:
                 raise _flood(e)
             except errors.RPCError as e:
+                if auth_dead(e):
+                    await self._session_dead(e)
+                    raise UserError(ACCOUNT_DEAD if _account_dead(e) else AUTH_DEAD) from e
                 raise UserError(f"Telegram не отправил сообщение: {e}")
             sent.append(msg_dict(m))
         return sent
 
-    async def learning_source(self, chat_id: str, limit: int | None, progress=None) -> dict | None:
+    def _learn_msg(self, m, info: dict) -> dict | None:
+        if getattr(m, "action", None) is not None:
+            return None
+        kind, emoji = media_kind(m)
+        text = getattr(m, "raw_text", "") or ""
+        if not text and not kind:
+            return None
+        who = "Я" if m.out else (_name(getattr(m, "sender", None)) or info["name"])
+        return {"id": m.id, "t": int(m.date.timestamp()), "from": who,
+                "fid": "me" if m.out else str(m.sender_id or ""), "me": bool(m.out), "text": text, "media": kind,
+                "emoji": emoji, "fwd": bool(m.fwd_from)}
+
+    async def learning_source(self, chat_id: str, limit: int | None, progress=None,
+                              existing: dict | None = None) -> dict | None:
         """Скачивает историю чата, чтобы выучить на ней твой стиль. limit=None — весь чат.
 
-        progress(n) вызывается по ходу скачивания: сколько сообщений уже получено.
+        existing — уже выученная переписка с этим чатом: тогда качаются только сообщения новее выученных
+        (и более старые — только если раньше скачали не всю историю, а теперь просят больше), и всё
+        складывается в одну переписку. progress(n) — сколько сообщений уже получено.
         """
         self._require()
         peer = await self._peer(chat_id)
         info = self._chats.get(str(chat_id), {"name": str(chat_id), "kind": "private"})
-        msgs = []
-        seen = 0
-        async for m in self.client.iter_messages(peer, limit=limit):
-            seen += 1
-            if progress and seen % 500 == 0:
-                progress(seen)
-            if getattr(m, "action", None) is not None:
-                continue
-            kind, emoji = media_kind(m)
-            text = getattr(m, "raw_text", "") or ""
-            if not text and not kind:
-                continue
-            who = "Я" if m.out else (_name(getattr(m, "sender", None)) or info["name"])
-            msgs.append({"t": int(m.date.timestamp()), "from": who, "fid": "me" if m.out else str(m.sender_id or ""),
-                         "me": bool(m.out), "text": text, "media": kind, "emoji": emoji, "fwd": bool(m.fwd_from)})
-        if not msgs:
-            return None
-        msgs.reverse()
-        return exports.make_source(info["name"], info["kind"], msgs, "telegram", key=f"tg|{chat_id}",
-                                   peer=str(chat_id))
+        try:
+            return await self._learn(peer, chat_id, info, limit, progress, existing)
+        except Exception as e:
+            if auth_dead(e):
+                await self._session_dead(e)
+                raise UserError(AUTH_DEAD) from e
+            raise
+
+    async def _learn(self, peer, chat_id, info: dict, limit: int | None, progress, existing: dict | None):
+        old = list((existing or {}).get("messages") or [])
+        counter = [0]
+
+        def tick() -> None:
+            counter[0] += 1
+            if progress and counter[0] % 500 == 0:
+                progress(counter[0])
+
+        if not old:  # первый раз — как раньше: весь чат или последние limit сообщений
+            msgs, seen = [], 0
+            async for m in self.client.iter_messages(peer, limit=limit):
+                seen += 1
+                tick()
+                d = self._learn_msg(m, info)
+                if d:
+                    msgs.append(d)
+            if not msgs:
+                return None
+            msgs.reverse()
+            src = exports.make_source(info["name"], info["kind"], msgs, "telegram", key=f"tg|{chat_id}",
+                                      peer=str(chat_id))
+            src.update(complete=limit is None or seen < limit, added=len(msgs))
+            return _with_ids(src)
+
+        # 1) новые — от самых свежих назад, пока не дойдём до уже выученных
+        last_id = int(existing.get("last_id") or 0)
+        last_t = max(int(m.get("t") or 0) for m in old)
+        new = []
+        async for m in self.client.iter_messages(peer, **({"min_id": last_id} if last_id else {})):
+            tick()
+            if not last_id and int(m.date.timestamp()) < last_t:
+                break  # дальше — то, что уже выучено
+            d = self._learn_msg(m, info)
+            if d:
+                new.append(d)
+        # 2) более старые — только если раньше скачали не всю историю, а теперь просят больше
+        older, complete = [], bool(existing.get("complete"))
+        have = len(old) + len(new)
+        if not complete and (limit is None or have < limit):
+            first_id = int(existing.get("first_id") or 0)
+            first_t = min(int(m.get("t") or 0) for m in old)
+            want = None if limit is None else limit - have
+            kw = {"offset_id": first_id} if first_id else {
+                "offset_date": dt.datetime.fromtimestamp(first_t + 1, tz=dt.timezone.utc)}
+            seen = 0
+            async for m in self.client.iter_messages(peer, limit=want, **kw):
+                seen += 1
+                tick()
+                d = self._learn_msg(m, info)
+                if d:
+                    older.append(d)
+            complete = want is None or seen < want
+        merged, added = _merge_messages(old, new + older)
+        src = exports.make_source(info["name"], info["kind"], merged, "telegram", key=f"tg|{chat_id}",
+                                  peer=str(chat_id))
+        src.update(complete=complete, added=added)
+        return _with_ids(src, existing)
 
     # ---- события ----
 
@@ -444,5 +665,8 @@ class TG:
             self._dialogs_cache = (0.0, self._dialogs_cache[1])
             await self.on_message({"chat_id": chat_id, "name": info["name"], "kind": info["kind"],
                                    "mentioned": mentioned, "reply_to_me": reply_to_me}, msg_dict(m, who))
-        except Exception:
+        except Exception as e:
+            if auth_dead(e):
+                await self._session_dead(e)
+                return
             log.exception("Ошибка при обработке нового сообщения")

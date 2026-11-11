@@ -4,24 +4,68 @@
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import datetime as dt
 import json
+import logging
 import os
+import tempfile
 import time
 from collections import deque
 from pathlib import Path
 
+from . import secure
 from .paths import data_dir
 
 APP_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = data_dir()
+log = logging.getLogger("dvoinik")
 
 
 def data_path(*parts: str) -> Path:
     p = DATA_DIR.joinpath(*parts)
     p.parent.mkdir(parents=True, exist_ok=True)
     return p
+
+
+def _replace(tmp: str, p: Path) -> None:
+    for attempt in range(10):  # Windows: файл может быть ненадолго занят антивирусом или поиском
+        try:
+            os.replace(tmp, p)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
+def atomic_write(p: Path, write, binary: bool = False) -> None:
+    """Запись «всё или ничего»: временный файл рядом, сброс на диск, потом замена одним шагом.
+
+    Если программа упадёт или выключится свет посреди записи, останется прежняя версия файла,
+    а не обрывок. write(f) пишет содержимое в открытый временный файл.
+    """
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=p.name + ".", suffix=".tmp", dir=str(p.parent))
+    try:
+        with (os.fdopen(fd, "wb") if binary else os.fdopen(fd, "w", encoding="utf-8", newline="")) as f:
+            write(f)
+            f.flush()
+            os.fsync(f.fileno())
+        _replace(tmp, p)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def atomic_write_text(p: Path, text: str) -> None:
+    atomic_write(p, lambda f: f.write(text))
+
+
+def atomic_write_bytes(p: Path, data: bytes) -> None:
+    atomic_write(p, lambda f: f.write(data), binary=True)
 
 
 def load_json(p: Path, default):
@@ -40,11 +84,7 @@ def load_json(p: Path, default):
 
 
 def save_json(p: Path, data) -> None:
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, p)
+    atomic_write(p, lambda f: json.dump(data, f, ensure_ascii=False, indent=1))
 
 
 class UserError(Exception):
@@ -54,6 +94,19 @@ class UserError(Exception):
 # --------------------------------------------------------------------------
 # Настройки
 # --------------------------------------------------------------------------
+
+# Когда Двойник зовёт тебя, а не отвечает сам (это видит ИИ; список можно менять в настройках)
+ESCALATE_TOPICS_DEFAULT = """деньги: долги, займы, переводы, оплата, цены
+встречи, время, планы и обещания
+здоровье, болезни, врачи
+юридические вопросы, документы, договоры
+сильные эмоции: слёзы, обида, ссора, горе, признания
+просьбы о помощи"""
+
+# Слова, при которых авто-режим никогда не отвечает сам — проверяются без ИИ, до отправки
+ESCALATE_WORDS_DEFAULT = ("займ, занять, одолж, в долг, деньг, денег, перевед, перевести, скинь на карту, "
+                          "номер карты, данные карты, cvv, cvc, пин-код, код из смс, код подтверждения, "
+                          "парол, кредит")
 
 DEFAULTS: dict = {
     # Telegram (my.telegram.org → API development tools)
@@ -98,6 +151,13 @@ DEFAULTS: dict = {
     "auto_ask_if_unsure": True,
     "groups_only_mentions": True,
     "paused": False,            # общая пауза авто-ответов
+    # Контроль и безопасность
+    "escalate_topics": ESCALATE_TOPICS_DEFAULT,  # о чём ИИ всегда зовёт тебя
+    "escalate_words": ESCALATE_WORDS_DEFAULT,    # слова, при которых авто не отвечает сам (проверка без ИИ)
+    "daily_max_calls": 300,     # сколько запросов к ИИ в день Двойник делает сам (0 — без лимита)
+    "journal_days": 30,         # сколько дней хранить журнал
+    "journal_texts": True,      # хранить в журнале тексты сообщений (иначе — только что и почему)
+    "backup_dir": "",           # куда ещё класть ежедневную копию стиля (папка OneDrive, флешка)
     # Прочее
     "owner_name": "",
     "seen_version": "",         # какую версию «Что нового» ты уже видел
@@ -121,7 +181,12 @@ LIMITS = {
     "typing_gap": (0, 60),
     "send_delay_min": (0, 3600),
     "send_delay_max": (0, 3600),
+    "daily_max_calls": (0, 100000),
+    "journal_days": (1, 3650),
 }
+
+# Предельная длина текстовых настроек
+TEXT_LIMITS = {"escalate_topics": 2000, "escalate_words": 2000, "backup_dir": 500}
 
 CHOICES = {
     "llm_provider": ("claude_code", "anthropic", "openai"),
@@ -146,18 +211,55 @@ def _to_bool(v) -> bool:
 
 
 class Settings:
+    """Настройки. В памяти ключи лежат как есть, на диске (Windows) — зашифрованы DPAPI, см. secure.py."""
+
     def __init__(self) -> None:
         self.file = data_path("settings.json")
         saved = load_json(self.file, {})
         if not isinstance(saved, dict):
             saved = {}
+        # Ключи, которые не расшифровались: файл перенесли с другого компьютера или из-под другого пользователя
+        self.secret_errors: list[str] = []
+        self._undecrypted: dict[str, str] = {}  # их не стираем с диска, пока не введут новые
+        plain_on_disk = False
+        for k in SECRET_KEYS:
+            v = saved.get(k)
+            if secure.is_protected(v):
+                try:
+                    saved[k] = secure.unprotect(v)
+                except secure.SecureError as e:
+                    log.warning("Не расшифровался %s из settings.json: %s", k, e)
+                    saved[k] = ""
+                    self.secret_errors.append(k)
+                    self._undecrypted[k] = v
+            elif isinstance(v, str) and v:
+                plain_on_disk = True
         self.data = {**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}}
+        dirty = False
         if saved and int(self.data.get("settings_rev") or 0) < 1:
             # 1.9.0: ИИ видит больше сообщений чата — старое значение по умолчанию (30) поднимаем
             if self.data.get("history_len") == 30:
                 self.data["history_len"] = DEFAULTS["history_len"]
             self.data["settings_rev"] = 1
-            save_json(self.file, self.data)
+            dirty = True
+        if plain_on_disk and secure.available():
+            dirty = True  # до 1.10 ключи лежали открытым текстом — шифруем
+        if dirty:
+            self._save()
+
+    def _save(self) -> None:
+        disk = dict(self.data)
+        for k in SECRET_KEYS:
+            if disk.get(k):
+                self._undecrypted.pop(k, None)
+                if secure.available():
+                    try:
+                        disk[k] = secure.protect(disk[k])
+                    except secure.SecureError as e:  # не вышло — сохраняем как раньше, но не теряем ключ
+                        log.warning("Не получилось зашифровать %s: %s", k, e)
+            elif k in self._undecrypted:
+                disk[k] = self._undecrypted[k]
+        save_json(self.file, disk)
 
     def reload(self) -> None:
         self.__init__()
@@ -184,14 +286,18 @@ class Settings:
                     value = max(lo, min(hi, value))
                 else:
                     value = str(value if value is not None else "").strip()
+                    if key in TEXT_LIMITS:
+                        value = value[:TEXT_LIMITS[key]]
             except (TypeError, ValueError):
                 raise UserError(f"Неверное значение для «{key}»")
             if key in CHOICES and value not in CHOICES[key]:
                 raise UserError(f"Неверное значение для «{key}»")
+            if key == "backup_dir" and value and not os.path.isabs(os.path.expandvars(os.path.expanduser(value))):
+                raise UserError("Для копии нужен полный путь к папке, например D:\\Копии или папка в OneDrive")
             self.data[key] = value
         if self.data["auto_delay_max"] < self.data["auto_delay_min"]:
             self.data["auto_delay_max"] = self.data["auto_delay_min"]
-        save_json(self.file, self.data)
+        self._save()
 
     def public(self) -> dict:
         out = dict(self.data)
@@ -227,6 +333,14 @@ DEFAULT_TONES = [
     {"id": "exit", "emoji": "🚪", "name": "Слиться",
      "prompt": "Вежливо закончить разговор, отказаться или перенести — так, чтобы не обидеть "
                "и не оправдываться слишком много."},
+    {"id": "mend", "emoji": "🤝", "name": "Улучшение отношений",
+     "prompt": "Цель — не выиграть разговор, а сделать отношения с собеседником теплее и крепче. Пойми, что "
+               "собеседник сейчас чувствует и чего ждёт (смотри его карточку и последние сообщения), и ответь так, "
+               "чтобы ему стало спокойнее и приятнее: признай его чувства и то, в чём он прав; если он обижен — без "
+               "оправданий и «но» признай свою часть и скажи, что изменишь; вспомни, что для него важно; предложи "
+               "шаг навстречу — созвониться, увидеться, помочь, — но конкретное время и обещания не назначай. "
+               "Без лести, сюсюканья и громких клятв: искренне и тепло, в обычной манере владельца — та же длина "
+               "сообщений, те же словечки."},
     # Режимы для споров (argue): Двойник разбирает слабые места собеседника и никогда не отвечает сам
     {"id": "argue", "emoji": "⚔️", "name": "Переспорить", "argue": True,
      "prompt": "Это спор, и его нужно выиграть. Найди слабое место в словах собеседника — подмену темы, "
@@ -354,31 +468,77 @@ class Chats:
 # --------------------------------------------------------------------------
 
 class Journal:
-    """Что делал Двойник: отправил, предложил, пропустил, ошибки."""
+    """Что делал Двойник: отправил, предложил, пропустил, ошибки — и почему.
 
-    def __init__(self) -> None:
+    Каждая запись — JSON: время, что произошло, чат, текст, пояснение и подробности для разбора
+    (режим чата, тон, кто собеседник, что сработало). Старше journal_days дней — удаляется,
+    при journal_texts=False тексты сообщений не сохраняются вовсе.
+    """
+
+    MAX_LINES = 3000
+
+    def __init__(self, settings=None) -> None:
+        self.settings = settings
         self.file = data_path("journal.jsonl")
         self.recent: deque = deque(maxlen=600)
+        self._pruned = ""
+        self.prune()
+
+    def reload(self) -> None:
+        self.__init__(self.settings)
+
+    def _days(self) -> int:
+        return int(self.settings["journal_days"]) if self.settings else DEFAULTS["journal_days"]
+
+    def _texts(self) -> bool:
+        return bool(self.settings["journal_texts"]) if self.settings else True
+
+    def prune(self, strip_texts: bool = False) -> None:
+        """Убирает записи старше срока хранения (и тексты, если их больше не хранят)."""
+        self._pruned = dt.date.today().isoformat()
         try:
             with open(self.file, encoding="utf-8") as f:
                 lines = f.readlines()
-            for line in lines[-600:]:
-                try:
-                    self.recent.append(json.loads(line))
-                except ValueError:
-                    pass
-            if len(lines) > 5000:  # не даём файлу расти бесконечно
-                with open(self.file, "w", encoding="utf-8") as f:
-                    f.writelines(lines[-3000:])
         except FileNotFoundError:
-            pass
+            self.recent.clear()
+            return
+        except OSError:
+            return
+        border = time.time() - self._days() * 86400
+        keep, changed = [], False
+        for line in lines:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                changed = True
+                continue
+            if not isinstance(e, dict) or float(e.get("t") or 0) < border:
+                changed = True
+                continue
+            if (strip_texts or not self._texts()) and e.get("text"):
+                e["text"] = ""
+                changed = True
+            keep.append(e)
+        if len(keep) > self.MAX_LINES:  # не даём файлу расти бесконечно
+            keep = keep[-self.MAX_LINES:]
+            changed = True
+        self.recent.clear()
+        self.recent.extend(keep[-600:])
+        if changed:
+            try:
+                atomic_write_text(self.file, "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in keep))
+            except OSError:
+                pass
 
-    def reload(self) -> None:
-        self.__init__()
-
-    def add(self, kind: str, chat_id: str = "", chat: str = "", text: str = "", note: str = "") -> dict:
+    def add(self, kind: str, chat_id: str = "", chat: str = "", text: str = "", note: str = "", **meta) -> dict:
+        if self._pruned != dt.date.today().isoformat():
+            self.prune()
         entry = {"t": time.time(), "kind": kind, "chat_id": str(chat_id), "chat": chat,
-                 "text": text[:2000], "note": note[:500]}
+                 "text": text[:2000] if self._texts() else "", "note": note[:500]}
+        for k, v in meta.items():  # подробности: mode, tone, partner, trigger, model…
+            if v is None or v == "":
+                continue
+            entry[k] = v if isinstance(v, (bool, int, float)) else str(v)[:200]
         self.recent.append(entry)
         try:
             with open(self.file, "a", encoding="utf-8") as f:
@@ -425,13 +585,21 @@ class Usage:
         d["total"] = round(d.get("total", 0) + cost, 6)
         d["days"][day] = round(d["days"].get(day, 0) + cost, 6)
         d["calls"] = d.get("calls", 0) + 1
+        if not isinstance(d.get("calls_days"), dict):
+            d["calls_days"] = {}
+        d["calls_days"][day] = int(d["calls_days"].get(day, 0)) + 1
         d["tokens_in"] = d.get("tokens_in", 0) + inp + cw + cr
         d["tokens_out"] = d.get("tokens_out", 0) + out
-        if len(d["days"]) > 120:
-            for k in sorted(d["days"])[:-90]:
-                d["days"].pop(k, None)
+        for key in ("days", "calls_days"):
+            if len(d[key]) > 120:
+                for k in sorted(d[key])[:-90]:
+                    d[key].pop(k, None)
         save_json(self.file, d)
         return cost
+
+    def calls_today(self) -> int:
+        days = self.data.get("calls_days")
+        return int(days.get(dt.date.today().isoformat(), 0)) if isinstance(days, dict) else 0
 
     def summary(self) -> dict:
         today = dt.date.today().isoformat()
@@ -441,4 +609,5 @@ class Usage:
             "month": round(sum(v for k, v in self.data["days"].items() if k.startswith(month)), 4),
             "total": round(self.data.get("total", 0.0), 4),
             "calls": self.data.get("calls", 0),
+            "calls_today": self.calls_today(),
         }

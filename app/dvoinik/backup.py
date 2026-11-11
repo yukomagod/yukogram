@@ -18,7 +18,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 from . import __version__
-from .config import SECRET_KEYS, UserError
+from .config import SECRET_KEYS, UserError, atomic_write_bytes, load_json, save_json
 
 FORMAT = 1
 MANIFEST = "dvoinik-backup.json"
@@ -27,9 +27,16 @@ FULL_FILES = ("settings.json", "telegram.session", "journal.jsonl", "usage.json"
 SETTINGS_STYLE = "settings-style.json"
 # Эти настройки зависят от компьютера или аккаунта — в файл стиля они не попадают
 NOT_PORTABLE = set(SECRET_KEYS) | {"tg_api_id", "tg_phone", "claude_path", "seen_version", "paused", "llm_provider",
-                                   "openai_base", "openai_model"}
+                                   "openai_base", "openai_model", "backup_dir"}
 MAX_TOTAL = 1536 * 1024 * 1024
 KEEP_AUTO = 5
+KEEP_DAILY = 3      # ежедневных копий стиля в data/backups
+KEEP_DAILY_EXTRA = 7  # ежедневных копий в своей папке (OneDrive, флешка)
+VERSION_FILE = "version.json"
+
+
+class BackupError(Exception):
+    pass
 
 
 def _style_files(data: Path) -> list[tuple[str, Path]]:
@@ -74,6 +81,12 @@ def make_backup(data: Path, full: bool, settings: dict | None = None, style_info
         if full:
             for name in FULL_FILES:
                 p = data / name
+                if name == "settings.json" and settings is not None:
+                    # Файл «всё» — для переноса на другой компьютер: ключи в нём открытым текстом, как и раньше
+                    # (на диске они зашифрованы DPAPI и на другом компьютере не расшифровались бы)
+                    z.writestr(name, json.dumps(settings, ensure_ascii=False, indent=1))
+                    files.append(name)
+                    continue
                 if not p.is_file():
                     continue
                 try:
@@ -96,6 +109,14 @@ def make_backup(data: Path, full: bool, settings: dict | None = None, style_info
     return buf.getvalue(), name
 
 
+def _prune(folder: Path, pattern: str, keep: int) -> None:
+    for p in sorted(folder.glob(pattern))[:-keep]:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
 def auto_backup(data: Path, reason: str = "before-restore") -> Path | None:
     """Копия всех данных перед заменой — в папку backups. Хранятся последние несколько."""
     folder = data / "backups"
@@ -103,16 +124,72 @@ def auto_backup(data: Path, reason: str = "before-restore") -> Path | None:
         folder.mkdir(parents=True, exist_ok=True)
         blob, _ = make_backup(data, full=True)
         path = folder / f"{reason}-{time.strftime('%Y%m%d-%H%M%S')}.zip"
-        path.write_bytes(blob)
-        old = sorted(folder.glob(f"{reason}-*.zip"))
-        for p in old[:-KEEP_AUTO]:
-            try:
-                p.unlink()
-            except OSError:
-                pass
+        atomic_write_bytes(path, blob)
+        _prune(folder, f"{reason}-*.zip", KEEP_AUTO)
         return path
     except OSError:
         return None
+
+
+def has_data(data: Path) -> bool:
+    try:
+        return (data / "settings.json").is_file() or (data / "telegram.session").is_file() \
+            or (data / "style" / "profile.md").is_file() or any((data / "style" / "sources").glob("*.json"))
+    except OSError:
+        return False
+
+
+def version_snapshot(data: Path, version: str) -> dict | None:
+    """Первый запуск новой версии: полная копия данных ДО того, как новая версия что-то в них поменяет.
+
+    Если с новой версией что-то пойдёт не так, всё можно вернуть из data/backups/before-update-….zip
+    (Мой стиль → «Загрузить из файла»). Возвращает {"from", "path"} или None, если версия та же."""
+    marker = data / VERSION_FILE
+    info = load_json(marker, {})
+    prev = str(info.get("version") or "") if isinstance(info, dict) else ""
+    if prev == version:
+        return None
+    path = None
+    if has_data(data):
+        path = auto_backup(data, reason="before-update")
+    try:
+        save_json(marker, {"version": version, "previous": prev, "at": int(time.time())})
+    except OSError:
+        pass
+    return {"from": prev, "path": str(path) if path else ""}
+
+
+def daily_backup(data: Path, settings: dict | None, style_info: dict | None, extra_dir: str = "") -> list[Path]:
+    """Раз в сутки — копия стиля (как «Сохранить стиль в файл»: без ключей и входа в Telegram).
+
+    Кладётся в data/backups и, если задана, ещё в свою папку — например, в OneDrive или на флешку.
+    Возвращает, что записано (пусто — сегодняшняя копия уже есть или копировать нечего)."""
+    folder = data / "backups"
+    today = dt.date.today().isoformat()
+    path = folder / f"daily-{today}.zip"
+    extra = Path(os.path.expandvars(os.path.expanduser(extra_dir))) if extra_dir else None
+    extra_path = extra / f"Dvoinik-style-{today}.zip" if extra else None
+    need_local = not path.exists()
+    need_extra = bool(extra_path) and not extra_path.exists()
+    if not (need_local or need_extra) or not has_data(data):
+        return []
+    blob, _ = make_backup(data, full=False, settings=settings, style_info=style_info)
+    made = []
+    if need_local:
+        folder.mkdir(parents=True, exist_ok=True)
+        atomic_write_bytes(path, blob)
+        _prune(folder, "daily-*.zip", KEEP_DAILY)
+        made.append(path)
+    if need_extra:
+        try:
+            if not extra.is_dir():
+                raise BackupError(f"нет папки {extra} — проверь путь в Настройках → Программа")
+            atomic_write_bytes(extra_path, blob)
+            _prune(extra, "Dvoinik-style-*.zip", KEEP_DAILY_EXTRA)
+            made.append(extra_path)
+        except OSError as e:
+            raise BackupError(f"не получилось записать в {extra}: {e}")
+    return made
 
 
 def _clean_name(name: str) -> str | None:

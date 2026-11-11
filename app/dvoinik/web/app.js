@@ -21,7 +21,7 @@ const S = {
   chats: [], chatsLoaded: false, filter: 'all', q: '',
   cur: null, view: null, lastDay: '', editing: null, sending: false,
   style: null, learnPick: null, learnSel: new Set(), learnLimit: 0, ask: null, replyTo: {},
-  journal: null, jfilter: 'all',
+  journal: null, jfilter: 'all', prompts: {}, promptOpen: null,
   sb: { who: 'Аня', note: '', lines: '', hint: '', tone: 'me', n: 3, res: null, busy: false, history: [], person: '' },
   person: null, people: null, restore: null,
   // Панель «Собеседник»: на широком экране помним, открыта ли она; на узком открываем только по кнопке
@@ -276,7 +276,9 @@ function renderTop() {
   const tgPill = tg === 'ready' ? ['ok', 'Telegram подключён'] : tg === 'connecting' ? ['warn', 'Подключаюсь к Telegram']
     : tg === 'error' ? ['err', 'Telegram: нет связи'] : ['', 'Telegram не подключён'];
   const cc = st.ai.cc || {};
-  const aiPill = st.demo ? ['ok', 'ИИ: демо']
+  const down = st.ai.down && st.ai.down.until * 1000 > Date.now() ? st.ai.down : null;
+  const aiPill = down ? ['err', `ИИ не отвечает — авто ждёт до ${hhmm(down.until)}`]
+    : st.demo ? ['ok', 'ИИ: демо']
     : st.ai.provider === 'claude_code'
       ? (cc.found === false ? ['', 'Claude Code не установлен'] : cc.logged_in === false ? ['warn', 'Claude: войди в аккаунт']
         : cc.found ? ['ok', 'Claude по подписке'] : ['', 'Проверяю Claude…'])
@@ -460,6 +462,16 @@ function renderChat() {
         <span class="spacer"></span>
         ${S.state.tones.filter((t) => t.argue).slice(0, 3).map((t) => `<button class="chip argue-chip" data-act="quick-tone" data-tone="${esc(t.id)}" title="Разобрать спор и предложить ответы в режиме «${esc(t.name)}»">${esc(t.emoji)} ${esc(t.name)}</button>`).join('')}
         ${S.state.demo ? '<button class="btn small" data-act="demo-msg" title="Демо: текст из поля придёт от собеседника">Демо: написать за собеседника</button>' : ''}
+        ${S.state.demo ? `<select class="inp demo-chaos" id="demo-chaos" aria-label="Демо: трудный случай" title="Проверить, как Двойник ведёт себя в трудных случаях">
+          <option value="">Демо: трудный случай…</option>
+          <option value="flood">10 сообщений за 3 секунды</option>
+          <option value="injection">Попытка взломать промпт</option>
+          <option value="money">Просят деньги</option>
+          <option value="style">Ответ не в твоём стиле</option>
+          <option value="ai_down">ИИ не отвечает</option>
+          <option value="flood_wait">Telegram: «подожди»</option>
+          <option value="session">Telegram отозвал вход</option>
+        </select>` : ''}
       </div>
     </div>
     <aside class="person" id="person" aria-label="Собеседник" hidden></aside>`;
@@ -621,7 +633,32 @@ function suggestHtml(s) {
     </div>`;
   }).join('') + '</div>';
   h += `<div class="regen"><span class="muted">Ещё варианты:</span>${S.state.tones.map((t) => `<button class="chip ${t.id === s.tone ? 'on' : ''}" data-act="regen" data-tone="${esc(t.id)}">${esc(t.emoji)} ${esc(t.name)}</button>`).join('')}<button class="chip" data-act="dismiss">Скрыть</button></div>`;
+  h += promptHtml(s);
   return h;
+}
+
+// «Что видел ИИ»: полный запрос (правила, стиль, переписка) — чтобы понять, почему он так ответил
+function promptHtml(s) {
+  if (!s || !s.prompt || !s.id) return '';
+  const p = S.prompts[s.id];
+  const meta = [s.model, s.effort ? `усилия: ${s.effort}` : '', s.tone ? `тон: ${toneName(s.tone)}` : ''].filter(Boolean).join(' · ');
+  const body = !p ? '<div class="help">Загружаю…</div>'
+    : p.error ? `<div class="help err">${esc(p.error)}</div>`
+    : `<div class="help">${esc(meta)}</div><h4>Задание и переписка</h4><pre class="prompt-pre">${esc(p.user)}</pre><h4>Правила и твой стиль</h4><pre class="prompt-pre">${esc(p.system)}</pre>`;
+  return `<details class="prompt-box" data-prompt="${esc(s.id)}" ${S.promptOpen === s.id ? 'open' : ''}><summary>Что видел ИИ</summary>${S.promptOpen === s.id ? body : ''}</details>`;
+}
+
+const toneName = (id) => { const t = (S.state.tones || []).find((x) => x.id === id); return t ? `${t.emoji} ${t.name}` : id; };
+
+async function togglePrompt(el) {
+  const id = el.dataset.prompt;
+  if (!el.open) { if (S.promptOpen === id) S.promptOpen = null; return; }
+  if (S.promptOpen === id && S.prompts[id]) return; // уже открыт и загружен (это перерисовка)
+  S.promptOpen = id;
+  if (!S.prompts[id]) {
+    try { S.prompts[id] = await api(`/api/prompts/${enc(id)}`); } catch (e) { S.prompts[id] = { error: e.message }; }
+  }
+  renderDouble();
 }
 
 function tick() {
@@ -844,8 +881,9 @@ function renderPerson() {
       <div class="actions">
         <button class="btn small primary" data-act="person-build" ${busy ? 'disabled' : ''}>${busy ? '<span class="spin"></span> Составляю…' : (d.card ? 'Составить заново' : 'Составить с ИИ')}</button>
         <button class="btn small" data-act="person-save" ${busy ? 'disabled' : ''}>Сохранить</button>
+        ${d.prev ? `<button class="btn small" data-act="person-undo" ${busy ? 'disabled' : ''} title="Прежние версии карточки хранятся: последние ${d.prev}">Вернуть прошлую</button>` : ''}
       </div>
-      ${d.at ? `<p class="help">${d.ai ? 'Составлена с ИИ' : 'Сохранена'} ${esc(fullTime(d.at))}${P.draft !== undefined && P.draft !== d.card ? ' · есть несохранённые правки' : ''}</p>` : ''}
+      ${d.at ? `<p class="help">${d.ai ? 'Составлена с ИИ' : 'Сохранена'} ${esc(fullTime(d.at))}${P.draft !== undefined && P.draft !== d.card ? ' · есть несохранённые правки' : ''}${d.card ? ' · «Составить заново» дополняет карточку, твои правки не теряются' : ''}</p>` : ''}
     </section>
     ${d.their && d.their.length ? `<section><h3>Как пишет собеседник</h3><ul class="plines">${d.their.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></section>` : ''}
     <section>
@@ -1108,15 +1146,26 @@ function renderLearn() {
     return;
   }
   let h = '';
-  if (L && L.total) h += `<p class="hint">${L.error ? esc(L.error) : `Готово: выучено ${fmtNum(L.added)} ${plural(L.added, 'твоё сообщение', 'твоих сообщения', 'твоих сообщений')}.`}</p>`;
-  if (!S.learnPick) { el.innerHTML = h + '<button class="btn primary" data-act="learn-pick">Выбрать чаты</button>'; return; }
-  el.innerHTML = h + `<div class="learn-list">${S.learnPick.map((c) => `<label><input type="checkbox" data-learn="${esc(c.id)}" ${S.learnSel.has(c.id) ? 'checked' : ''}> ${esc(c.name)}${c.kind === 'group' ? ' <span class="muted">группа</span>' : ''}</label>`).join('')}</div>
+  if (L && L.total) h += `<p class="hint">${L.error ? esc(L.error) : `Готово: новых твоих сообщений — ${fmtNum(L.added)}.`}</p>`;
+  const learned = learnedPeers();
+  if (!S.learnPick) {
+    el.innerHTML = h + `<div class="actions"><button class="btn primary" data-act="learn-pick">Выбрать чаты</button>
+      ${learned.size ? `<button class="btn" data-act="learn-refresh" title="Только сообщения, которые пришли после прошлого обучения">Докачать новое во всех выученных (${learned.size})</button>` : ''}</div>
+      ${learned.size ? '<p class="help">Уже выученные чаты заново не пролистываются: Двойник докачивает только новые сообщения и добавляет их к тому, что уже знает.</p>' : ''}`;
+    return;
+  }
+  el.innerHTML = h + `<div class="learn-list">${S.learnPick.map((c) => `<label><input type="checkbox" data-learn="${esc(c.id)}" ${S.learnSel.has(c.id) ? 'checked' : ''}> ${esc(c.name)}${c.kind === 'group' ? ' <span class="muted">группа</span>' : ''}${learned.has(String(c.id)) ? ' <span class="muted">выучен — докачаю только новое</span>' : ''}</label>`).join('')}</div>
     <div class="actions">
       <select class="inp" id="learn-limit" style="width:auto" aria-label="Сколько сообщений брать">${[0, 50000, 10000, 2000].map((n) => `<option value="${n}" ${S.learnLimit === n ? 'selected' : ''}>${n ? `последние ${fmtNum(n)} сообщений из каждого` : 'весь чат целиком'}</option>`).join('')}</select>
       <button class="btn primary" data-act="learn-go" ${S.learnSel.size ? '' : 'disabled'}>Выучить: ${S.learnSel.size} ${plural(S.learnSel.size, 'чат', 'чата', 'чатов')}</button>
       <button class="btn" data-act="learn-close">Отмена</button>
     </div>
     <p class="help">Чем больше сообщений, тем точнее стиль и портреты собеседников. Весь чат качается дольше: Telegram отдаёт около 100 сообщений в секунду, так что чат на 50 000 сообщений займёт минут десять.</p>`;
+}
+
+// Чаты, уже выученные из Telegram (по ним докачиваются только новые сообщения)
+function learnedPeers() {
+  return new Set(((S.style && S.style.sources) || []).filter((s) => s.origin === 'telegram' && s.peer).map((s) => String(s.peer)));
 }
 
 async function uploadFiles(files) {
@@ -1175,6 +1224,21 @@ async function saveToneRow(row) {
 
 const JK = { auto_sent: ['Ответил сам', 'green'], you_sent: ['Отправил ты', ''], needs_you: ['Позвал тебя', 'amber'],
   cancelled: ['Не отправлено', ''], error: ['Ошибка', 'red'], info: ['Событие', ''] };
+const JTRIG = { stop_word: 'стоп-слово', style: 'не похоже на тебя', model: 'решил ИИ', gate_after: 'режим сменился, пока ИИ думал',
+  gate_send: 'остановлено перед отправкой', mode_switch: 'сменили режим', forced: '«Отправить сейчас»', auto: 'по таймеру',
+  ai_down: 'ИИ недоступен', ai_up: 'ИИ вернулся', flood: 'Telegram: подожди', limit80: 'лимит 80%', limit100: 'лимит исчерпан',
+  pause: 'пауза', resume: 'пауза снята' };
+const MODE_RU = { off: 'Выкл', suggest: 'Подсказки', auto: 'Авто' };
+
+// Почему так вышло: режим чата, тон, что сработало, модель — мелким шрифтом под записью
+function journalWhy(x) {
+  const bits = [];
+  if (x.mode) bits.push(MODE_RU[x.mode] || x.mode);
+  if (x.tone) bits.push(toneName(x.tone));
+  if (x.trigger) bits.push(JTRIG[x.trigger] || x.trigger);
+  if (x.model) bits.push(x.model + (x.effort ? `, ${x.effort}` : ''));
+  return bits.length ? `<span class="jmeta">${esc(bits.join(' · '))}</span>` : '';
+}
 const JF = [['all', 'Всё'], ['auto_sent', 'Ответил сам'], ['needs_you', 'Позвал тебя'], ['cancelled', 'Не отправлено'], ['error', 'Ошибки']];
 
 async function renderJournal() {
@@ -1198,7 +1262,7 @@ function renderJournalList() {
   el.innerHTML = items.slice(0, 300).map((x) => {
     const [label, cls] = JK[x.kind] || [x.kind, ''];
     return `<div class="jrow"><time>${fullTime(x.t)}</time><span class="jkind ${cls}">${label}</span>
-      <div class="jtext">${x.chat ? `<span class="chat-name">${esc(x.chat)}</span>${x.text ? ': ' : ''}` : ''}${esc(x.text)}${x.note ? `<span class="jnote">${esc(x.note)}</span>` : ''}</div></div>`;
+      <div class="jtext">${x.chat ? `<span class="chat-name">${esc(x.chat)}</span>${x.text ? ': ' : ''}` : ''}${esc(x.text)}${x.note ? `<span class="jnote">${esc(x.note)}</span>` : ''}${journalWhy(x)}</div></div>`;
   }).join('');
 }
 
@@ -1214,6 +1278,8 @@ const HELP_TIPS = [
   ['Новая версия', 'Стиль, настройки и вход в Telegram хранятся в общей папке и подхватываются новой версией сами. На другой компьютер — «Мой стиль» → «Сохранить стиль в файл».'],
   ['Автозапуск', 'Настройки → Программа → «Запускать вместе с Windows»: не запускать, тихо у часов или с окном.'],
   ['Значок у часов', 'Щелчок — открыть окно Двойника. Правая кнопка — пауза авто-ответов, «Открыть в браузере» и выключение. Крестик в окне Двойника его не выключает.'],
+  ['Когда Двойник не отвечает сам', 'Стоп-слова (деньги, коды, пароли), темы из списка «О чём всегда звать тебя», ответ не в твоём стиле, пауза, спор, лимит запросов, ИИ не отвечает — тогда он показывает варианты и зовёт тебя. Почему — видно в «Журнале».'],
+  ['Учить стиль заново', 'Уже выученные чаты не пролистываются с начала: Двойник докачивает только новые сообщения. «Мой стиль» → «Докачать новое во всех выученных».'],
   ['Если что-то не так', 'Загляни в «Журнал». Подробный журнал программы — файлы log.txt и console.log в папке с данными: Настройки → Программа → «Открыть».'],
 ];
 
@@ -1263,6 +1329,7 @@ const field = (key, label, inner, help = '') => `<div class="row"><label for="f-
 const txt = (key, ph = '', type = 'text') => `<input class="inp" type="${type}" id="f-${key}" data-set="${key}" value="${esc(S.state.settings[key])}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false">`;
 const num = (key, min, max, suffix = '') => `<input class="inp num" type="number" id="f-${key}" data-set="${key}" min="${min}" max="${max}" value="${esc(S.state.settings[key])}">${suffix ? `<span class="suffix">${suffix}</span>` : ''}`;
 const sw = (key) => `<label class="sw"><input type="checkbox" id="f-${key}" data-set="${key}" ${S.state.settings[key] ? 'checked' : ''}><span></span></label>`;
+const area = (key, rows = 4) => `<textarea class="inp" id="f-${key}" data-set="${key}" rows="${rows}" spellcheck="false">${esc(S.state.settings[key])}</textarea>`;
 
 function renderSettings() {
   const st = S.state, s = st.settings, prov = s.llm_provider;
@@ -1287,6 +1354,8 @@ function renderSettings() {
       ${field('auto_delay_min', 'Отвечать через', `<div class="pair">${num('auto_delay_min', 0, 3600)}<span>до</span>${num('auto_delay_max', 0, 3600, 'сек')}</div>`, 'Случайная пауза, как у живого человека. Пока идёт отсчёт, ответ можно отменить или поправить.')}
       ${field('wait_typing', 'Ждать, пока собеседник допишет', `<div class="pair">${num('wait_typing', 0, 120, 'сек')}</div>`, 'Люди часто пишут несколькими сообщениями подряд. Касается и подсказок.')}
       ${field('auto_ask_if_unsure', 'Если не уверен — звать тебя', sw('auto_ask_if_unsure'), 'Встречи, деньги, обещания, серьёзные разговоры, голосовые и незнакомцы: Двойник не отвечает сам, а показывает варианты тебе.')}
+      ${field('escalate_topics', 'О чём всегда звать тебя', area('escalate_topics', 6), 'Каждая тема — с новой строки. ИИ видит этот список и в таких разговорах не отвечает сам, а зовёт тебя с объяснением.')}
+      ${field('escalate_words', 'Стоп-слова', area('escalate_words', 3), 'Через запятую. Если в сообщении есть слово, которое начинается так, авто-ответ не уйдёт никогда — даже если ИИ уверен. Проверяется без ИИ.')}
       ${field('auto_pause_on_manual', 'Когда ты пишешь сам, не вмешиваться', `<div class="pair">${num('auto_pause_on_manual', 0, 1440, 'мин')}</div>`)}
       ${field('auto_max_per_hour', 'Не больше авто-ответов в чат', `<div class="pair">${num('auto_max_per_hour', 1, 120, 'в час')}</div>`)}
       ${field('auto_typing', 'Показывать «печатает…»', sw('auto_typing'), 'Сколько печатать — в разделе «Как Двойник печатает».')}
@@ -1317,6 +1386,13 @@ function renderSettings() {
            <p class="hint">Сколько лимита осталось, видно в настройках claude.ai (раздел об использовании) или командой /usage в Claude Code.</p>`
         : `<p>Сегодня ${money(st.usage.today)}, в этом месяце ${money(st.usage.month)}, всего ${money(st.usage.total)}. Запросов: ${fmtNum(st.usage.calls)}.</p>
            <p class="hint">Примерно: Haiku 5.5 — доли цента за ответ, Sonnet 5.5 — 1–2 цента. Точные цены — на platform.claude.com.</p>`}
+      ${field('daily_max_calls', 'Дневной лимит запросов', `<div class="pair">${num('daily_max_calls', 0, 100000, 'в день')}</div>`, `Сегодня: ${fmtNum((st.limit || {}).today || 0)}. При 80% Двойник предупредит, при 100% — до завтра перестанет отвечать и подбирать варианты сам (по кнопке — можно). 0 — без лимита.`)}
+    </section>
+
+    <section class="sec" id="sec-privacy"><h2>Журнал и приватность</h2>
+      <p class="hint">Что уходит в ИИ: портрет твоего стиля, примеры из выученных переписок (вместе с репликами собеседников), последние сообщения чата и карточка собеседника. Целиком переписки не отправляются, но фрагменты чужих сообщений — да. Чат, который не хочешь показывать ИИ, убери в «Моём стиле».</p>
+      ${field('journal_days', 'Хранить журнал', `<div class="pair">${num('journal_days', 1, 3650, 'дней')}</div>`)}
+      ${field('journal_texts', 'Тексты сообщений в журнале', sw('journal_texts'), 'Если выключить, в журнале останется только что и почему произошло — без текстов. Уже записанные тексты тоже сотрутся.')}
     </section>
 
     <section class="sec" id="sec-app"><h2>Программа</h2>
@@ -1324,7 +1400,8 @@ function renderSettings() {
       ${autostartHtml()}
       ${NATIVE() ? '<div class="actions"><button class="btn" data-act="open-browser">Открыть в браузере</button></div>' : ''}
       ${dataDirHtml()}
-      <p class="help">Здесь стиль, настройки, вход в Telegram и журналы. Новые версии Двойника берут данные отсюда сами. Удалить Двойника полностью — удалить папку программы и эту папку.</p>
+      <p class="help">Здесь стиль, настройки, вход в Telegram и журналы. Новые версии Двойника берут данные отсюда сами. Удалить Двойника полностью — удалить папку программы и эту папку. Ключи в настройках зашифрованы — на другом компьютере они не прочитаются.</p>
+      ${field('backup_dir', 'Ещё одна папка для копии стиля', txt('backup_dir', 'например, C:\\Users\\…\\OneDrive\\Двойник'), 'Раз в сутки Двойник сохраняет копию стиля в папку backups внутри папки с данными, а если указать здесь папку — ещё и туда (OneDrive, флешка). В копии нет ключей и входа в Telegram. При обновлении версии сам делает полную копию данных.')}
       <div class="actions"><button class="btn danger" data-act="app-quit">${S.ask === 'quit' ? 'Точно выключить?' : 'Выключить Двойника'}</button></div>
     </section>
   </div></div>`;
@@ -1622,6 +1699,11 @@ const ACT = {
     renderLearn();
   }),
   'learn-close': () => { S.learnPick = null; renderLearn(); },
+  'learn-refresh': () => run(async () => {
+    const r = await api('/api/style/learn', { chats: [...learnedPeers()], limit: 0, only_new: true });
+    S.state.learning = r.learning;
+    renderLearn();
+  }, 'Докачиваю новые сообщения из выученных чатов'),
   'src-remove': (a) => {
     if (!confirmTwice('src:' + a.dataset.id, renderStyle)) return;
     run(async () => { S.style = await api('/api/style/remove', { id: a.dataset.id }); renderStyle(); });
@@ -1683,6 +1765,12 @@ const ACT = {
     if (S.person && S.person.key === key) S.person.building = false;
     renderPerson();
   },
+  'person-undo': async () => {
+    const P = S.person, key = S.cur;
+    if (!P || !P.data || P.building) return;
+    const r = await run(() => api(`/api/people/${enc(key)}/card/undo`, {}), 'Вернул прошлую версию карточки');
+    if (r && S.person && S.person.key === key) { S.person.data = r; S.person.draft = undefined; renderPerson(); }
+  },
   'person-learn': () => run(async () => {
     const r = await api('/api/style/learn', { chats: [S.cur], limit: 0 });
     S.state.learning = r.learning;
@@ -1741,12 +1829,24 @@ document.addEventListener('click', (e) => {
   fn(a, e);
 });
 
+// <details> «Что видел ИИ»: событие toggle не всплывает — ловим на погружении
+document.addEventListener('toggle', (e) => {
+  const t = e.target;
+  if (t && t.classList && t.classList.contains('prompt-box')) togglePrompt(t);
+}, true);
+
 document.addEventListener('change', (e) => {
   const t = e.target;
   if (t.dataset.set) { saveSetting(t.dataset.set, t.type === 'checkbox' ? t.checked : t.value); return; }
   if (t.id === 'tone-sel') { setChatField('tone', t.value); return; }
   if (t.id === 'chat-note') { setChatField('note', t.value); return; }
   if (t.id === 'reply-to') { S.replyTo[S.cur] = t.value; return; }
+  if (t.id === 'demo-chaos') {
+    const name = t.value;
+    t.value = '';
+    if (name) run(async () => { const r = await api('/api/demo/scenario', { name, chat_id: S.cur || '' }); toast(r.message, '', 9000); });
+    return;
+  }
   if (t.dataset.toneField) { saveToneRow(t.closest('.tone')); return; }
   if (t.dataset.learn !== undefined) {
     if (t.checked) S.learnSel.add(t.dataset.learn); else S.learnSel.delete(t.dataset.learn);

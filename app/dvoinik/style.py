@@ -10,7 +10,7 @@ import threading
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
-from .config import UserError, data_path, load_json, save_json
+from .config import UserError, atomic_write_text, data_path, load_json, save_json
 
 MEDIA_RU = {"sticker": "стикер", "photo": "фото", "voice": "голосовое", "videonote": "кружок",
             "video": "видео", "gif": "гифка", "audio": "аудио", "file": "файл", "poll": "опрос",
@@ -688,7 +688,7 @@ class StyleModel:
 
     def set_profile(self, text: str) -> None:
         self.profile = (text or "").strip()
-        self.profile_file.write_text(self.profile, encoding="utf-8")
+        atomic_write_text(self.profile_file, self.profile)  # портрет — главное, обрывок вместо него не годится
         self.version += 1
 
     # ---- сборка корпуса ----
@@ -860,7 +860,7 @@ class StyleModel:
             total, mine = st.counts.get(s["id"], (len(s.get("messages", [])), 0))
             sources.append({"id": s["id"], "title": s.get("title", ""), "kind": s.get("kind", ""),
                             "origin": s.get("origin", ""), "count": total, "mine": mine,
-                            "imported": s.get("imported", 0)})
+                            "imported": s.get("imported", 0), "peer": s.get("peer", "")})
         sources.sort(key=lambda x: -x["mine"])
         needs = self.needs_owner()
         return {"sources": sources, "pairs": len(st.pairs), "stats": st.stats,

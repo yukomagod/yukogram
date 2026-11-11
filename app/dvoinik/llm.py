@@ -9,6 +9,7 @@ import json
 import os
 import socket
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -30,7 +31,12 @@ FAKE = None
 
 
 class LLMError(UserError):
-    pass
+    """Ошибка ИИ. kind: service — ИИ недоступен (сеть, лимиты, ключ, перегрузка);
+    format — ответ не разобрался; refusal — модель отказалась отвечать."""
+
+    def __init__(self, message: str = "", kind: str = "service") -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
 # Уровень усилий: чем выше, тем дольше модель думает перед ответом
@@ -132,12 +138,12 @@ def _anthropic_sync(key: str, model: str, system: str, user: str, max_tokens: in
         status, data = _request(f"{ANTHROPIC_URL}/v1/messages", headers, body, timeout)
         if status == 200:
             if data.get("stop_reason") == "refusal":
-                raise LLMError("ИИ отказался отвечать на это сообщение — тут лучше ответить самому")
+                raise LLMError("ИИ отказался отвечать на это сообщение — тут лучше ответить самому", kind="refusal")
             text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
             if not text.strip():
                 if data.get("stop_reason") == "max_tokens":
-                    raise LLMError("ИИ не уложился в лимит ответа — попробуй ещё раз")
-                raise LLMError("ИИ вернул пустой ответ — попробуй ещё раз")
+                    raise LLMError("ИИ не уложился в лимит ответа — попробуй ещё раз", kind="format")
+                raise LLMError("ИИ вернул пустой ответ — попробуй ещё раз", kind="format")
             return text, data.get("usage") or {}, (effort if use_effort else None)
         msg = _err_msg(data)
         if status == 400 and use_effort and ("effort" in msg or "output_config" in msg):
@@ -215,11 +221,15 @@ async def _claude_code(settings, system: str, user: str, purpose: str,
     timeout = _BUDGET[purpose][effort][1] + 60  # плюс запуск самой программы
     if _cc_slots is None:
         _cc_slots = asyncio.Semaphore(2)  # не больше двух запусков Claude Code одновременно
+    cancel = threading.Event()
     async with _cc_slots:
         try:
             text, usage, used = await asyncio.to_thread(
                 claude_code.complete_sync, binary, DATA_DIR / "claude-code", system, user, model,
-                None if effort == "auto" else effort, timeout)
+                None if effort == "auto" else effort, timeout, cancel)
+        except asyncio.CancelledError:
+            cancel.set()  # ответ больше не нужен (сменили режим, пришло новое сообщение) — Claude Code закрываем
+            raise
         except claude_code.ClaudeCodeError as e:
             raise LLMError(str(e))
     return text, usage, f"подписка/{model}", used
