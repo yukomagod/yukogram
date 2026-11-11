@@ -51,6 +51,8 @@ def _name(entity) -> str:
         return ""
 
 
+CHECKPOINT_EVERY = 3000  # сообщений: столько скачал — сохранил на диск (прерывание стоит не больше этого)
+
 IMAGE_MIMES = ("image/jpeg", "image/png", "image/webp")
 IMAGE_MAX_BYTES = 4_500_000  # больше — Claude не примет (у него предел 5 МБ на картинку)
 PHOTO_MAX_SIDE = 1600        # фото берём в размере не больше этого: ИИ хватает, а запрос легче
@@ -684,82 +686,121 @@ class TG:
                 "emoji": emoji, "fwd": bool(m.fwd_from)}
 
     async def learning_source(self, chat_id: str, limit: int | None, progress=None,
-                              existing: dict | None = None) -> dict | None:
+                              existing: dict | None = None, checkpoint=None) -> dict | None:
         """Скачивает историю чата, чтобы выучить на ней твой стиль. limit=None — весь чат.
 
         existing — уже выученная переписка с этим чатом: тогда качаются только сообщения новее выученных
         (и более старые — только если раньше скачали не всю историю, а теперь просят больше), и всё
         складывается в одну переписку. progress(n) — сколько сообщений уже получено.
+
+        checkpoint(src[, now=True]) — сохранить уже скачанное: каждые CHECKPOINT_EVERY сообщений и при
+        прерывании (выключили Двойника, пропала связь). Следующее обучение продолжит с того же места.
         """
         self._require()
         peer = await self._peer(chat_id)
         info = self._chats.get(str(chat_id), {"name": str(chat_id), "kind": "private"})
         try:
-            return await self._learn(peer, chat_id, info, limit, progress, existing)
+            return await self._learn(peer, chat_id, info, limit, progress, existing, checkpoint)
         except Exception as e:
             if auth_dead(e):
                 await self._session_dead(e)
                 raise UserError(AUTH_DEAD) from e
             raise
 
-    async def _learn(self, peer, chat_id, info: dict, limit: int | None, progress, existing: dict | None):
+    async def _learn(self, peer, chat_id, info: dict, limit: int | None, progress, existing: dict | None,
+                     checkpoint=None):
         old = list((existing or {}).get("messages") or [])
         counter = [0]
+        msgs: list[dict] = []   # первый раз: скачанное, от новых к старым
+        new: list[dict] = []    # новее выученного
+        older: list[dict] = []  # старше выученного (догрузка истории)
+        # Что из скачанного можно сохранить на полпути. Только то, что идёт сплошным куском от известной
+        # границы: первое скачивание и догрузка старой истории. Обрыв посреди «новых» не сохраняем — иначе
+        # между выученным и скачанным осталась бы дыра, которую следующее обучение не заметит.
+        phase = ["first" if not old else "new"]
 
         def tick() -> None:
             counter[0] += 1
             if progress and counter[0] % 500 == 0:
                 progress(counter[0])
 
-        if not old:  # первый раз — как раньше: весь чат или последние limit сообщений
-            msgs, seen = [], 0
-            async for m in self.client.iter_messages(peer, limit=limit):
-                seen += 1
-                tick()
-                d = self._learn_msg(m, info)
-                if d:
-                    msgs.append(d)
-            if not msgs:
-                return None
-            msgs.reverse()
-            src = exports.make_source(info["name"], info["kind"], msgs, "telegram", key=f"tg|{chat_id}",
+        def make(items: list[dict], complete: bool, added: int, base: dict | None = None) -> dict:
+            src = exports.make_source(info["name"], info["kind"], items, "telegram", key=f"tg|{chat_id}",
                                       peer=str(chat_id))
-            src.update(complete=limit is None or seen < limit, added=len(msgs))
-            return _with_ids(src)
+            src.update(complete=complete, added=added)
+            return _with_ids(src, base)
 
-        # 1) новые — от самых свежих назад, пока не дойдём до уже выученных
-        last_id = int(existing.get("last_id") or 0)
-        last_t = max(int(m.get("t") or 0) for m in old)
-        new = []
-        async for m in self.client.iter_messages(peer, **({"min_id": last_id} if last_id else {})):
-            tick()
-            if not last_id and int(m.date.timestamp()) < last_t:
-                break  # дальше — то, что уже выучено
-            d = self._learn_msg(m, info)
-            if d:
-                new.append(d)
-        # 2) более старые — только если раньше скачали не всю историю, а теперь просят больше
-        older, complete = [], bool(existing.get("complete"))
-        have = len(old) + len(new)
-        if not complete and (limit is None or have < limit):
-            first_id = int(existing.get("first_id") or 0)
-            first_t = min(int(m.get("t") or 0) for m in old)
-            want = None if limit is None else limit - have
-            kw = {"offset_id": first_id} if first_id else {
-                "offset_date": dt.datetime.fromtimestamp(first_t + 1, tz=dt.timezone.utc)}
-            seen = 0
-            async for m in self.client.iter_messages(peer, limit=want, **kw):
-                seen += 1
+        def partial() -> dict | None:
+            if phase[0] == "first" and msgs:
+                return make(list(reversed(msgs)), False, len(msgs))
+            if phase[0] == "older" and older:
+                merged, added = _merge_messages(old, new + older)
+                return make(merged, False, added, existing)
+            return None
+
+        async def save_progress() -> None:
+            if checkpoint is not None and counter[0] % CHECKPOINT_EVERY == 0:
+                src = partial()
+                if src is not None:
+                    res = checkpoint(src)
+                    if res is not None:
+                        await res
+
+        try:
+            if not old:  # первый раз — как раньше: весь чат или последние limit сообщений
+                seen = 0
+                async for m in self.client.iter_messages(peer, limit=limit):
+                    seen += 1
+                    tick()
+                    d = self._learn_msg(m, info)
+                    if d:
+                        msgs.append(d)
+                    await save_progress()
+                if not msgs:
+                    return None
+                return make(list(reversed(msgs)), limit is None or seen < limit, len(msgs))
+
+            # 1) новые — от самых свежих назад, пока не дойдём до уже выученных
+            last_id = int(existing.get("last_id") or 0)
+            last_t = max(int(m.get("t") or 0) for m in old)
+            async for m in self.client.iter_messages(peer, **({"min_id": last_id} if last_id else {})):
                 tick()
+                if not last_id and int(m.date.timestamp()) < last_t:
+                    break  # дальше — то, что уже выучено
                 d = self._learn_msg(m, info)
                 if d:
-                    older.append(d)
-            complete = want is None or seen < want
-        merged, added = _merge_messages(old, new + older)
-        src = exports.make_source(info["name"], info["kind"], merged, "telegram", key=f"tg|{chat_id}",
-                                  peer=str(chat_id))
-        src.update(complete=complete, added=added)
-        return _with_ids(src, existing)
+                    new.append(d)
+            # 2) более старые — только если раньше скачали не всю историю, а теперь просят больше
+            complete = bool(existing.get("complete"))
+            have = len(old) + len(new)
+            if not complete and (limit is None or have < limit):
+                phase[0] = "older"
+                first_id = int(existing.get("first_id") or 0)
+                first_t = min(int(m.get("t") or 0) for m in old)
+                want = None if limit is None else limit - have
+                kw = {"offset_id": first_id} if first_id else {
+                    "offset_date": dt.datetime.fromtimestamp(first_t + 1, tz=dt.timezone.utc)}
+                seen = 0
+                async for m in self.client.iter_messages(peer, limit=want, **kw):
+                    seen += 1
+                    tick()
+                    d = self._learn_msg(m, info)
+                    if d:
+                        older.append(d)
+                    await save_progress()
+                complete = want is None or seen < want
+            merged, added = _merge_messages(old, new + older)
+            return make(merged, complete, added, existing)
+        except BaseException:
+            # Выключили Двойника или пропала связь посреди скачивания: сохраняем то, что уже есть
+            if checkpoint is not None:
+                src = partial()
+                if src is not None:
+                    try:
+                        checkpoint(src, now=True)
+                    except Exception:
+                        log.exception("Не получилось сохранить уже скачанную часть переписки")
+            raise
 
     # ---- события ----
 

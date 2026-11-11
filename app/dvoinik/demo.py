@@ -237,7 +237,7 @@ class DemoTG:
         return sent
 
     async def learning_source(self, cid: str, limit: int | None, progress=None,
-                              existing: dict | None = None) -> dict | None:
+                              existing: dict | None = None, checkpoint=None) -> dict | None:
         from .tg import _with_ids, merge_messages
         c = self._chats[str(cid)]
         msgs = [{"id": m["id"], "t": m["t"], "from": "Я" if m["out"] else m["who"],

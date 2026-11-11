@@ -413,6 +413,86 @@ class Learning(EngineCase):
         self.assertGreater(src["last_id"], 0)
         self.assertIn("новых сообщений: 1", self.journal("info")[-1]["text"])
 
+    async def test_interrupted_learning_keeps_finished_chats(self) -> None:
+        """Выключили посреди обучения: уже скачанные чаты сохранены, а не потеряны целиком."""
+        for cid in ("101", "102"):
+            self.engine.style.remove_source(self.engine._learned_source(cid)["id"])
+        orig = self.engine.tg.learning_source
+        hang = asyncio.Event()
+
+        async def slow(cid, limit, progress=None, existing=None, checkpoint=None):
+            if cid == "102":
+                await hang.wait()  # второй чат «качается» бесконечно
+            return await orig(cid, limit, progress, existing, checkpoint)
+        self.engine.tg.learning_source = slow
+        self.engine.learn_start(["101", "102"], 0)
+        src_file = self.engine.style.src_dir / f"{self.engine.style._sid('tg-', 'demo|101')}.json"
+        # первый чат сохранён, и обучение уже перешло ко второму (тот «качается» бесконечно)
+        self.assertTrue(await until(lambda: self.engine.learning["done"] == 1))
+        self.assertTrue(src_file.exists(), "первый чат на диске, ещё пока качается второй")
+        task = next(t for t in self.engine._tasks if "_learn" in repr(t.get_coro()))
+        task.cancel()
+        await asyncio.sleep(0.1)
+        self.assertIn("Обучение прервано", self.journal("info")[-1]["text"])
+        self.assertIn("чатов: 1", self.journal("info")[-1]["text"])
+        from dvoinik.style import StyleModel
+        self.assertIsNotNone(StyleModel().sources.get(src_file.stem), "после перезапуска чат на месте")
+
+    async def test_big_chat_download_resumes_where_it_stopped(self) -> None:
+        """Большой чат: каждые N сообщений — на диск; обрыв посреди — следующий раз докачивается остальное."""
+        import datetime as _dt
+        t = tg.TG(config.Settings(), None, lambda s: None)
+        t.state = "ready"
+        t._chats["7"] = {"name": "Лена", "kind": "private", "entity": object()}
+
+        class M:
+            def __init__(self, i):
+                self.id, self.out, self.raw_text = i, i % 2 == 0, f"сообщение {i}"
+                self.date = _dt.datetime.fromtimestamp(1_700_000_000 + i * 60, tz=_dt.timezone.utc)
+                self.sender_id, self.fwd_from, self.action, self.sender, self.media = 7, None, None, None, None
+                for a in ("video_note", "voice", "gif", "video", "photo", "audio", "poll", "geo", "contact",
+                          "dice", "document", "sticker", "web_preview"):
+                    setattr(self, a, None)
+
+        chat = [M(i) for i in range(1, 41)]  # 40 сообщений, id 1..40
+        fail_at = [25]
+        asked = []
+
+        class Client:
+            async def iter_messages(self, peer, limit=None, min_id=0, offset_id=0, offset_date=None):
+                asked.append({"limit": limit, "min_id": min_id, "offset_id": offset_id})
+                n = 0
+                for m in sorted(chat, key=lambda x: -x.id):
+                    if (min_id and m.id <= min_id) or (offset_id and m.id >= offset_id):
+                        continue
+                    if limit is not None and n >= limit:
+                        return
+                    if fail_at[0] and m.id == fail_at[0]:
+                        raise ConnectionError("связь пропала")
+                    n += 1
+                    yield m
+
+        t.client = Client()
+        saves = []
+        old_every, tg.CHECKPOINT_EVERY = tg.CHECKPOINT_EVERY, 5
+        try:
+            with self.assertRaises(ConnectionError):
+                await t.learning_source("7", None, checkpoint=lambda src, now=False: saves.append((src, now)))
+            periodic = [s for s, now in saves if not now]
+            final = [s for s, now in saves if now]
+            self.assertEqual([len(s["messages"]) for s in periodic], [5, 10, 15])
+            self.assertEqual(len(final[0]["messages"]), 15, "при обрыве сохранено всё скачанное: 40…26")
+            part = final[0]
+            self.assertEqual((part["last_id"], part["first_id"], part["complete"]), (40, 26, False))
+            fail_at[0] = 0
+            full = await t.learning_source("7", None, existing=part)
+            self.assertEqual([m["id"] for m in full["messages"]], list(range(1, 41)))
+            self.assertTrue(full["complete"])
+            self.assertEqual(asked[-1]["offset_id"], 26, "докачивается только то, что старше уже скачанного")
+            self.assertEqual(full["added"], 25)
+        finally:
+            tg.CHECKPOINT_EVERY = old_every
+
     def test_merge_keeps_legacy_and_skips_duplicates(self) -> None:
         old = [{"t": 100, "fid": "me", "text": "привет", "media": ""}, {"t": 200, "fid": "5", "text": "ку", "media": ""}]
         new = [{"id": 7, "t": 200, "fid": "5", "text": "ку", "media": ""},

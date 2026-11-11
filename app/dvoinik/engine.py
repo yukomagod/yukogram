@@ -1279,16 +1279,29 @@ class Engine:
         src = self.style.sources.get(sid)
         return src if src and src.get("origin") == "telegram" else None
 
+    def _save_learned(self, src: dict) -> None:
+        """Выученная переписка — сразу на диск. Стиль пересчитывается один раз, в конце обучения
+        (а если Двойника выключили посреди — при следующем запуске, он читает всё с диска)."""
+        self.style.add_sources([src], rebuild=False)
+
     async def _learn(self, ids: list[str], limit: int | None, only_new: bool = False) -> None:
-        added = []
         last_emit = [0.0]
-        fresh_total, updated, ok = 0, 0, 0
+        fresh_total, updated, ok, saved = 0, 0, 0, 0
+        dirty = [False]  # на диск что-то записано — в конце пересчитать стиль
 
         def progress(n: int) -> None:  # большой чат качается долго — показываем, сколько уже скачано
             self.learning["fetched"] = n
             if time.time() - last_emit[0] > 0.7:
                 last_emit[0] = time.time()
                 self.bus.emit("learn", learning=self.learning)
+
+        def checkpoint(src: dict, now: bool = False):
+            """Часть большого чата — на диск: прерывание стоит не больше нескольких тысяч сообщений."""
+            dirty[0] = True
+            if now:  # выключение или обрыв связи: пишем сразу, без ожиданий
+                self._save_learned(src)
+                return None
+            return self._style_op(self._save_learned, src)
 
         try:
             for i, cid in enumerate(ids):
@@ -1300,7 +1313,8 @@ class Engine:
                 elif only_new:
                     continue  # чат ещё не выучен — «докачать новое» его не касается
                 try:
-                    src = await self.tg.learning_source(cid, limit, progress=progress, existing=existing)
+                    src = await self.tg.learning_source(cid, limit, progress=progress, existing=existing,
+                                                        checkpoint=checkpoint)
                 except UserError as e:
                     self.learning["error"] = str(e)
                     continue
@@ -1312,22 +1326,36 @@ class Engine:
                 mine = sum(1 for m in src["messages"] if m.get("me"))
                 if existing:
                     updated += 1
-                    if not fresh:
-                        continue  # новых сообщений нет — стиль пересчитывать не из-за чего
+                    if not fresh and existing.get("complete") == src.get("complete"):
+                        continue  # новых сообщений нет — сохранять и пересчитывать не из-за чего
                     mine -= sum(1 for m in existing.get("messages") or [] if m.get("me"))
                 self.learning["added"] += max(0, mine)
-                added.append(src)
-            self.learning.update(current="Пересчитываю стиль…" if added else "", done=len(ids), fetched=0)
+                await self._style_op(self._save_learned, src)  # каждый чат — на диск сразу
+                dirty[0] = True
+                saved += 1
+            self.learning.update(current="Пересчитываю стиль…" if dirty[0] else "", done=len(ids), fetched=0)
             self.bus.emit("learn", learning=self.learning)
-            if added:
-                await self._style_op(self.style.add_sources, added)
+            if dirty[0]:
+                await self._style_op(self.style.build)
             n = ok
             word = "чат" if n % 10 == 1 and n % 100 != 11 else "чата" if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else "чатов"
             note = (f"уже выученные ({updated}) докачаны: только новые сообщения" if updated else "")
             self._log("info", "", f"Выучено из Telegram: {n} {word}, новых сообщений: {fresh_total}", note)
+        except asyncio.CancelledError:
+            # Двойника выключили посреди обучения: скачанное уже на диске и учтётся при следующем запуске
+            self.journal.add("info", "", "", f"Обучение прервано (Двойник выключился). Сохранено целиком чатов: {saved}"
+                             + (", и часть текущего" if dirty[0] and saved < len(ids) else "")
+                             + ". Запусти обучение ещё раз — Двойник продолжит с того места, где остановился.")
+            raise
         except Exception as e:
             log.exception("Ошибка обучения")
-            self.learning["error"] = f"Обучение прервалось: {e}"
+            self.learning["error"] = f"Обучение прервалось: {e}. Уже скачанное сохранено — запусти ещё раз, " \
+                                     "Двойник продолжит с того же места"
+            if dirty[0]:
+                try:
+                    await self._style_op(self.style.build)
+                except Exception:
+                    log.exception("Не получилось пересчитать стиль")
         finally:
             self.learning["running"] = False
             self.learning["current"] = ""
