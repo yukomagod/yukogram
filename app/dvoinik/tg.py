@@ -660,6 +660,17 @@ class TG:
             raise VoiceUnavailable("в голосовом не нашлось слов")
         return {"text": text.strip(), "trial_left": getattr(r, "trial_remains_num", None)}
 
+    async def voice_file(self, chat_id: str, msg_id: int, folder) -> str | None:
+        """Голосовое или кружок — во временный файл (для распознавания на этом компьютере)."""
+        _, m = await self._message(chat_id, msg_id)
+        if m is None or not (getattr(m, "voice", None) or getattr(m, "video_note", None)):
+            return None
+        folder.mkdir(parents=True, exist_ok=True)
+        ext = ".mp4" if getattr(m, "video_note", None) else ".ogg"
+        dest = folder / f"v{int(time.time() * 1000)}-{int(msg_id)}{ext}"
+        path = await self._guard(self.client.download_media(m, file=str(dest)))
+        return str(path) if path else None
+
     async def _on_transcribed(self, update) -> None:
         """Telegram дорасшифровал голосовое: отдаём текст тому, кто его ждёт."""
         if getattr(update, "pending", False):

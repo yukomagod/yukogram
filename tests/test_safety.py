@@ -593,7 +593,122 @@ class PhotosAndVoice(EngineCase):
         self.assertTrue(data.startswith(b"\x89PNG"))
 
 
+class FakeLocal:
+    """Распознаватель на этом компьютере — подделка: установлен или нет, что «услышал»."""
+
+    def __init__(self, installed=True, text="приду к восьми, не опаздывай"):
+        self.installed, self.text = installed, text
+        self.calls, self.installs = [], 0
+        self.root = DATA / "stt-fake"
+        self.state = {"installing": False}
+
+    def ready(self):
+        return self.installed
+
+    def transcribe(self, audio, duration=0, cancel=None):
+        self.calls.append((Path(audio).name, duration))
+        return {"text": self.text, "lang": "ru", "dur": duration}
+
+    def install(self):
+        self.installs += 1
+        self.installed = True
+
+    def status(self):
+        return {"installed": self.installed, "installing": False, "size_mb": 600}
+
+    def cancel(self):
+        pass
+
+
+class LocalVoice(EngineCase):
+    """Без Telegram Premium голосовые расшифровывает распознаватель на этом компьютере."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.local = FakeLocal()
+        self.engine.media.local = self.local
+        self.asked = []
+        self.engine.media.on_need_local = lambda: self.asked.append(1)
+
+        async def no_premium(cid, mid):
+            raise tg.VoiceUnavailable("нужен Telegram Premium", premium=True)
+
+        async def voice_file(cid, mid, folder):
+            folder.mkdir(parents=True, exist_ok=True)
+            p = folder / f"v-{mid}.ogg"
+            p.write_bytes(b"OggS")
+            return str(p)
+        self.engine.tg.transcribe = no_premium
+        self.engine.tg.voice_file = voice_file
+
+    async def test_falls_back_to_local_recognizer(self) -> None:
+        res = await self.engine.suggest(self.CHAT)
+        self.assertEqual(res["seen"], {"photos": 0, "voices": 1, "voice_errors": []})
+        self.assertIn("«приду к восьми, не опаздывай»", self.fake.users[-1])
+        self.assertEqual(self.local.calls[0][1], 7, "длительность передаётся — от неё зависит таймаут")
+        key = next(k for k in self.engine.media._voice if k.startswith(self.CHAT + ":"))
+        self.assertEqual(self.engine.media._voice[key]["by"], "local")
+        self.assertEqual(list((self.local.root / "tmp").iterdir()), [], "временный звук удалён")
+        self.assertEqual(self.asked, [])
+
+    async def test_asks_to_install_when_missing(self) -> None:
+        self.local.installed = False
+        res = await self.engine.suggest(self.CHAT)
+        self.assertEqual(self.asked, [1])
+        self.assertIn("не установлено", res["seen"]["voice_errors"][0])
+        self.assertEqual(self.local.calls, [])
+
+    async def test_engine_installs_once_and_backs_off(self) -> None:
+        self.engine.demo = False  # автоустановка только в настоящем Двойнике
+        fake = FakeLocal(installed=False)
+        self.engine.stt = fake
+
+        def failing_install():
+            fake.installs += 1
+            raise __import__("dvoinik.stt", fromlist=["STTError"]).STTError("нет сети")
+        fake.install = failing_install
+        self.drain()
+        self.engine._stt_auto()
+        self.assertTrue(await until(lambda: self.engine._stt_task is not None and self.engine._stt_task.done()))
+        self.engine._stt_auto()  # сразу снова — не качаем по кругу
+        await asyncio.sleep(0.05)
+        self.assertEqual(fake.installs, 1)
+        self.assertTrue(any(e["kind"] == "error" and "не установилось" in e["text"] for e in self.journal()))
+        self.engine.settings.update({"hear_voice": False})
+        self.engine._stt_auto_at = 0
+        self.engine._stt_auto()
+        await asyncio.sleep(0.05)
+        self.assertEqual(fake.installs, 1, "голосовые выключены — ничего не ставим")
+        self.engine.demo = True
+
+
 class MediaFormats(unittest.IsolatedAsyncioTestCase):
+    def test_local_transcribe_reads_worker_json(self) -> None:
+        from dvoinik import stt
+        root = DATA / "stt-test"
+        (root / "lib").mkdir(parents=True, exist_ok=True)
+        (root / "model-small").mkdir(parents=True, exist_ok=True)
+        (root / "ready.json").write_text(json.dumps({"format": stt.FORMAT}), encoding="utf-8")
+        worker = root / "fake_worker.py"
+        worker.write_text("import json, sys\nprint('шум от библиотек')\n"
+                          "print(json.dumps({'text': 'привет из файла ' + sys.argv[-1][-6:], 'lang': 'ru', 'dur': 3},"
+                          " ensure_ascii=False))\n", encoding="utf-8")
+        old, stt.WORKER = stt.WORKER, worker
+        try:
+            loc = stt.Local(root=root, python=sys.executable)
+            self.assertTrue(loc.ready())
+            res = loc.transcribe(root / "a1.ogg", duration=3)
+            self.assertEqual((res["text"], res["lang"]), ("привет из файла a1.ogg", "ru"))
+            worker.write_text("import json\nprint(json.dumps({'error': 'RuntimeError: битый файл'}))\n", encoding="utf-8")
+            with self.assertRaises(stt.STTError) as cm:
+                loc.transcribe(root / "a2.ogg")
+            self.assertIn("битый файл", str(cm.exception))
+            (root / "ready.json").unlink()
+            with self.assertRaises(stt.STTError):
+                loc.transcribe(root / "a3.ogg")
+        finally:
+            stt.WORKER = old
+
     def test_claude_content_puts_images_first(self) -> None:
         self.assertEqual(llm.claude_content("привет", []), "привет")
         blocks = llm.claude_content("ответь", [{"mime": "image/jpeg", "data": "QUJD", "label": "Фото №1"}])

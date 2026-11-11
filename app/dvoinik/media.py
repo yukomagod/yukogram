@@ -1,8 +1,9 @@
 """Фото и голосовые: что Двойник «видит» и «слышит», прежде чем ответить.
 
 Claude смотрит фото сам — они уходят в запрос картинками. Звук Claude не принимает, поэтому
-голосовые и кружки расшифровывает Telegram (встроенная расшифровка; без Premium — несколько
-бесплатных в неделю), а в запрос идёт текст. Берутся только свежие сообщения собеседника, на которые
+голосовые и кружки сначала расшифровывает Telegram (встроенная расшифровка; без Premium — пара
+бесплатных в неделю), а когда он не может — распознаватель речи на этом компьютере (stt.py, Whisper).
+В запрос идёт текст. Берутся только свежие сообщения собеседника, на которые
 ещё не ответили (и сообщение, которое ты выбрал в группе), — и не больше нескольких штук за раз.
 
 Расшифровки хранятся в data/voice.json (30 дней), чтобы не расшифровывать одно и то же снова.
@@ -12,9 +13,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import logging
+import os
+import threading
 import time
 from collections import OrderedDict
+from pathlib import Path
 
 from .brain import neutral
 from .config import UserError, data_path, load_json, save_json
@@ -45,9 +50,13 @@ def unanswered(history: list[dict], target: dict | None = None) -> list[dict]:
 
 
 class Media:
-    def __init__(self, tg, settings) -> None:
+    def __init__(self, tg, settings, local=None, on_need_local=None) -> None:
+        """local — распознаватель на этом компьютере (stt.Local) или None; on_need_local() — попросить его
+        поставить (голосовое пришло, Telegram не расшифровал, а распознавателя ещё нет)."""
         self.tg = tg
         self.settings = settings
+        self.local = local
+        self.on_need_local = on_need_local
         self._photos: OrderedDict[tuple, tuple[str, str]] = OrderedDict()  # (чат, id) → (mime, base64)
         self.file = data_path("voice.json")
         data = load_json(self.file, {})
@@ -90,37 +99,84 @@ class Media:
         self.voice_block = None
         return ""
 
-    async def _hear(self, cid: str, m: dict) -> None:
-        text = self.heard(cid, m["id"])
-        if text:
-            m["heard"] = text
-            return
-        why = self._blocked()
-        if why:
-            m["heard_error"] = why
-            return
-        try:
-            res = await self.tg.transcribe(cid, m["id"])
-        except asyncio.CancelledError:
-            raise
-        except UserError as e:
-            m["heard_error"] = str(e)
-            if getattr(e, "premium", False):
-                self.voice_block = {"until": time.time() + PREMIUM_PAUSE, "reason": str(e)}
-            return
-        except Exception as e:  # расшифровка — не повод не ответить
-            log.warning("Не получилось расшифровать голосовое: %s", e)
-            m["heard_error"] = "не получилось расшифровать"
-            return
-        m["heard"] = res["text"]
-        if res.get("trial_left") is not None:
-            self.trial_left = res["trial_left"]
-        self._voice[self._key(cid, m["id"])] = {"text": res["text"], "at": time.time()}
+    def _store(self, cid: str, m: dict, text: str, by: str) -> None:
+        m["heard"] = text
+        self._voice[self._key(cid, m["id"])] = {"text": text, "at": time.time(), "by": by}
         self._prune()
         try:
             save_json(self.file, self._voice)
         except OSError:
             pass
+
+    async def _hear(self, cid: str, m: dict) -> None:
+        text = self.heard(cid, m["id"])
+        if text:
+            m["heard"] = text
+            return
+        # 1) Telegram (быстро и точно; без Premium — пара бесплатных в неделю)
+        tg_error = self._blocked()
+        if not tg_error:
+            try:
+                res = await self.tg.transcribe(cid, m["id"])
+            except asyncio.CancelledError:
+                raise
+            except UserError as e:
+                tg_error = str(e)
+                if getattr(e, "premium", False):
+                    self.voice_block = {"until": time.time() + PREMIUM_PAUSE, "reason": str(e)}
+            except Exception as e:  # расшифровка — не повод не ответить
+                log.warning("Не получилось расшифровать голосовое в Telegram: %s", e)
+                tg_error = "Telegram не расшифровал"
+            else:
+                if res.get("trial_left") is not None:
+                    self.trial_left = res["trial_left"]
+                self._store(cid, m, res["text"], "telegram")
+                return
+        # 2) Telegram не смог — распознаём на этом компьютере
+        local = self.local
+        if local is not None and local.ready():
+            try:
+                res = await self._local_hear(cid, m)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.warning("Не получилось распознать голосовое на этом компьютере: %s", e)
+                m["heard_error"] = f"не получилось распознать на этом компьютере: {e}"
+                return
+            if (res.get("text") or "").strip():
+                self._store(cid, m, res["text"].strip(), "local")
+            else:
+                m["heard_error"] = "в голосовом не нашлось слов"
+            return
+        if local is not None and self.on_need_local is not None:
+            self.on_need_local()  # пусть Двойник поставит распознаватель — со следующего голосового заработает
+        if local is None:  # распознавателя на компьютере нет вовсе (демо) — говорим только про Telegram
+            m["heard_error"] = tg_error
+        elif local.state.get("installing"):
+            m["heard_error"] = f"{tg_error}; распознавание речи на этом компьютере ещё устанавливается"
+        else:
+            m["heard_error"] = f"{tg_error}; распознавание речи на этом компьютере не установлено"
+
+    async def _local_hear(self, cid: str, m: dict) -> dict:
+        folder = Path(self.local.root) / "tmp"
+        now = time.time()
+        if folder.is_dir():  # старые временные файлы (если процесс когда-то упал) — убираем
+            for p in folder.iterdir():
+                with contextlib.suppress(OSError):
+                    if now - p.stat().st_mtime > 3600:
+                        p.unlink()
+        path = await self.tg.voice_file(cid, m["id"], folder)
+        if not path:
+            raise UserError("голосовое не скачалось")
+        cancel = threading.Event()
+        try:
+            return await asyncio.to_thread(self.local.transcribe, Path(path), int(m.get("dur") or 0), cancel)
+        except asyncio.CancelledError:
+            cancel.set()  # ответ уже не нужен — распознавание останавливаем
+            raise
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
 
     # ---- фото ----
 

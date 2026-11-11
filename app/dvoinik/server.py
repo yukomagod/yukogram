@@ -234,6 +234,12 @@ def create_app(engine: Engine, port: int) -> Starlette:
     async def prompt_get(request, body):
         return engine.prompt_payload(request.path_params["rid"])
 
+    async def stt_install(request, body):
+        return {"stt": await engine.stt_install()}
+
+    async def stt_cancel(request, body):
+        return {"stt": engine.stt_cancel()}
+
     async def media_get(request: Request):
         """Фото из сообщения — для окна чата (Двойник показывает и сами фото, а не только «[фото]»)."""
         if not allowed(request):
@@ -389,6 +395,8 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/people/{key}/card/build", person_card_build, P),
         r("/api/people/{key}/card/undo", person_card_undo, P),
         r("/api/prompts/{rid}", prompt_get),
+        r("/api/stt/install", stt_install, P),
+        r("/api/stt/cancel", stt_cancel, P),
         Route("/api/backup", backup_get),
         Route("/api/media/{cid}/{mid}", media_get),
         r("/api/restore", restore, P),

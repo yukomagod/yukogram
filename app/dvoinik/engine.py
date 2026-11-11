@@ -13,7 +13,7 @@ import time
 import uuid
 from collections import OrderedDict, defaultdict, deque
 
-from . import __version__, autostart, backup, claude_code, exports, llm, migrate
+from . import __version__, autostart, backup, claude_code, exports, llm, migrate, stt
 from .brain import Brain, query_from, sandbox_history
 from .config import DATA_DIR, Chats, Journal, Settings, Tones, Usage, UserError
 from .media import Media
@@ -113,7 +113,12 @@ class Engine:
         else:
             from .tg import TG
             self.tg = TG(self.settings, self._on_message, self._on_tg_status)
-        self.media = Media(self.tg, self.settings)  # фото и голосовые для ИИ
+        # Распознавание голосовых на этом компьютере — когда Telegram сам не расшифровывает (нет Premium)
+        self.stt = stt.Local()
+        self._stt_task: asyncio.Task | None = None
+        self._stt_auto_at = 0.0
+        self.media = Media(self.tg, self.settings, local=None if demo else self.stt,  # фото и голосовые для ИИ
+                           on_need_local=self._stt_auto)
         self.live: dict[str, dict] = {}
         self._debounce: dict[str, asyncio.Task] = {}
         # Что Двойник сейчас подбирает сам (после паузы на новое сообщение): чат → задача.
@@ -210,7 +215,64 @@ class Engine:
         self._emit_state()
         return self.cc
 
+    # ------------------------------------------------------------------ распознавание голосовых
+
+    def _stt_auto(self) -> None:
+        """Голосовое не расшифровал Telegram, а своего распознавателя нет — ставим его сами (один раз;
+        если не вышло — следующая попытка не раньше чем через 6 часов, чтобы не качать по кругу)."""
+        if self.demo or not self.settings["hear_voice"] or self.stt.ready():
+            return
+        if self._stt_task is not None and not self._stt_task.done():
+            return
+        if time.time() - self._stt_auto_at < 6 * 3600:
+            return
+        self._stt_auto_at = time.time()
+        self._stt_task = self._spawn(self._stt_run(auto=True))
+
+    async def stt_install(self) -> dict:
+        if self.demo:
+            raise UserError("В демо-режиме распознавание речи не ставится")
+        if not self.stt.ready() and (self._stt_task is None or self._stt_task.done()):
+            self._stt_task = self._spawn(self._stt_run(auto=False))
+            await asyncio.sleep(0)
+        return self.stt.status()
+
+    def stt_cancel(self) -> dict:
+        self.stt.cancel()
+        return self.stt.status()
+
+    async def _stt_run(self, auto: bool) -> None:
+        why = " — сам: голосовые без Telegram Premium иначе не расшифровать" if auto else ""
+        self._log("info", "", f"Ставлю распознавание голосовых на этом компьютере (около {stt.SIZE_MB} МБ, один раз)"
+                  + why, str(self.stt.root))
+        self.bus.emit("notify", chat_id="", title="Двойник: ставлю распознавание голосовых",
+                      body=f"Скачиваю около {stt.SIZE_MB} МБ — один раз. Потом голосовые расшифровываются "
+                           "на этом компьютере, бесплатно.", level="info")
+        ticker = self._spawn(self._stt_ticker())
+        try:
+            await asyncio.to_thread(self.stt.install)
+        except stt.Cancelled:
+            self._log("info", "", "Установка распознавания голосовых отменена", "")
+        except stt.STTError as e:
+            self._log("error", "", "Распознавание голосовых не установилось", str(e))
+            self.bus.emit("notify", chat_id="", title="Двойник: распознавание голосовых не установилось",
+                          body=f"{e}. Можно попробовать ещё раз: Настройки → Подсказки.", level="warn")
+        else:
+            self._log("info", "", "Распознавание голосовых готово: теперь Двойник расшифровывает их сам", "")
+            self.bus.emit("notify", chat_id="", title="Двойник: голосовые теперь расшифровываются",
+                          body="Распознавание речи установлено на этом компьютере.", level="info")
+        finally:
+            ticker.cancel()
+            self.bus.emit("stt", status=self.stt.status())
+            self._emit_state()
+
+    async def _stt_ticker(self) -> None:
+        while True:  # прогресс установки — в окно настроек
+            self.bus.emit("stt", status=self.stt.status())
+            await asyncio.sleep(1)
+
     async def stop(self) -> None:
+        self.stt.cancel()  # скачивание распознавателя не держит выключение (докачается в следующий раз)
         tasks = list(self._debounce.values()) + list(self._tasks) + list(self._gen.values())
         tasks += [j["task"] for j in self._jobs.values() if j.get("task")]
         for t in tasks:
@@ -246,6 +308,7 @@ class Engine:
             "usage": self.usage.summary(),
             "limit": {"today": self.usage.calls_today(), "max": self.settings["daily_max_calls"]},
             "media": self._media_state(),
+            "stt": self.stt.status(),
             "settings": self.settings.public(),
             "tones": self.tones.list(),
             "models": llm.CLAUDE_MODELS,

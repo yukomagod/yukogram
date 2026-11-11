@@ -181,6 +181,10 @@ function onEvent(ev) {
     case 'job_done': onJobDone(ev); break;
     case 'notify': onNotify(ev); break;
     case 'heard': onHeard(ev); break;
+    case 'stt':
+      if (S.state) S.state.stt = ev.status;
+      if (S.page === 'settings') { const el = $('#stt-box'); if (el) el.innerHTML = sttHtml(); }
+      break;
     case 'journal':
       if (S.journal) { S.journal.unshift(ev.entry); if (S.page === 'journal') renderJournalList(); }
       break;
@@ -1313,7 +1317,7 @@ const HELP_TIPS = [
   ['Автозапуск', 'Настройки → Программа → «Запускать вместе с Windows»: не запускать, тихо у часов или с окном.'],
   ['Значок у часов', 'Щелчок — открыть окно Двойника. Правая кнопка — пауза авто-ответов, «Открыть в браузере» и выключение. Крестик в окне Двойника его не выключает.'],
   ['Когда Двойник не отвечает сам', 'Стоп-слова (деньги, коды, пароли), темы из списка «О чём всегда звать тебя», ответ не в твоём стиле, пауза, спор, лимит запросов, ИИ не отвечает — тогда он показывает варианты и зовёт тебя. Почему — видно в «Журнале».'],
-  ['Фото и голосовые', 'Свежие фото собеседника Двойник показывает Claude, а голосовые и кружки расшифровывает Telegram (звук Claude не принимает) — и отвечает на них. С Telegram Premium расшифровка без ограничений, без него — несколько бесплатных в неделю. Выключить — Настройки → Подсказки.'],
+  ['Фото и голосовые', 'Свежие фото собеседника Двойник показывает Claude, а голосовые и кружки расшифровывает Telegram, а когда тот не может (нет Premium) — распознаватель речи прямо на этом компьютере (звук Claude не принимает). И отвечает на них. Выключить — Настройки → Подсказки.'],
   ['Учить стиль заново','Уже выученные чаты не пролистываются с начала: Двойник докачивает только новые сообщения. «Мой стиль» → «Докачать новое во всех выученных».'],
   ['Если что-то не так', 'Загляни в «Журнал». Подробный журнал программы — файлы log.txt и console.log в папке с данными: Настройки → Программа → «Открыть».'],
 ];
@@ -1366,13 +1370,30 @@ const num = (key, min, max, suffix = '') => `<input class="inp num" type="number
 const sw = (key) => `<label class="sw"><input type="checkbox" id="f-${key}" data-set="${key}" ${S.state.settings[key] ? 'checked' : ''}><span></span></label>`;
 function voiceHelp() {
   const md = (S.state && S.state.media) || {};
-  let t = 'Claude сам звук не слушает, поэтому голосовые и кружки расшифровывает Telegram, а Claude получает текст. ';
-  if (md.premium === true) t += 'У тебя Telegram Premium — расшифровка без ограничений.';
-  else if (md.premium === false) t += 'Без Telegram Premium Telegram даёт несколько бесплатных расшифровок в неделю; когда они кончатся, на голосовые Двойник будет звать тебя.';
-  else t += 'С Telegram Premium — без ограничений, без него — несколько бесплатных расшифровок в неделю.';
-  if (md.trial_left != null) t += ` Бесплатных расшифровок осталось: ${md.trial_left}.`;
-  if (md.voice_block) t += ` Сейчас: ${md.voice_block}.`;
+  const local = !!(S.state && S.state.stt && S.state.stt.installed);
+  let t = 'Claude сам звук не слушает, поэтому голосовые и кружки сначала расшифровывает Telegram, а когда он не может — распознаватель речи на этом компьютере. Claude получает текст. ';
+  if (md.premium === true) t += 'У тебя Telegram Premium — Telegram расшифровывает всё.';
+  else if (md.premium === false) t += 'Telegram Premium нет: Telegram даёт пару бесплатных расшифровок в неделю, остальное — распознаватель на этом компьютере.';
+  if (md.trial_left != null) t += ` Бесплатных расшифровок Telegram осталось: ${md.trial_left}.`;
+  if (md.voice_block && !local) t += ` Сейчас: ${md.voice_block}.`;
   return esc(t);
+}
+
+// Распознавание речи на этом компьютере: установлено / ставится (с прогрессом) / кнопка «Установить»
+function sttHtml() {
+  const t = (S.state && S.state.stt) || {};
+  if (!S.state || S.state.demo) return '';
+  if (t.installed) return '<p class="help">✅ Распознавание речи на этом компьютере установлено — голосовые расшифровываются и без Telegram Premium, звук никуда не уходит.</p>';
+  if (t.installing) {
+    const mb = (x) => fmtNum(Math.round((x || 0) / 1048576));
+    const pct = t.total ? Math.max(2, Math.round((t.done / t.total) * 100)) : 5;
+    return `<div class="progress"><i style="width:${pct}%"></i></div>
+      <p class="help"><span class="spin"></span> ${esc(t.stage || 'Ставлю распознавание речи…')}${t.total ? ` — ${mb(t.done)} из ${mb(t.total)} МБ` : ''}
+      <button class="btn small" data-act="stt-cancel">Отменить</button></p>`;
+  }
+  return `<div class="actions"><button class="btn" data-act="stt-install">Установить распознавание речи (~${t.size_mb || 600} МБ)</button></div>
+    ${t.error ? `<p class="help err">Не получилось: ${esc(t.error)}</p>` : ''}
+    <p class="help">Один раз скачается распознаватель речи Whisper — дальше голосовые расшифровываются на этом компьютере, бесплатно, звук никуда не уходит. Если Telegram сам не расшифрует голосовое, Двойник поставит распознаватель и без кнопки.</p>`;
 }
 const area = (key, rows = 4) => `<textarea class="inp" id="f-${key}" data-set="${key}" rows="${rows}" spellcheck="false">${esc(S.state.settings[key])}</textarea>`;
 
@@ -1394,6 +1415,7 @@ function renderSettings() {
       ${field('consider_person', 'Учитывать собеседника', sw('consider_person'), 'Какой это человек: его характер, что для него важно, что его задевает (карточка собеседника), и как он пишет. Пишет Двойник всё равно в твоём общем стиле. Если выключить, Двойник отвечает всем одинаково.')}
       ${field('see_photos', 'Смотреть фото', sw('see_photos'), 'Фото из свежих сообщений собеседника (до 4 за раз) уходят в Claude вместе с перепиской: он видит, что на них, и отвечает с учётом этого.')}
       ${field('hear_voice', 'Слушать голосовые', sw('hear_voice'), voiceHelp())}
+      ${st.demo ? '' : `<div class="row"><label>Распознавание речи</label><div id="stt-box">${sttHtml()}</div></div>`}
     </section>
 
     <section class="sec" id="sec-auto"><h2>Авто-ответы</h2>
@@ -1812,6 +1834,12 @@ const ACT = {
     if (S.person && S.person.key === key) S.person.building = false;
     renderPerson();
   },
+  'stt-install': () => run(async () => {
+    const r = await api('/api/stt/install', {});
+    S.state.stt = r.stt;
+    const el = $('#stt-box'); if (el) el.innerHTML = sttHtml();
+  }, 'Ставлю распознавание речи — прогресс тут же'),
+  'stt-cancel': () => run(async () => { const r = await api('/api/stt/cancel', {}); S.state.stt = r.stt; }),
   'person-undo': async () => {
     const P = S.person, key = S.cur;
     if (!P || !P.data || P.building) return;

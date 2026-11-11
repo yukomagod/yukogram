@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.11.1"
+const appVersion = "1.12.0"
 
 // Если первая версия почему-то недоступна — пробуем следующую.
 var pythonVersions = []string{"3.12.10", "3.13.3", "3.11.9"}

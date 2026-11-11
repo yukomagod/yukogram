@@ -268,6 +268,9 @@ class DemoTG:
         m = next((x for x in self._chats[str(cid)]["msgs"] if x["id"] == int(msg_id)), None)
         return ("image/png", demo_png()) if m and m.get("media") == "photo" else None
 
+    async def voice_file(self, cid: str, msg_id: int, folder) -> str | None:
+        return None  # в демо звука нет: голосовые «расшифровывает Telegram» (см. _VOICE)
+
     async def transcribe(self, cid: str, msg_id: int) -> dict:
         from .tg import VoiceUnavailable
         text = _VOICE.get((str(cid), int(msg_id)))
