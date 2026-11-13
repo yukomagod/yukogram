@@ -61,6 +61,16 @@ def msg_text(m: dict) -> str:
     kind = m.get("media")
     if not kind:
         return text
+    if kind in ("video", "gif", "videonote") and (m.get("video_no") or m.get("video_error")):
+        name = MEDIA_RU.get(kind, "видео")
+        if m.get("video_no"):
+            head = f"[{name} №{m['video_no']}{_dur(m.get('dur'))} — кадры приложены к запросу"
+            head += f"; {m['video_note']}]" if m.get("video_note") else "]"
+        else:
+            head = f"[{name}{_dur(m.get('dur'))} — {m['video_error']}]"
+        speech = f" речь: «{m['heard']}»" if m.get("heard") else (
+            f" (речь не расшифрована: {m['heard_error']})" if m.get("heard_error") else "")
+        return f"{head}{speech} {text}".strip()
     if kind in ("voice", "videonote") and (m.get("heard") or m.get("heard_error")):
         name = MEDIA_RU.get(kind, "вложение")
         body = f"«{m['heard']}»" if m.get("heard") else f"(не расшифровано: {m['heard_error']})"

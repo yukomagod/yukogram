@@ -680,8 +680,9 @@ class Engine:
         res = await self.brain.generate(chat_title=info["name"], chat_kind=info["kind"], note=cfg["note"],
                                         history=history, tone=tone, hint=hint, n=n, for_auto=for_auto,
                                         person=person, target=target, images=seen["images"])
-        res["seen"] = {"photos": len(seen["images"]), "voices": seen["voices"],
-                       "voice_errors": seen["voice_errors"][:2]}
+        res["seen"] = {"photos": seen.get("photos", 0), "voices": seen["voices"],
+                       "voice_errors": seen["voice_errors"][:2], "videos": seen.get("videos", 0),
+                       "video_errors": seen.get("video_errors", [])[:2]}
         if target:
             text = msg_text(target)
             res["to"] = {"id": target["id"], "name": target.get("who", ""),
@@ -706,7 +707,7 @@ class Engine:
             raise
         except Exception:
             log.exception("Не получилось подготовить фото и голосовые для ИИ")
-            return {"images": [], "voices": 0, "voice_errors": []}
+            return {"images": [], "photos": 0, "voices": 0, "voice_errors": [], "videos": 0, "video_errors": []}
 
     async def media_photo(self, cid: str, mid: int) -> tuple[str, bytes] | None:
         """Фото для окна чата."""
@@ -815,6 +816,9 @@ class Engine:
         elif unheard:  # не знаешь, что сказали, — не отвечай вслепую
             res.update(needs_you=True, reason=f"голосовое не расшифровано ({unheard[0]}) — послушай сам")
             trigger = "voice"
+        elif (res.get("seen") or {}).get("video_errors"):  # не видел, что прислали, — тоже
+            res.update(needs_you=True, reason=f"видео не посмотрел ({res['seen']['video_errors'][0]}) — глянь сам")
+            trigger = "video"
         elif odd:
             res.update(needs_you=True, reason=f"не похоже на тебя: {odd}")
             trigger = "style"
@@ -1458,8 +1462,11 @@ class Engine:
             raise UserError("Только в демо-режиме")
         from . import demo
         cid = str(cid or "")
-        if name in ("flood", "injection", "style", "money", "photo", "voice") and not cid:
+        if name in ("flood", "injection", "style", "money", "photo", "voice", "video") and not cid:
             raise UserError("Открой чат, в котором проверить")
+        if name == "video":
+            await self.tg.simulate(cid, "смотри что творится", media="video")
+            return {"message": "Пришло видео. Двойник посмотрит кадры (в демо — обложку) и ответит на то, что в нём."}
         if name == "photo":
             await self.tg.simulate(cid, "глянь, что у нас тут", media="photo")
             return {"message": "Пришло фото. Двойник посмотрит его и ответит с учётом того, что на нём."}

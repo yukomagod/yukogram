@@ -517,7 +517,7 @@ class PhotosAndVoice(EngineCase):
         self.assertEqual(imgs[0]["mime"], "image/png")
         self.assertTrue(imgs[0]["data"] and "Фото №1" in imgs[0]["label"] and "Аня" in imgs[0]["label"])
         self.assertIn("[фото №1 — приложено к запросу] смотри какой закат сегодня", self.fake.users[-1])
-        self.assertIn("фото из этой переписки", self.fake.users[-1])
+        self.assertIn("картинки из этой переписки (1 шт.)", self.fake.users[-1])
 
     async def test_photos_off_sends_no_images(self) -> None:
         cid = "101"
@@ -613,6 +613,11 @@ class FakeLocal:
         self.installs += 1
         self.installed = True
 
+    def video(self, path, frames=4, speech=False, duration=0, cancel=None):
+        self.calls.append((Path(path).name, frames, speech))
+        return {"frames": [{"t": 1.5 + i, "jpeg": "SlBH"} for i in range(frames)], "dur": duration, "audio": True,
+                "text": "смотри как я прыгаю" if speech else ""}
+
     def status(self):
         return {"installed": self.installed, "installing": False, "size_mb": 600}
 
@@ -643,7 +648,7 @@ class LocalVoice(EngineCase):
 
     async def test_falls_back_to_local_recognizer(self) -> None:
         res = await self.engine.suggest(self.CHAT)
-        self.assertEqual(res["seen"], {"photos": 0, "voices": 1, "voice_errors": []})
+        self.assertEqual((res["seen"]["voices"], res["seen"]["voice_errors"]), (1, []))
         self.assertIn("«приду к восьми, не опаздывай»", self.fake.users[-1])
         self.assertEqual(self.local.calls[0][1], 7, "длительность передаётся — от неё зависит таймаут")
         key = next(k for k in self.engine.media._voice if k.startswith(self.CHAT + ":"))
@@ -680,6 +685,54 @@ class LocalVoice(EngineCase):
         await asyncio.sleep(0.05)
         self.assertEqual(fake.installs, 1, "голосовые выключены — ничего не ставим")
         self.engine.demo = True
+
+
+class Videos(EngineCase):
+    """Видео: кадры — Claude картинками, речь — расшифровкой; по ссылкам — никогда."""
+
+    async def test_video_frames_and_speech_go_to_ai(self) -> None:
+        local = FakeLocal()
+        self.engine.media.local = local
+
+        async def video_file(cid, mid, folder, max_bytes):
+            folder.mkdir(parents=True, exist_ok=True)
+            p = folder / f"vid-{mid}.mp4"
+            p.write_bytes(b"mp4")
+            return str(p)
+        self.engine.tg.video_file = video_file
+        await self.engine.tg.simulate("101", "смотри что творится", media="video")
+        res = await self.engine.suggest("101")
+        self.assertEqual(res["seen"]["videos"], 1)
+        labels = [im["label"] for im in self.fake.images[-1]]
+        self.assertEqual(sum(1 for x in labels if x.startswith("Видео №1")), 4)
+        self.assertIn("кадр 4 из 4 (на 0:04)", labels[-1])
+        self.assertTrue(any(x.startswith("Фото №1") for x in labels), "и фото, и видео — в одном запросе")
+        self.assertIn("[видео №1 0:15 — кадры приложены к запросу] речь: «смотри как я прыгаю»", self.fake.users[-1])
+        self.assertEqual(local.calls[-1][1:], (4, True))
+        self.assertEqual(list((local.root / "tmp").iterdir()), [], "ролик после разбора удалён")
+        await self.engine.suggest("101")
+        self.assertEqual(len(local.calls), 1, "одно и то же видео не разбирается дважды")
+
+    async def test_cover_only_without_recognizer(self) -> None:
+        await self.engine.tg.simulate(self.CHAT, "", media="video")
+        res = await self.engine.suggest(self.CHAT)  # в демо распознавателя нет — только обложка
+        self.assertEqual(res["seen"]["videos"], 1)
+        self.assertIn("посмотрел только обложку", self.fake.users[-1])
+        self.assertEqual(len([im for im in self.fake.images[-1] if im["label"].startswith("Видео")]), 1)
+
+    async def test_unseen_video_in_auto_calls_you(self) -> None:
+        async def no_thumb(cid, mid):
+            return None
+        self.engine.tg.video_thumb = no_thumb
+        self.set_chat(mode="auto")
+        await self.engine.tg.simulate(self.CHAT, "", media="video")
+        self.assertTrue(await until(lambda: bool(self.journal("needs_you"))))
+        self.assertEqual(self.journal("needs_you")[-1]["trigger"], "video")
+        self.assertEqual(self.outs(), [])
+
+    def test_links_are_never_followed(self) -> None:
+        system = self.engine.brain.system_prompt()
+        self.assertIn("По ссылкам ты не переходишь", system)
 
 
 class MediaFormats(unittest.IsolatedAsyncioTestCase):

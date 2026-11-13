@@ -33,6 +33,11 @@ FRESH = 48 * 3600         # вложения старше — не смотри�
 VOICE_KEEP_DAYS = 30
 PHOTO_CACHE = 24          # фото в памяти
 VOICE_KINDS = ("voice", "videonote")
+VIDEO_KINDS = ("video", "gif", "videonote")
+MAX_VIDEOS = 2            # видео, которые Двойник смотрит для одного ответа
+VIDEO_MAX_BYTES = 40 * 2**20  # больше — не скачиваем, смотрим только обложку
+FRAMES = {"video": 4, "gif": 2, "videonote": 2}  # сколько кадров брать
+MAX_IMAGES = 10           # всего картинок в одном запросе к ИИ (фото + кадры)
 PREMIUM_PAUSE = 6 * 3600  # Telegram сказал «нужен Premium» — столько не пробуем снова
 
 
@@ -58,6 +63,7 @@ class Media:
         self.local = local
         self.on_need_local = on_need_local
         self._photos: OrderedDict[tuple, tuple[str, str]] = OrderedDict()  # (чат, id) → (mime, base64)
+        self._videos: OrderedDict[tuple, tuple] = OrderedDict()  # (чат, id) → (кадры, пояснение, речь)
         self.file = data_path("voice.json")
         data = load_json(self.file, {})
         self._voice: dict[str, dict] = data if isinstance(data, dict) else {}
@@ -206,7 +212,7 @@ class Media:
         """Готовит то, что увидит и «услышит» ИИ. Расшифровки и номера фото записывает прямо в сообщения
         истории (m["heard"], m["heard_error"], m["photo_no"]) и возвращает
         {"images": [{"mime", "data", "label"}], "voices": сколько расшифровано, "voice_errors": [...]}."""
-        out: dict = {"images": [], "voices": 0, "voice_errors": []}
+        out: dict = {"images": [], "photos": 0, "voices": 0, "voice_errors": [], "videos": 0, "video_errors": []}
         now = time.time()
         fresh = [m for m in unanswered(history, target) if m.get("id") and (m.get("t") or 0) >= now - FRESH]
         if self.settings["hear_voice"]:
@@ -245,4 +251,87 @@ class Media:
                 caption = (m.get("text") or "").strip()
                 label = f"Фото №{n} — прислал(а) {who} в {stamp}" + (f", подпись: «{caption[:200]}»" if caption else "")
                 out["images"].append({"mime": item[0], "data": item[1], "label": neutral(label)})
+                out["photos"] += 1
+        if self.settings["see_videos"]:
+            vids = [m for m in fresh if m.get("media") in VIDEO_KINDS][-MAX_VIDEOS:]
+            for k, m in enumerate(vids, 1):
+                try:
+                    frames, note = await self._watch(cid, m)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # видео не разобралось — отвечаем по тому, что есть
+                    log.warning("Не получилось посмотреть видео: %s", e)
+                    frames, note = [], "не получилось посмотреть"
+                if not frames:
+                    m["video_error"] = note or "не получилось посмотреть"
+                    out["video_errors"].append(m["video_error"])
+                    continue
+                out["videos"] += 1
+                m["video_no"] = k
+                if note:
+                    m["video_note"] = note
+                who = m.get("who") or "собеседник"
+                stamp = time.strftime("%H:%M", time.localtime(m.get("t") or now))
+                caption = (m.get("text") or "").strip()
+                name = {"gif": "Гифка", "videonote": "Кружок"}.get(m.get("media"), "Видео")
+                for i, fr in enumerate(frames, 1):
+                    if len(out["images"]) >= MAX_IMAGES:
+                        break
+                    at = f" (на {int(fr['t']) // 60}:{int(fr['t']) % 60:02d})" if fr.get("t") else ""
+                    label = (f"{name} №{k} — прислал(а) {who} в {stamp}, кадр {i} из {len(frames)}{at}"
+                             + (f", подпись: «{caption[:200]}»" if caption and i == 1 else ""))
+                    out["images"].append({"mime": "image/jpeg", "data": fr["jpeg"], "label": neutral(label)})
         return out
+
+    async def _watch(self, cid: str, m: dict) -> tuple[list[dict], str]:
+        """Кадры из видео ([{"t", "jpeg"}]) и пояснение. Речь из обычного видео — в m["heard"]."""
+        key = (str(cid), int(m["id"]))
+        if key in self._videos:
+            frames, note, text = self._videos[key]
+            if text:
+                m["heard"] = text
+            return frames, note
+        kind = m.get("media")
+        local = self.local
+        frames, note, text = [], "", ""
+        if local is not None and local.ready():
+            folder = Path(local.root) / "tmp"
+            path = await self.tg.video_file(cid, m["id"], folder, VIDEO_MAX_BYTES)
+            if path:
+                cancel = threading.Event()
+                speech = bool(self.settings["hear_voice"]) and kind == "video"
+                try:
+                    res = await asyncio.to_thread(local.video, Path(path), FRAMES.get(kind, 4), speech,
+                                                  int(m.get("dur") or 0), cancel)
+                except asyncio.CancelledError:
+                    cancel.set()
+                    raise
+                finally:
+                    with contextlib.suppress(OSError):
+                        os.unlink(path)
+                frames = res.get("frames") or []
+                text = (res.get("text") or "").strip() if speech else ""
+                if speech and res.get("audio") and not text:
+                    note = "в нём не слышно слов"
+            else:
+                note = f"видео больше {VIDEO_MAX_BYTES // 2**20} МБ — посмотрел только обложку"
+        else:
+            if local is not None and self.on_need_local is not None:
+                self.on_need_local()  # тот же распознаватель разбирает и видео
+            note = "посмотрел только обложку: разбор видео на этом компьютере ещё не установлен"
+        if not frames:  # обложка от Telegram — хоть что-то
+            thumb = await self.tg.video_thumb(cid, m["id"])
+            if thumb:
+                frames = [{"t": 0, "jpeg": base64.b64encode(thumb).decode("ascii")}]
+                if not note:
+                    note = "посмотрел только обложку"
+            else:  # ни кадров, ни обложки
+                note = ("не получилось посмотреть: разбор видео на этом компьютере ещё не установлен"
+                        if "не установлен" in note else "не получилось посмотреть")
+        if text:
+            m["heard"] = text
+        if frames:
+            self._videos[key] = (frames, note, text)
+            while len(self._videos) > 8:
+                self._videos.popitem(last=False)
+        return frames, note

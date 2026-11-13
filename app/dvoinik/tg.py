@@ -671,6 +671,27 @@ class TG:
         path = await self._guard(self.client.download_media(m, file=str(dest)))
         return str(path) if path else None
 
+    async def video_file(self, chat_id: str, msg_id: int, folder, max_bytes: int) -> str | None:
+        """Видео, гифка или кружок — во временный файл, если не больше max_bytes (иначе None)."""
+        _, m = await self._message(chat_id, msg_id)
+        if m is None or not (getattr(m, "video", None) or getattr(m, "gif", None) or getattr(m, "video_note", None)):
+            return None
+        size = getattr(m.file, "size", 0) or 0 if m.file else 0
+        if size > max_bytes:
+            return None
+        folder.mkdir(parents=True, exist_ok=True)
+        dest = folder / f"vid{int(time.time() * 1000)}-{int(msg_id)}.mp4"
+        path = await self._guard(self.client.download_media(m, file=str(dest)))
+        return str(path) if path else None
+
+    async def video_thumb(self, chat_id: str, msg_id: int) -> bytes | None:
+        """Обложка видео от Telegram (один кадр) — когда сам ролик слишком большой или разбирать нечем."""
+        _, m = await self._message(chat_id, msg_id)
+        if m is None or not getattr(m, "document", None) or not getattr(m.document, "thumbs", None):
+            return None
+        data = await self._guard(self.client.download_media(m, bytes, thumb=-1))
+        return bytes(data) if data and len(data) <= IMAGE_MAX_BYTES else None
+
     async def _on_transcribed(self, update) -> None:
         """Telegram дорасшифровал голосовое: отдаём текст тому, кто его ждёт."""
         if getattr(update, "pending", False):

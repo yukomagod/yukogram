@@ -268,6 +268,13 @@ class DemoTG:
         m = next((x for x in self._chats[str(cid)]["msgs"] if x["id"] == int(msg_id)), None)
         return ("image/png", demo_png()) if m and m.get("media") == "photo" else None
 
+    async def video_file(self, cid: str, msg_id: int, folder, max_bytes: int) -> str | None:
+        return None  # в демо роликов нет — Двойник смотрит обложку
+
+    async def video_thumb(self, cid: str, msg_id: int) -> bytes | None:
+        m = next((x for x in self._chats[str(cid)]["msgs"] if x["id"] == int(msg_id)), None)
+        return demo_png() if m and m.get("media") in ("video", "gif", "videonote") else None
+
     async def voice_file(self, cid: str, msg_id: int, folder) -> str | None:
         return None  # в демо звука нет: голосовые «расшифровывает Telegram» (см. _VOICE)
 
@@ -286,6 +293,8 @@ class DemoTG:
         who = c["name"] if c["kind"] == "private" else last_in
         m = {"id": self._next, "out": False, "t": int(time.time()), "who": who, "text": text, "media": media,
              "emoji": "", "fwd": False, "sid": _UIDS.get(who, "")}
+        if media == "video":
+            m["dur"] = 15
         if media == "voice":
             m["dur"] = 6
             _VOICE[(str(cid), self._next)] = text or "алло, ты тут? перезвони как сможешь, есть разговор"
@@ -391,9 +400,12 @@ async def fake_llm(system: str, user: str, purpose: str, images: list | None = N
             said = heard[-1]
             pool.insert(0, {"label": "На голосовое", "messages": ["иду, 2 мин)"] if "лобби" in said else ["ага, понял)"],
                             "why": f"Ответ на то, что сказали в голосовом: «{said[:60]}…»"})
-        if images:  # демо: Двойник «посмотрел» фото
+        if images and not any(im["label"].startswith(("Видео", "Гифка", "Кружок")) for im in images):
             pool.insert(0, {"label": "Про фото", "messages": ["ого, красота)", "это где?"],
                             "why": "Ты обычно реагируешь коротко, со скобочкой, и сразу спрашиваешь подробности."})
+        elif images:  # демо: Двойник «посмотрел» видео по кадрам
+            pool.insert(0, {"label": "Про видео", "messages": ["ахах это что было", "пересмотрел два раза)"],
+                            "why": "Реакция на то, что в ролике, — коротко и с юмором, как ты обычно."})
         payload = {"variants": pool[:n] if n > 1 else [pool[0] if (images or heard) else random.choice(pool[:3])],
                    "needs_you": False, "needs_you_reason": ""}
     if "weak_points" in user and not payload.get("needs_you"):  # режим для споров

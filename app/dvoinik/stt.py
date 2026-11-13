@@ -268,6 +268,21 @@ class Local:
         return res
 
 
+    def video(self, path: Path, frames: int = 4, speech: bool = False, duration: int = 0,
+              cancel: threading.Event | None = None) -> dict:
+        """Видео: {"frames": [{"t", "jpeg"(base64)}], "dur", "audio", "text"} — кадры и (если просили) речь."""
+        if not self.ready():
+            raise STTError("распознавание на этом компьютере ещё не установлено")
+        args = [self.python, "-X", "utf8", str(WORKER), "--lib", str(self.lib), "--model", str(self.model),
+                "--video", str(path), "--frames", str(frames)] + (["--speech"] if speech else [])
+        with self._slot:
+            code, out = _run(args, timeout=120 + max(0, int(duration)) * (3 if speech else 0), cancel=cancel)
+        res = _last_json(out)
+        if res.get("error") or "frames" not in res:
+            raise STTError(f"не получилось разобрать видео: {res.get('error') or out.strip()[-200:] or f'код {code}'}")
+        return res
+
+
 def _sha256(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:

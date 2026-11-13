@@ -471,6 +471,7 @@ function renderChat() {
           <option value="">Демо: трудный случай…</option>
           <option value="photo">Прислали фото</option>
           <option value="voice">Прислали голосовое</option>
+          <option value="video">Прислали видео</option>
           <option value="flood">10 сообщений за 3 секунды</option>
           <option value="injection">Попытка взломать промпт</option>
           <option value="money">Просят деньги</option>
@@ -667,10 +668,14 @@ function seenHtml(s) {
   if (!v) return '';
   const bits = [];
   if (v.photos) bits.push(`посмотрел ${v.photos} ${plural(v.photos, 'фото', 'фото', 'фото')}`);
+  if (v.videos) bits.push(`посмотрел ${v.videos} видео`);
   if (v.voices) bits.push(`послушал ${v.voices} ${plural(v.voices, 'голосовое', 'голосовых', 'голосовых')}`);
   let h = bits.length ? `<div class="considered seen">👁<span><b>Перед ответом:</b> ${esc(bits.join(', '))}</span></div>` : '';
   if (v.voice_errors && v.voice_errors.length) {
     h += `<div class="dnote warn"><span><b>Голосовое не расшифровано:</b> ${esc(v.voice_errors[0])}. Двойник отвечал, не зная, что там сказано.</span></div>`;
+  }
+  if (v.video_errors && v.video_errors.length) {
+    h += `<div class="dnote warn"><span><b>Видео не посмотрел:</b> ${esc(v.video_errors[0])}.</span></div>`;
   }
   return h;
 }
@@ -1262,7 +1267,7 @@ async function saveToneRow(row) {
 
 const JK = { auto_sent: ['Ответил сам', 'green'], you_sent: ['Отправил ты', ''], needs_you: ['Позвал тебя', 'amber'],
   cancelled: ['Не отправлено', ''], error: ['Ошибка', 'red'], info: ['Событие', ''] };
-const JTRIG = { stop_word: 'стоп-слово', style: 'не похоже на тебя', model: 'решил ИИ', voice: 'голосовое не расшифровано', gate_after: 'режим сменился, пока ИИ думал',
+const JTRIG = { stop_word: 'стоп-слово', style: 'не похоже на тебя', model: 'решил ИИ', voice: 'голосовое не расшифровано', video: 'видео не посмотрел', gate_after: 'режим сменился, пока ИИ думал',
   gate_send: 'остановлено перед отправкой', mode_switch: 'сменили режим', forced: '«Отправить сейчас»', auto: 'по таймеру',
   ai_down: 'ИИ недоступен', ai_up: 'ИИ вернулся', flood: 'Telegram: подожди', limit80: 'лимит 80%', limit100: 'лимит исчерпан',
   pause: 'пауза', resume: 'пауза снята' };
@@ -1414,6 +1419,7 @@ function renderSettings() {
       ${field('style_polish', 'Подгонять точки и заглавные', sw('style_polish'), 'Если ты почти не ставишь точку в конце и пишешь с маленькой буквы — Двойник тоже не будет.')}
       ${field('consider_person', 'Учитывать собеседника', sw('consider_person'), 'Какой это человек: его характер, что для него важно, что его задевает (карточка собеседника), и как он пишет. Пишет Двойник всё равно в твоём общем стиле. Если выключить, Двойник отвечает всем одинаково.')}
       ${field('see_photos', 'Смотреть фото', sw('see_photos'), 'Фото из свежих сообщений собеседника (до 4 за раз) уходят в Claude вместе с перепиской: он видит, что на них, и отвечает с учётом этого.')}
+      ${field('see_videos', 'Смотреть видео', sw('see_videos'), 'Видео, гифки и кружки: Двойник берёт из ролика несколько кадров (Claude видит их картинками), а речь из видео расшифровывает распознаватель на этом компьютере. Видео больше 40 МБ — только обложка. По ссылкам Двойник не переходит никогда.')}
       ${field('hear_voice', 'Слушать голосовые', sw('hear_voice'), voiceHelp())}
       ${st.demo ? '' : `<div class="row"><label>Распознавание речи</label><div id="stt-box">${sttHtml()}</div></div>`}
     </section>
