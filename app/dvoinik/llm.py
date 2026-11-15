@@ -31,7 +31,8 @@ FAKE = None
 
 
 class LLMError(UserError):
-    """Ошибка ИИ. kind: service — ИИ недоступен (сеть, лимиты, ключ, перегрузка);
+    """Ошибка ИИ. kind: service — ИИ недоступен (сеть, лимиты, перегрузка); auth — нет входа (Claude Code
+    вышел из аккаунта, ключ не подходит): само не пройдёт;
     format — ответ не разобрался; refusal — модель отказалась отвечать."""
 
     def __init__(self, message: str = "", kind: str = "service") -> None:
@@ -167,7 +168,7 @@ def _anthropic_sync(key: str, model: str, system: str, user: str, max_tokens: in
         if status in (429, 500, 502, 503, 529) and attempt < 2:
             time.sleep(2 + attempt * 3)
             continue
-        raise LLMError(_friendly(status, msg, "Claude"))
+        raise LLMError(_friendly(status, msg, "Claude"), kind="auth" if status == 401 else "service")
     raise LLMError("ИИ сейчас перегружен — попробуй чуть позже")
 
 
@@ -219,7 +220,7 @@ def _openai_sync(base: str, key: str, model: str, system: str, user: str, max_to
         if status in (429, 500, 502, 503) and attempt < 2:
             time.sleep(2 + attempt * 3)
             continue
-        raise LLMError(_friendly(status, msg, "сервиса ИИ"))
+        raise LLMError(_friendly(status, msg, "сервиса ИИ"), kind="auth" if status == 401 else "service")
     raise LLMError("Сервис ИИ сейчас не отвечает — попробуй позже")
 
 
@@ -246,7 +247,9 @@ async def _claude_code(settings, system: str, user: str, purpose: str,
         model = settings["cc_profile_model"] or settings["cc_model"]
     timeout = _BUDGET[purpose][effort][1] + 60  # плюс запуск самой программы
     if _cc_slots is None:
-        _cc_slots = asyncio.Semaphore(2)  # не больше двух запусков Claude Code одновременно
+        # Claude Code — по одному: два процесса, которые одновременно продлевают вход в аккаунт,
+        # могут его сломать (Claude Code тогда выходит из аккаунта сам)
+        _cc_slots = asyncio.Semaphore(1)
     cancel = threading.Event()
     async with _cc_slots:
         try:
@@ -257,7 +260,8 @@ async def _claude_code(settings, system: str, user: str, purpose: str,
             cancel.set()  # ответ больше не нужен (сменили режим, пришло новое сообщение) — Claude Code закрываем
             raise
         except claude_code.ClaudeCodeError as e:
-            raise LLMError(str(e))
+            # Вышел из аккаунта — это не «ИИ перегружен»: само не пройдёт, нужно войти заново
+            raise LLMError(str(e), kind="auth" if str(e) == claude_code.NOT_LOGGED_IN else "service")
     return text, usage, f"подписка/{model}", used
 
 

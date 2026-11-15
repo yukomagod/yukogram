@@ -282,7 +282,9 @@ function renderTop() {
     : tg === 'error' ? ['err', 'Telegram: нет связи'] : ['', 'Telegram не подключён'];
   const cc = st.ai.cc || {};
   const down = st.ai.down && st.ai.down.until * 1000 > Date.now() ? st.ai.down : null;
-  const aiPill = down ? ['err', `ИИ не отвечает — авто ждёт до ${hhmm(down.until)}`]
+  const aiPill = down && down.kind === 'auth'
+    ? ['err', st.ai.provider === 'claude_code' ? 'Claude: войди в аккаунт' : 'Ключ ИИ не подходит']
+    : down ? ['err', `ИИ не отвечает — авто ждёт до ${hhmm(down.until)}`]
     : st.demo ? ['ok', 'ИИ: демо']
     : st.ai.provider === 'claude_code'
       ? (cc.found === false ? ['', 'Claude Code не установлен'] : cc.logged_in === false ? ['warn', 'Claude: войди в аккаунт']
@@ -1269,7 +1271,7 @@ const JK = { auto_sent: ['Ответил сам', 'green'], you_sent: ['Отпр
   cancelled: ['Не отправлено', ''], error: ['Ошибка', 'red'], info: ['Событие', ''] };
 const JTRIG = { stop_word: 'стоп-слово', style: 'не похоже на тебя', model: 'решил ИИ', voice: 'голосовое не расшифровано', video: 'видео не посмотрел', gate_after: 'режим сменился, пока ИИ думал',
   gate_send: 'остановлено перед отправкой', mode_switch: 'сменили режим', forced: '«Отправить сейчас»', auto: 'по таймеру',
-  ai_down: 'ИИ недоступен', ai_up: 'ИИ вернулся', flood: 'Telegram: подожди', limit80: 'лимит 80%', limit100: 'лимит исчерпан',
+  ai_down: 'ИИ недоступен', ai_up: 'ИИ вернулся', ai_login: 'нет входа в ИИ', flood: 'Telegram: подожди', limit80: 'лимит 80%', limit100: 'лимит исчерпан',
   pause: 'пауза', resume: 'пауза снята' };
 const MODE_RU = { off: 'Выкл', suggest: 'Подсказки', auto: 'Авто' };
 

@@ -26,6 +26,7 @@ log = logging.getLogger("dvoinik")
 LEARN_MAX = 1_000_000  # предел сообщений на чат при обучении (0 в запросе — весь чат)
 GROUP_MSGS_IN_REPLY = 20  # сколько свежих сообщений собеседника из общих групп видит ИИ в личке
 AI_COOLDOWN = 10 * 60  # ИИ не отвечает — на столько минут авто-ответы встают на паузу
+LOGIN_CHECK_EVERY = 60  # сек: как часто проверять, не вошёл ли Claude Code снова в аккаунт
 PROMPTS_KEEP = 40  # сколько последних запросов к ИИ можно раскрыть в интерфейсе («Что видел ИИ»)
 DAILY_BACKUP_EVERY = 6 * 3600  # как часто проверять, пора ли делать ежедневную копию стиля
 
@@ -130,7 +131,8 @@ class Engine:
         self._jobs: dict[str, dict] = {}
         self._tasks: set[asyncio.Task] = set()
         self._style_lock = asyncio.Lock()
-        self._ai_down: dict | None = None  # {"until", "reason"} — ИИ недоступен, авто-ответы ждут
+        self._ai_down: dict | None = None  # {"until", "reason", "kind"} — ИИ недоступен, авто-ответы ждут
+        self._login_task: asyncio.Task | None = None  # следит, когда Claude Code снова войдёт в аккаунт
         self._flood_until = 0.0  # Telegram попросил подождать — до этого времени авто молчит
         self._limit_warned: dict[str, int] = {}  # день → 80 или 100: о лимите уже предупредили
         self._prompts: OrderedDict[str, dict] = OrderedDict()  # id ответа → что ушло в ИИ
@@ -212,6 +214,12 @@ class Engine:
         if self.demo or self.settings["llm_provider"] != "claude_code":
             return self.cc
         self.cc = await asyncio.to_thread(claude_code.status_sync, self.settings["claude_path"])
+        down_auth = bool(self._ai_down and self._ai_down.get("kind") == "auth")
+        if self.cc.get("found") and self.cc.get("logged_in") is False and not down_auth:
+            # Claude Code не в аккаунте уже при проверке — не ждём, пока упадёт первый запрос
+            self._login_lost(llm.LLMError(claude_code.NOT_LOGGED_IN, kind="auth"))
+        elif self.cc.get("logged_in") and down_auth:
+            self._ai_ok()
         self._emit_state()
         return self.cc
 
@@ -599,6 +607,8 @@ class Engine:
     def _ai_blocked(self) -> str | None:
         """Почему Двойнику сейчас нельзя самому идти в ИИ (None — можно). По кнопке — можно всегда."""
         down = self._ai_down
+        if down and down.get("kind") == "auth":
+            return f"нет входа в ИИ ({down['reason']})"
         if down and down["until"] > time.time():
             return (f"ИИ сейчас не отвечает ({down['reason']}) — Двойник ждёт до "
                     f"{time.strftime('%H:%M', time.localtime(down['until']))}")
@@ -634,16 +644,58 @@ class Engine:
         """ИИ не ответил (нет сети, кончились лимиты, ключ не подходит…) — авто-ответы ждут AI_COOLDOWN.
 
         Двойник не придумывает ответ сам и не долбит ИИ на каждое новое сообщение."""
-        if not isinstance(e, llm.LLMError) or getattr(e, "kind", "service") != "service":
+        kind = getattr(e, "kind", "service") if isinstance(e, llm.LLMError) else ""
+        if kind == "auth":
+            self._login_lost(e)
             return
+        if kind != "service":
+            return
+        if self._ai_down and self._ai_down.get("kind") == "auth":
+            return  # уже ждём, пока войдёшь
         was = self._ai_down and self._ai_down["until"] > time.time()
-        self._ai_down = {"until": time.time() + AI_COOLDOWN, "reason": str(e)[:160]}
+        self._ai_down = {"until": time.time() + AI_COOLDOWN, "reason": str(e)[:160], "kind": "service"}
         if not was:
             until = time.strftime("%H:%M", time.localtime(self._ai_down["until"]))
             self._log("error", "", f"ИИ не отвечает — авто-ответы приостановлены до {until}", str(e), trigger="ai_down")
             self.bus.emit("notify", chat_id="", title="Двойник: ИИ не отвечает",
                           body=f"{e}\nАвто-ответы ждут до {until}. Подсказки — по кнопке.", level="warn")
         self._emit_state()
+
+    def _login_lost(self, e: Exception) -> None:
+        """Нет входа в ИИ (Claude Code вышел из аккаунта или ключ не подходит). Само не пройдёт: один раз
+        зовём войти, сами к ИИ не ходим и следим, когда вход вернётся, — тогда всё заработает само."""
+        if self._ai_down and self._ai_down.get("kind") == "auth":
+            return
+        cc = self.settings["llm_provider"] == "claude_code"
+        self._ai_down = {"until": time.time() + 30 * 86400, "reason": str(e)[:160], "kind": "auth"}
+        if cc:
+            self.cc = {**self.cc, "logged_in": False}
+            if self._login_task is None or self._login_task.done():
+                self._login_task = self._spawn(self._watch_login())
+        what = "Claude Code вышел из аккаунта" if cc else "ключ ИИ не подходит"
+        how = ("Нажми «Войти в Claude» в Настройках → ИИ — как войдёшь, Двойник заработает сам."
+               if cc else "Проверь ключ в Настройках → ИИ.")
+        self._log("error", "", f"Нет входа в ИИ: {what}. Двойник сам не отвечает, пока это не исправить", how,
+                  trigger="ai_login")
+        self.bus.emit("notify", chat_id="", title=f"Двойник: {what}", body=how, level="warn")
+        self._emit_state()
+
+    async def _watch_login(self) -> None:
+        """Пока Claude Code не в аккаунте — раз в минуту проверяем (без запросов к ИИ, только `claude auth status`)."""
+        while self._ai_down and self._ai_down.get("kind") == "auth":
+            await asyncio.sleep(LOGIN_CHECK_EVERY)
+            if self.settings["llm_provider"] != "claude_code":
+                return
+            try:
+                st = await self.refresh_cc()
+            except Exception:
+                log.exception("Не получилось проверить вход Claude Code")
+                continue
+            if st.get("logged_in"):
+                self._ai_ok()
+                self.bus.emit("notify", chat_id="", title="Двойник: Claude снова на связи",
+                              body="Вход в Claude вернулся — авто-ответы и подсказки работают.", level="info")
+                return
 
     def _ai_ok(self) -> None:
         if self._ai_down:
@@ -1051,6 +1103,9 @@ class Engine:
     async def update_settings(self, changes: dict) -> dict:
         texts_before = self.settings["journal_texts"]
         self.settings.update(changes)
+        if self._ai_down and self._ai_down.get("kind") == "auth" and any(
+                k in changes for k in ("anthropic_key", "openai_key", "openai_base", "llm_provider", "claude_path")):
+            self._ai_down = None  # ключ или способ входа поменяли — пробуем снова
         if "paused" in changes and self.settings["paused"]:
             self.set_paused(True)
         if "llm_provider" in changes or "claude_path" in changes:
@@ -1071,6 +1126,7 @@ class Engine:
             raise
         if res.get("status"):
             self.cc = res["status"]
+        self._ai_ok()  # проверка прошла — ИИ на связи
         self.bus.emit("usage", usage=self.usage.summary())
         self._emit_state()
         return res

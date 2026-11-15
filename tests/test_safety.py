@@ -354,6 +354,49 @@ class Outages(EngineCase):
         await self.engine.suggest(self.CHAT)
         self.assertIsNone(self.engine._ai_down)
 
+    async def test_logged_out_claude_asks_once_and_resumes_by_itself(self) -> None:
+        """Claude Code вышел из аккаунта: одно уведомление «войди», к ИИ сам не ходит, вошёл — всё само."""
+        from dvoinik import claude_code, engine as eng
+        self.engine.settings.data["llm_provider"] = "claude_code"
+        self.engine.demo = False  # проверка входа есть только в настоящем Двойнике
+        status = {"found": True, "logged_in": False, "path": "x", "method": "none", "account": ""}
+        old_sync, old_every = claude_code.status_sync, eng.LOGIN_CHECK_EVERY
+        claude_code.status_sync = lambda path="": dict(status)
+        eng.LOGIN_CHECK_EVERY = 0.05
+        try:
+            self.drain()
+            self.engine._ai_failed(llm.LLMError(claude_code.NOT_LOGGED_IN, kind="auth"))
+            self.engine._ai_failed(llm.LLMError(claude_code.NOT_LOGGED_IN, kind="auth"))  # второй раз — тишина
+            notes = [ev for ev in self.drain() if ev["type"] == "notify"]
+            self.assertEqual(len(notes), 1)
+            self.assertIn("вышел из аккаунта", notes[0]["title"])
+            self.assertEqual(self.engine.state()["ai"]["down"]["kind"], "auth")
+            self.assertIn("нет входа", self.engine._ai_blocked())
+            self.engine._ai_failed(llm.LLMError("перегружен"))  # «перегружен» не перебивает «войди»
+            self.assertEqual(self.engine._ai_down["kind"], "auth")
+            status["logged_in"] = True  # ты вошёл
+            self.assertTrue(await until(lambda: self.engine._ai_down is None))
+            self.assertTrue(any(ev["type"] == "notify" and "снова на связи" in ev["title"] for ev in self.drain()))
+        finally:
+            claude_code.status_sync, eng.LOGIN_CHECK_EVERY = old_sync, old_every
+            self.engine.demo = True
+
+    async def test_logged_out_detected_at_startup_check(self) -> None:
+        from dvoinik import claude_code
+        self.engine.settings.data["llm_provider"] = "claude_code"
+        self.engine.demo = False
+        old = claude_code.status_sync
+        claude_code.status_sync = lambda path="": {"found": True, "logged_in": False, "path": "x",
+                                                    "method": "none", "account": ""}
+        try:
+            await self.engine.refresh_cc()
+            self.assertEqual((self.engine._ai_down or {}).get("kind"), "auth")
+        finally:
+            claude_code.status_sync = old
+            self.engine.demo = True
+            if self.engine._login_task:
+                self.engine._login_task.cancel()
+
     async def test_format_error_does_not_trip_breaker(self) -> None:
         self.set_chat(mode="auto")
         self.fake.exc = llm.LLMError("ИИ ответил в неправильном формате", kind="format")
