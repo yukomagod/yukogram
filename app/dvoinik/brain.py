@@ -1,6 +1,7 @@
 """Мозг Двойника: собирает запрос к ИИ из твоего стиля и переписки и разбирает ответ."""
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import re
@@ -415,7 +416,8 @@ class Brain:
         # С учётом собеседника похожие ситуации берутся из других чатов: ответ строится на том, какой он
         # человек, а не на том, как ты привык писать именно ему.
         exclude = set((person or {}).get("exclude") or ())
-        similar = self.style.similar(query, "" if person else chat_title, k=12, exclude=exclude)
+        # поиск по всем выученным сообщениям — в фоне, чтобы не тормозить остальные чаты
+        similar = await asyncio.to_thread(self.style.similar, query, "" if person else chat_title, 12, exclude)
         images = images or []
         user = self._reply_prompt(chat_title=chat_title, chat_kind=chat_kind, note=note, history=history,
                                   similar=similar, tone=tone, hint=hint, n=n, for_auto=for_auto, person=person,

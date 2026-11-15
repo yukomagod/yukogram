@@ -28,6 +28,11 @@ GROUP_MSGS_IN_REPLY = 20  # сколько свежих сообщений со�
 AI_COOLDOWN = 10 * 60  # ИИ не отвечает — на столько минут авто-ответы встают на паузу
 LOGIN_CHECK_EVERY = 60  # сек: как часто проверять, не вошёл ли Claude Code снова в аккаунт
 PROMPTS_KEEP = 40  # сколько последних запросов к ИИ можно раскрыть в интерфейсе («Что видел ИИ»)
+# Пауза «допишет ли собеседник»: если видно, что он печатает, Двойник ждёт, пока перестанет, а если он
+# не печатает — отвечает, не дожидаясь всей паузы из настроек
+QUICK_WAIT = 3  # сек тишины после сообщения: не начал печатать дальше — значит, дописал
+TYPING_FRESH = 6  # сек: столько Telegram показывает «печатает…» после последнего сигнала
+TYPING_WAIT_MAX = 120  # сек: дольше этого «печатает…» ответа не держит
 DAILY_BACKUP_EVERY = 6 * 3600  # как часто проверять, пора ли делать ежедневную копию стиля
 
 
@@ -114,6 +119,7 @@ class Engine:
         else:
             from .tg import TG
             self.tg = TG(self.settings, self._on_message, self._on_tg_status)
+        self.tg.on_typing = self._on_typing
         # Распознавание голосовых на этом компьютере — когда Telegram сам не расшифровывает (нет Premium)
         self.stt = stt.Local()
         self._stt_task: asyncio.Task | None = None
@@ -125,6 +131,10 @@ class Engine:
         # Что Двойник сейчас подбирает сам (после паузы на новое сообщение): чат → задача.
         # Её отменяют, если пришло новое сообщение, ты ответил сам или сменил режим чата.
         self._gen: dict[str, asyncio.Task] = {}
+        # Собеседник печатает: чат → когда пришёл последний сигнал «печатает…» (time.monotonic).
+        # _typing_seen — чаты, где Telegram эти сигналы присылает (тогда паузу можно сократить).
+        self._typing: dict[str, float] = {}
+        self._typing_seen: set[str] = set()
         self._pause_until: dict[str, float] = {}
         self._auto_times: dict[str, deque] = defaultdict(deque)
         self._ours: dict[str, list] = defaultdict(list)
@@ -285,6 +295,7 @@ class Engine:
         tasks += [j["task"] for j in self._jobs.values() if j.get("task")]
         for t in tasks:
             t.cancel()
+        await asyncio.to_thread(claude_code.drop_warm)
         await self.tg.stop()
 
     def _spawn(self, coro) -> asyncio.Task:
@@ -482,6 +493,9 @@ class Engine:
         lv = self._live(cid)
         lv["last_sid"] = user_id(msg.get("sid")) or lv.get("last_sid", "")
         self._event("received", cid, msg=msg.get("id"))
+        self._typing.pop(cid, None)  # сообщение ушло — это «печатает…» закончилось
+        if cfg["mode"] == "auto" or self.settings["auto_suggest"]:
+            self._warm_up()
         job = lv["job"]
         if job and job["status"] == "waiting" and not job.get("manual"):
             self._cancel_job(job, "пришло новое сообщение — Двойник перепишет ответ")
@@ -517,9 +531,46 @@ class Engine:
         lv.update(suggest=None, waiting=None, error=None, busy=False)
         self._emit_live(cid)
 
+    def _on_typing(self, cid: str, active: bool) -> None:
+        if active:
+            self._typing[cid] = time.monotonic()
+            self._typing_seen.add(cid)
+        else:
+            self._typing.pop(cid, None)
+
+    def _is_typing(self, cid: str) -> bool:
+        t = self._typing.get(cid)
+        return t is not None and time.monotonic() - t < TYPING_FRESH
+
+    async def _wait_quiet(self, cid: str) -> None:
+        """Ждёт, пока собеседник допишет. Где Telegram присылает «печатает…», ждать всю паузу из настроек
+        не нужно: не печатает QUICK_WAIT секунд — дописал; печатает — ждём, пока перестанет (или пришлёт
+        сообщение — тогда пауза начнётся заново). Где сигналов нет — как раньше, вся пауза."""
+        wait = self.settings["wait_typing"]
+        if cid not in self._typing_seen or wait <= QUICK_WAIT:
+            await asyncio.sleep(wait)
+            return
+        start = time.monotonic()
+        await asyncio.sleep(QUICK_WAIT)
+        while self._is_typing(cid) and time.monotonic() - start < TYPING_WAIT_MAX:
+            await asyncio.sleep(0.5)
+
+    def _warm_up(self) -> None:
+        """Сообщение пришло — Claude Code запускается заранее, пока Двойник ждёт, допишет ли собеседник."""
+        if self.settings["llm_provider"] != "claude_code" or self._ai_blocked():
+            return
+
+        async def go() -> None:
+            try:
+                await llm.warm_up(self.settings, self.brain.system_prompt())
+            except Exception:
+                log.exception("Не получилось заранее запустить Claude Code")
+
+        self._spawn(go())
+
     async def _after_pause(self, cid: str) -> None:
         try:
-            await asyncio.sleep(self.settings["wait_typing"])
+            await self._wait_quiet(cid)
         except asyncio.CancelledError:
             return
         me = asyncio.current_task()

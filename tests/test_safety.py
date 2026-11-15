@@ -246,6 +246,47 @@ class AutoReplySafety(EngineCase):
         self.assertEqual(self.engine.live[cid]["job"]["chat_id"], cid)
 
 
+class WaitWhileTyping(EngineCase):
+    """Пауза «допишет ли собеседник»: по «печатает…», а не всегда целиком."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        from dvoinik import engine as eng
+        self.eng = eng
+        self.old = eng.QUICK_WAIT, eng.TYPING_FRESH
+        eng.QUICK_WAIT, eng.TYPING_FRESH = 0.3, 0.6
+        self.engine.settings.update({"wait_typing": 3})
+        self.set_chat(mode="auto")
+
+    async def asyncTearDown(self) -> None:
+        self.eng.QUICK_WAIT, self.eng.TYPING_FRESH = self.old
+        await super().asyncTearDown()
+
+    async def test_not_typing_means_answer_without_full_pause(self) -> None:
+        self.engine._on_typing(self.CHAT, True)  # печатал перед сообщением — значит, Telegram сигналы шлёт
+        await self.incoming("го в доту?")
+        t0 = time.monotonic()
+        self.assertTrue(await until(lambda: self.fake.calls == 1, timeout=2.5))
+        self.assertLess(time.monotonic() - t0, 1.5)
+
+    async def test_keeps_waiting_while_typing(self) -> None:
+        self.engine._on_typing(self.CHAT, True)
+        await self.incoming("слушай")
+        for _ in range(6):  # ещё 1.2 сек печатает дальше
+            await asyncio.sleep(0.2)
+            self.engine._on_typing(self.CHAT, True)
+        self.assertEqual(self.fake.calls, 0)
+        self.engine._on_typing(self.CHAT, False)  # перестал, не дописав
+        self.assertTrue(await until(lambda: self.fake.calls == 1, timeout=2))
+        self.assertTrue(await until(lambda: len(self.outs()) == 1))
+
+    async def test_no_typing_signals_means_full_pause(self) -> None:
+        await self.incoming("го в доту?")  # из этого чата «печатает…» ни разу не приходило
+        await asyncio.sleep(1.5)
+        self.assertEqual(self.fake.calls, 0)
+        self.assertTrue(await until(lambda: self.fake.calls == 1, timeout=3))
+
+
 class ArgueNeverSends(EngineCase):
     """«Переспорить» и «Перепалка»: Двойник никогда не отправляет сам — только варианты."""
 
@@ -1048,6 +1089,86 @@ class ClaudeCodeCancel(unittest.TestCase):
     def test_timeout_still_works(self) -> None:
         with self.assertRaises(claude_code.ClaudeCodeError):
             claude_code._run([sys.executable, "-c", "import time; time.sleep(30)"], "", None, 1)
+
+
+FAKE_CLAUDE = """import json, sys, time
+time.sleep(1.5)  # «запуск программы»
+msg = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
+text = msg["message"]["content"][-1]["text"]
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ок: " + text, "usage": {}}))
+"""
+
+
+class ClaudeCodeWarm(unittest.TestCase):
+    """Claude Code, запущенный заранее: ответ не ждёт запуска программы."""
+
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp(prefix="dvoinik-cc-"))
+        script = self.dir / "fake_claude.py"
+        script.write_text(FAKE_CLAUDE, encoding="utf-8")
+        if os.name == "nt":
+            self.bin = self.dir / "claude.cmd"
+            self.bin.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+        else:
+            self.bin = self.dir / "claude"
+            self.bin.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+            self.bin.chmod(0o755)
+        self.work = self.dir / "work"
+
+    def tearDown(self) -> None:
+        claude_code.drop_warm()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def ask(self, model: str = "haiku") -> tuple[str, float]:
+        t0 = time.monotonic()
+        text, _, _ = claude_code.complete_sync(str(self.bin), self.work, "система", "привет", model, "low", 30)
+        return text, time.monotonic() - t0
+
+    def test_warm_process_answers_without_startup(self) -> None:
+        self.assertTrue(claude_code.warm_up(str(self.bin), self.work, "система", "haiku", "low"))
+        proc = claude_code._warm["proc"]
+        self.assertTrue(claude_code.warm_up(str(self.bin), self.work, "система", "haiku", "low"))
+        self.assertIs(claude_code._warm["proc"], proc)  # второй раз — тот же процесс, не новый
+        time.sleep(2.5)
+        text, took = self.ask()
+        self.assertEqual(text, "ок: привет")
+        self.assertLess(took, 1.4)
+        self.assertIsNone(claude_code._warm)  # процесс использован один раз
+        _, took = self.ask()  # дальше — обычный запуск
+        self.assertGreaterEqual(took, 1.4)
+
+    def test_other_params_stop_warm_process(self) -> None:
+        claude_code.warm_up(str(self.bin), self.work, "система", "haiku", "low")
+        proc = claude_code._warm["proc"]
+        text, took = self.ask(model="sonnet")
+        self.assertEqual(text, "ок: привет")
+        self.assertGreaterEqual(took, 1.4)
+        self.assertIsNotNone(proc.poll())  # неподходящий процесс остановлен, а не висит рядом
+        self.assertIsNone(claude_code._warm)
+
+    def test_stale_warm_process_is_dropped(self) -> None:
+        claude_code.warm_up(str(self.bin), self.work, "система", "haiku", "low")
+        proc = claude_code._warm["proc"]
+        claude_code.drop_warm(stale_only=True)
+        self.assertIs(claude_code._warm["proc"], proc)  # свежий — не трогаем
+        claude_code._warm["t"] -= claude_code.WARM_TTL + 1
+        claude_code.drop_warm(stale_only=True)
+        self.assertIsNone(claude_code._warm)
+        self.assertIsNotNone(proc.poll())
+
+
+class TypingSignals(unittest.TestCase):
+    def test_typing_chat_ids_match_message_chat_ids(self) -> None:
+        from telethon import types
+        a = types.SendMessageTypingAction()
+        self.assertEqual(tg.typing_chat(types.UpdateUserTyping(user_id=42, action=a)), "42")
+        self.assertEqual(tg.typing_chat(types.UpdateChatUserTyping(chat_id=5, from_id=types.PeerUser(1), action=a)),
+                         "-5")
+        self.assertEqual(tg.typing_chat(types.UpdateChannelUserTyping(channel_id=123, from_id=types.PeerUser(1),
+                                                                      action=a)), "-1000000000123")
+        self.assertTrue(tg.typing_active(a))
+        self.assertTrue(tg.typing_active(types.SendMessageRecordAudioAction()))
+        self.assertFalse(tg.typing_active(types.SendMessageCancelAction()))
 
 
 class TelegramSession(unittest.IsolatedAsyncioTestCase):

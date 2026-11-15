@@ -95,19 +95,85 @@ def _kill(p: subprocess.Popen) -> None:
         pass
 
 
-def _run(args: list[str], stdin_text: str | None, cwd: str | None, timeout: int,
-         cancel: threading.Event | None = None) -> tuple[int, str, str]:
-    """Запускает claude и ждёт ответа. cancel — флаг «ответ больше не нужен»: процесс останавливается сразу."""
+def _spawn(args: list[str], cwd: str | None) -> subprocess.Popen:
     kwargs = {}
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW  # без мелькающего чёрного окна
     try:
-        p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd,
-                             env=_env(), **kwargs)
+        return subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd,
+                                env=_env(), **kwargs)
     except FileNotFoundError:
         raise ClaudeCodeError(NOT_INSTALLED)
     except OSError as e:
         raise ClaudeCodeError(f"Не получилось запустить Claude Code: {e}")
+
+
+# --------------------------------------------------------------------------
+# Заранее запущенный Claude Code. Сама программа запускается ~2–3 секунды — ещё до того, как спросит ИИ.
+# Когда приходит сообщение, Двойник запускает её сразу (пока ждёт, допишет ли собеседник), и она ждёт запроса
+# во входном потоке (--input-format stream-json). Запрос — и через долю секунды уже идёт к ИИ.
+# Такой процесс один, живёт не дольше WARM_TTL и используется ровно один раз.
+# --------------------------------------------------------------------------
+
+WARM_TTL = 300
+_warm: dict | None = None  # {"args": tuple, "proc": Popen, "t": monotonic}
+_warm_lock = threading.Lock()
+
+
+def _take_warm(args: list[str]) -> subprocess.Popen | None:
+    """Готовый процесс ровно с этими параметрами — или None. Неподходящий останавливается: рядом с запросом,
+    который идёт другим процессом, заранее запущенный не держим (два процесса могут разойтись во входе)."""
+    global _warm
+    with _warm_lock:
+        w, _warm = _warm, None
+    if w is None:
+        return None
+    p = w["proc"]
+    if w["args"] == tuple(args) and p.poll() is None and time.monotonic() - w["t"] < WARM_TTL:
+        return p
+    _kill(p)
+    return None
+
+
+def warm_up(binary: str, workdir: Path, system: str, model: str, effort: str | None) -> bool:
+    """Запускает Claude Code заранее под следующий ответ. True — процесс готов (новый или уже был)."""
+    global _warm
+    if "stream-input" in _dropped:
+        return False  # старый Claude Code: запрос во входном потоке не принимает
+    args = _args(binary, _system_file(workdir, system), model, effort, stream=True)[0]
+    with _warm_lock:
+        w = _warm
+        if w and w["args"] == tuple(args) and w["proc"].poll() is None and time.monotonic() - w["t"] < WARM_TTL:
+            return True
+        _warm = None
+    if w:
+        _kill(w["proc"])
+    p = _spawn(args, str(workdir))
+    with _warm_lock:
+        old, _warm = _warm, {"args": tuple(args), "proc": p, "t": time.monotonic()}
+    if old:
+        _kill(old["proc"])
+    return True
+
+
+def drop_warm(stale_only: bool = False) -> None:
+    """Останавливает заранее запущенный Claude Code (stale_only — только если он уже слишком долго ждёт)."""
+    global _warm
+    with _warm_lock:
+        w = _warm
+        if w is None or (stale_only and time.monotonic() - w["t"] < WARM_TTL and w["proc"].poll() is None):
+            return
+        _warm = None
+    _kill(w["proc"])
+
+
+def _run(args: list[str], stdin_text: str | None, cwd: str | None, timeout: int,
+         cancel: threading.Event | None = None, warm: bool = False) -> tuple[int, str, str]:
+    """Запускает claude и ждёт ответа. cancel — флаг «ответ больше не нужен»: процесс останавливается сразу.
+    warm — можно взять заранее запущенный процесс с теми же параметрами."""
+    p = _take_warm(args) if warm else None
+    if p is None:
+        p = _spawn(args, cwd)
     deadline = time.monotonic() + timeout
     data: bytes | None = (stdin_text or "").encode("utf-8")
     while True:
@@ -220,40 +286,49 @@ def parse_stream(out: str) -> dict | None:
 STREAM_FLAGS = ("--input-format", "--verbose")
 
 
+def _args(binary: str, sys_file: Path, model: str, effort: str | None, stream: bool) -> tuple[list[str], bool]:
+    """Параметры запуска `claude -p` и применён ли уровень усилий."""
+    use_effort = bool(effort) and "--effort" not in _dropped and (model, effort) not in _bad_effort
+    args = [binary, "-p"]
+    if stream:
+        args += ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+    else:
+        args += ["--output-format", "json"]
+    args += ["--model", model, "--max-turns", "1", "--tools", "", "--system-prompt-file", str(sys_file)]
+    for flag in OPTIONAL_FLAGS:
+        if flag in _dropped:
+            continue
+        if flag == "--effort":
+            if use_effort:
+                args += [flag, effort]
+        else:
+            args.append(flag)
+    return args, use_effort
+
+
 def complete_sync(binary: str, workdir: Path, system: str, user: str, model: str, effort: str | None,
                   timeout: int, cancel: threading.Event | None = None,
                   images: list[dict] | None = None) -> tuple[str, dict, str | None]:
     """Один ответ через `claude -p`. Возвращает (текст, расход токенов, применённый уровень усилий).
 
-    images — фото: тогда запрос уходит потоком JSON (--input-format stream-json), где картинки — блоками,
-    как в Claude API. Совсем старый Claude Code так не умеет — тогда отвечаем по тексту и пишем в журнал."""
+    Запрос уходит потоком JSON (--input-format stream-json): так можно передать фото блоками, как в Claude API,
+    и взять заранее запущенный процесс (см. warm_up). Совсем старый Claude Code так не умеет — тогда запрос
+    уходит обычным текстом, а фото — нет (пишем в журнал)."""
     sys_file = _system_file(workdir, system)
     last_err = ""
     for _ in range(len(OPTIONAL_FLAGS) + 3):
         if cancel is not None and cancel.is_set():
             raise Cancelled("Ответ больше не нужен")
-        use_effort = bool(effort) and "--effort" not in _dropped and (model, effort) not in _bad_effort
-        stream = bool(images) and "stream-input" not in _dropped
-        args = [binary, "-p"]
-        if stream:
-            args += ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
-        else:
-            args += ["--output-format", "json"]
-        args += ["--model", model, "--max-turns", "1", "--tools", "", "--system-prompt-file", str(sys_file)]
-        for flag in OPTIONAL_FLAGS:
-            if flag in _dropped:
-                continue
-            if flag == "--effort":
-                if use_effort:
-                    args += [flag, effort]
-            else:
-                args.append(flag)
-        code, out, err = _run(args, stream_message(user, images) if stream else user, str(workdir), timeout, cancel)
+        stream = "stream-input" not in _dropped
+        args, use_effort = _args(binary, sys_file, model, effort, stream)
+        code, out, err = _run(args, stream_message(user, images or []) if stream else user, str(workdir), timeout,
+                              cancel, warm=stream)
         bad = _unknown_flag(err + "\n" + out)
         if stream and bad in STREAM_FLAGS:
-            _dropped.add("stream-input")  # старый Claude Code: фото не передать — ответим по тексту
-            log.warning("Эта версия Claude Code не принимает фото (%s) — Двойник отвечает без них. Обнови Claude Code.",
-                        bad)
+            _dropped.add("stream-input")  # старый Claude Code: потоком не принимает — фото не передать
+            if images:
+                log.warning("Эта версия Claude Code не принимает фото (%s) — Двойник отвечает без них. "
+                            "Обнови Claude Code.", bad)
             continue
         if bad in OPTIONAL_FLAGS and bad not in _dropped:
             _dropped.add(bad)  # старая версия Claude Code не знает этот флаг

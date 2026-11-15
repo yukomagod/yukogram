@@ -265,6 +265,32 @@ async def _claude_code(settings, system: str, user: str, purpose: str,
     return text, usage, f"подписка/{model}", used
 
 
+async def warm_up(settings, system: str) -> bool:
+    """Пришло сообщение — запускаем Claude Code заранее под ответ, пока Двойник ждёт, допишет ли собеседник.
+
+    Только когда другой запрос к Claude Code не идёт (рядом с ним заранее запущенный процесс не держим)."""
+    if settings["llm_provider"] != "claude_code" or FAKE is not None and not is_configured(settings):
+        return False
+    if _cc_slots is not None and _cc_slots.locked():
+        return False
+    binary = claude_code.find_binary(settings["claude_path"])
+    if not binary:
+        return False
+    level = pick_effort(settings, "reply")
+    try:
+        ok = await asyncio.to_thread(claude_code.warm_up, binary, DATA_DIR / "claude-code", system,
+                                     settings["cc_model"], None if level == "auto" else level)
+    except claude_code.ClaudeCodeError:
+        return False
+    if ok:  # если ответ так и не понадобится — процесс не висит дольше, чем нужно
+        asyncio.get_running_loop().call_later(claude_code.WARM_TTL + 5, _reap_warm)
+    return ok
+
+
+def _reap_warm() -> None:
+    asyncio.ensure_future(asyncio.to_thread(claude_code.drop_warm, True))
+
+
 async def complete(settings, system: str, user: str, purpose: str = "reply",
                    effort: str | None = None, images: list[dict] | None = None) -> tuple[str, dict, str, str | None]:
     """Возвращает (текст ответа, расход токенов, модель, уровень усилий, который реально применился).

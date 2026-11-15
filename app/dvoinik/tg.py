@@ -202,6 +202,28 @@ def _account_dead(e) -> bool:
     return bool(kinds) and isinstance(e, kinds)
 
 
+# «Печатает…» и похожее: человек сейчас что-то готовит в чат. Остальные действия (реакции на эмодзи, звонок,
+# игра, импорт истории) к ответу отношения не имеют.
+_NOT_TYPING = ("SendMessageCancelAction", "SendMessageEmojiInteraction", "SendMessageEmojiInteractionSeen",
+               "SpeakingInGroupCallAction", "SendMessageGamePlayAction", "SendMessageHistoryImportAction")
+
+
+def typing_active(action) -> bool:
+    return type(action).__name__ not in _NOT_TYPING
+
+
+def typing_chat(update) -> str | None:
+    """id чата (как у сообщений) из события «печатает…»."""
+    name = type(update).__name__
+    if name == "UpdateUserTyping":
+        return str(update.user_id)
+    if name == "UpdateChatUserTyping":
+        return str(-update.chat_id)
+    if name == "UpdateChannelUserTyping":
+        return str(-1000000000000 - update.channel_id)
+    return None
+
+
 class TG:
     """Обёртка над Telethon. on_message(info, msg) вызывается на каждое новое сообщение."""
 
@@ -211,6 +233,7 @@ class TG:
         self.settings = settings
         self.on_message = on_message
         self.on_status = on_status
+        self.on_typing = None  # (chat_id, печатает ли) — собеседник печатает / записывает голосовое
         self.client = None
         self.state = "no_creds"
         self.error = ""
@@ -411,6 +434,8 @@ class TG:
                    "premium": bool(getattr(me, "premium", False))}
         self.client.add_event_handler(self._on_new, events.NewMessage())
         self.client.add_event_handler(self._on_transcribed, events.Raw(types.UpdateTranscribedAudio))
+        self.client.add_event_handler(self._on_typing, events.Raw((types.UpdateUserTyping, types.UpdateChatUserTyping,
+                                                                   types.UpdateChannelUserTyping)))
         self._retry_n = 0
         try:
             await self.dialogs(force=True)
@@ -691,6 +716,17 @@ class TG:
             return None
         data = await self._guard(self.client.download_media(m, bytes, thumb=-1))
         return bytes(data) if data and len(data) <= IMAGE_MAX_BYTES else None
+
+    async def _on_typing(self, update) -> None:
+        """Собеседник печатает (или записывает голосовое, кружок, выбирает фото) — или перестал."""
+        if self.on_typing is None:
+            return
+        try:
+            chat_id = typing_chat(update)
+            if chat_id is not None:
+                self.on_typing(chat_id, typing_active(update.action))
+        except Exception:
+            log.exception("Ошибка при обработке «печатает…»")
 
     async def _on_transcribed(self, update) -> None:
         """Telegram дорасшифровал голосовое: отдаём текст тому, кто его ждёт."""
