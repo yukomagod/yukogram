@@ -298,9 +298,10 @@ def _seed() -> dict:
                 "buttons": [[{"text": "📜 Правила", "url": "https://telegra.ph/Pravila-barakholki-11-20"},
                              {"text": "✅ Я не бот", "url": ""}],
                             [{"text": "Наш канал", "url": "https://t.me/baraholka_rayona"}]]}),
+            # «голый» адрес без http:// — Telegram и такой делает ссылкой (так приходит большинство фишинга)
             (300, "Игорь", "Продаю PlayStation 5 почти даром — 15 000 ₽, срочно! Оплата и доставка через Авито: "
-                           "https://avito-dostavka.ru/pay/77812", "", "",
-             {"links": [_url("https://avito-dostavka.ru/pay/77812")]}),
+                           "avito-dostavka.ru/pay/77812", "", "",
+             {"links": [_url("avito-dostavka.ru/pay/77812")]}),
             (120, "Ольга", "кто потерял ключи у пятёрочки? фото тут https://clck.ru/3FbXk2", "", "",
              {"links": [_url("https://clck.ru/3FbXk2")]}),
         ]),

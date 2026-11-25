@@ -1202,8 +1202,8 @@ function openExternal(href) {
   window.open(href, '_blank', 'noopener,noreferrer');
 }
 
-// Щелчок по ссылке или кнопке из переписки. Опасная — только через предупреждение. Ссылку без вердикта (не проверена,
-// написана без http) сначала проверяет Yukogram — на месте, по адресу, сам сайт не открывается
+// Щелчок по ссылке или кнопке из переписки. Опасная — только через предупреждение. Ссылку без вердикта (не проверена
+// или Yukogram не узнал в ней адрес сайта) сначала проверяет Yukogram — на месте, по адресу, сам сайт не открывается
 async function openMsgLink(el) {
   const mid = el.closest('[data-mid]')?.dataset.mid;
   const m = S.view?.messages.find((x) => String(x.id) === String(mid));
@@ -1213,8 +1213,7 @@ async function openMsgLink(el) {
   const href = ln ? safeHref(ln.url) : '';
   if (!href) return;
   let v = ln.verdict;
-  const schemeless = !/^https?:\/\//i.test(String(ln.url ?? '').trim());
-  if (S.state?.settings?.protect_links !== false && (!v || v.unchecked || (schemeless && !v.level))) {
+  if (S.state?.settings?.protect_links !== false && (!v || v.unchecked || (!v.level && !v.host))) {
     try {
       v = await api('/api/protect/link', { url: href, shown: String(ln.text ?? '') });
       ln.verdict = v;

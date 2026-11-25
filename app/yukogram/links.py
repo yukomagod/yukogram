@@ -117,6 +117,11 @@ _NUMERIC_HOST = re.compile(r"^(0x[0-9a-f]+|\d+)$")
 # Подпись «report.pdf» — имя файла, а не сайт
 _FILEISH_TLD = DOWNLOAD_EXT | {"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "zip", "rar", "7z", "txt", "jpg",
                                "jpeg", "png", "gif", "mp3", "mp4", "csv", "html", "htm"}
+# «Голый» адрес без схемы — Telegram и его делает ссылкой («telegrarn.org/login»): сайт (domain.tld, в том числе
+# кириллица и xn--) или IPv4 в начале, дальше — порт, путь, «?» или «#». Слова, mailto:, tg:// — не адрес
+_BARE = re.compile(
+    r"(?:(?:[^\W_](?:[\w-]{0,61}[^\W_])?\.)+(?:[^\W\d_]{2,63}|xn--[a-z0-9-]{1,59})|\d{1,3}(?:\.\d{1,3}){3})"
+    r"(?::\d{1,5})?(?:[/?#]\S*)?", re.I)
 
 
 def _decode(host: str) -> str:
@@ -315,13 +320,15 @@ def _family(row) -> str:
         return ""
 
 
-def _base_hit(url: str, host: str, port, db):
-    """Семейство (может быть пустым), если ссылка есть в базах; None — если нет."""
+def _base_hit(url: str, host: str, port, db, bare: bool = False):
+    """Семейство (может быть пустым), если ссылка есть в базах; None — если нет.
+    bare — адрес пришёл без схемы: в базе он может быть записан и с https://."""
     hosts = [] if not host or host in GENERIC_HOSTS else [host]
     ipports = []
     if _is_ip(host):
         ipports = [f"{host}:{port}"] if port else [f"{host}:80", f"{host}:443"]
-    rows = db.ioc_hits(urls=[norm_url(url)], hosts=hosts, ipports=ipports) or []
+    urls = [norm_url(url)] + ([norm_url("https" + url[len("http"):])] if bare else [])
+    rows = db.ioc_hits(urls=urls, hosts=hosts, ipports=ipports) or []
     if not rows:
         return None
     for r in rows:
@@ -338,7 +345,8 @@ def check(url: str, shown: str = "", db=None) -> dict:
     """Вердикт по одной ссылке: {"level": "danger"|"warn"|"info"|"", "why", "rule", "host", "real"}.
 
     host — сайт в читаемом виде (кириллица как есть), real — он же в том виде, как уходит в сеть (xn--…).
-    Всё, что не http(s), — level "". Никогда не бросает исключений."""
+    «Голый» адрес без схемы (telegrarn.org/login, 1.2.3.4:8080) проверяется как http://… — так его откроет браузер.
+    Всё остальное, что не http(s) (mailto:, tg://, просто слова), — level "". Никогда не бросает исключений."""
     try:
         return _check(url, shown, db)
     except Exception:  # noqa: BLE001 — защита не должна ронять разбор сообщений
@@ -348,6 +356,9 @@ def check(url: str, shown: str = "", db=None) -> dict:
 def _check(url, shown, db) -> dict:
     url = url.strip() if isinstance(url, str) else ""
     shown = shown if isinstance(shown, str) else ""
+    bare = _BARE.fullmatch(url) is not None
+    if bare:
+        url = "http://" + url
     try:
         p = urllib.parse.urlsplit(url)
         host = (p.hostname or "").lower().strip(".")
@@ -367,7 +378,7 @@ def _check(url, shown, db) -> dict:
 
     if db is not None:
         try:
-            fam = _base_hit(url, host, port, db)
+            fam = _base_hit(url, host, port, db, bare)
         except Exception:  # noqa: BLE001 — база недоступна: проверяем по адресу
             fam = None
         if fam is not None:

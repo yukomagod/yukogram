@@ -163,6 +163,42 @@ class LinksTest(unittest.TestCase):
         self.assertEqual(out[0]["verdict"]["rule"], "shown")
         self.assertEqual(out[1]["verdict"], out[0]["verdict"])
 
+    def test_bare_addresses_are_checked_as_http(self):
+        # Telegram сам делает ссылкой «голый» адрес (без http://) — так приходит большинство фишинговых ссылок
+        self.assertEqual(self.level("telegrarn.org/login"), "danger")
+        self.assertEqual(self.level("t.me/x"), "")
+        self.assertEqual(self.level("госуслуги.рф"), "")
+        self.assertEqual(self.level("1.2.3.4:8080/a"), "warn")
+        self.assertEqual(self.level("привет"), "")
+        self.assertEqual(self.level("mailto:a@b.c"), "")
+        empty = {"level": "", "why": "", "rule": "", "host": "", "real": ""}
+        for u in ("привет", "mailto:a@b.c", "tg://resolve?domain=x", "telegram", "localhost:3000", "a.b", "1.2.3",
+                  "telegrarn.org login", "/telegrarn.org"):
+            self.assertEqual(links.check(u), empty, u)  # не веб-адрес и не адрес вовсе — не проверяем
+        for bare in ("telegrarn.org/login", "t.me/x", "госуслуги.рф", "xn--c1aapkosapc.xn--p1ai/x", "1.2.3.4:8080/a",
+                     "Example.COM:8080/x?q=1#f", "avito-dostavka.ru/pay", "clck.ru/abc", "x.ru/setup.exe", "sub.example.co.uk"):
+            self.assertEqual(links.check(bare), links.check("http://" + bare), bare)  # host, real и вердикт — как с http://
+        v = links.check("госуслуги.рф")
+        self.assertEqual((v["host"], v["real"]), ("госуслуги.рф", "xn--c1aapkosapc.xn--p1ai"))
+        v = links.check("telegrarn.org/login")
+        self.assertEqual((v["host"], v["real"], v["rule"]), ("telegrarn.org", "telegrarn.org", "lookalike"))
+        # через check_message — и правила разводов видят опасную ссылку
+        out = links.check_message([{"url": "telegrarn.org/login", "text": "telegrarn.org/login", "via": "url"}])
+        self.assertEqual(out[0]["verdict"]["level"], "danger")
+        r = scam.rules("глянь telegrarn.org/login", out, {"contact": True})
+        self.assertEqual((r["level"], r["rules"]), ("strong", ["scam:link"]))
+
+    def test_bare_address_is_found_in_bases(self):
+        # в базе адрес бывает и с http://, и с https:// — «голый» сверяем в обоих видах
+        for stored in ("http://evil.example/pay", "https://evil.example/pay"):
+            db = FakeDB([{"value": stored, "kind": "url", "family": "Lumma Stealer", "source": "urlhaus"}])
+            r = links.check("evil.example/pay", db=db)
+            self.assertEqual((r["level"], r["rule"]), ("danger", "db"), stored)
+            self.assertEqual(db.asked[0][0], ["http://evil.example/pay", "https://evil.example/pay"])
+        db = FakeDB()
+        links.check("https://evil.example/pay", db=db)
+        self.assertEqual(db.asked[0][0], ["https://evil.example/pay"], "адрес со схемой — как раньше, только он")
+
 
 def L(url, level):
     return {"url": url, "shown": "", "verdict": {"level": level, "why": "x", "rule": "r", "host": "h", "real": ""}}
@@ -950,7 +986,8 @@ class ProtectInChats(T.EngineCase):
                                   "anthropic-ratelimit-requests-remaining": "100"})
         for i in range(30):
             await self.send_in(f"Ты выиграл приз {i}")
-        self.assertTrue(await T.until(lambda: len(self.fake.scam_users) == 30))
+        # 30 проверок идут по одной — на медленной машине это дольше обычных 5 с
+        self.assertTrue(await T.until(lambda: len(self.fake.scam_users) == 30, timeout=30))
         last = await self.send_in("Ты выиграл приз 31")
         m = await self.checked(last)
         self.assertEqual(len(self.fake.scam_users), 30, "31-я проверка за день — без Claude")
@@ -975,6 +1012,27 @@ class ProtectInChats(T.EngineCase):
         got = next(x for x in view["messages"] if x["id"] == 990101)
         self.assertEqual(got["links"][0]["verdict"]["rule"], "shown")  # подписано telegram.org, ведёт на telegrarn.org
         self.assertNotIn("scam", got)
+
+    async def test_bare_domain_link_gets_danger_end_to_end(self) -> None:
+        """Telegram делает ссылкой и «голый» адрес (без http://): он проверяется так же и считается признаком развода."""
+        self.drain()
+        mid = 990301
+        msg = {"id": mid, "out": False, "t": int(time.time()), "who": "Макс", "text": "глянь telegrarn.org/login",
+               "media": "", "emoji": "", "fwd": False, "sid": "102",
+               "links": [{"url": "telegrarn.org/login", "text": "telegrarn.org/login", "via": "url"}]}
+        self.engine.tg._chats[self.CHAT]["msgs"].append(dict(msg))
+        await self.engine._on_message({"chat_id": self.CHAT, "name": "Макс", "kind": "private", "contact": True}, dict(msg))
+        ev = [e for e in self.drain() if e["type"] == "message"][-1]
+        v = ev["msg"]["links"][0]["verdict"]
+        self.assertEqual((v["level"], v["rule"], v["host"]), ("danger", "lookalike", "telegrarn.org"))
+        m = await self.checked(mid)
+        self.assertEqual((m["level"], m["show"]), ("strong", "warn"))
+        self.assertIn("scam:link", m["rules"])
+        self.assertTrue([a for a in self.engine.protect.alerts(20) if a["kind"] == "link" and a["host"] == "telegrarn.org"],
+                        "опасная ссылка в личке — в журнале «Защиты»")
+        view = await self.engine.chat_view(self.CHAT)
+        got = next(x for x in view["messages"] if x["id"] == mid)
+        self.assertEqual((got["links"][0]["verdict"]["level"], got["scam"]["show"]), ("danger", "warn"))
 
     async def test_bot_message_in_group_history_gets_link_marks(self) -> None:
         cid = "-1005"
@@ -2002,6 +2060,8 @@ class DemoProtectData(T.EngineCase):
         danger = [m for _, m in shown if m.get("scam", {}).get("show") == "warn"
                   and any((x.get("verdict") or {}).get("level") == "danger" for x in m.get("links") or [])]
         self.assertTrue(danger, "сообщение с плашкой развода и опасной ссылкой, когда чат открыт")
+        bare = [x for _, m in shown for x in m.get("links") or [] if not x["url"].startswith("http")]
+        self.assertTrue(any(x["verdict"]["level"] == "danger" for x in bare), "«голый» адрес без http:// проверен так же")
         hidden = [x for _, m in shown for x in m.get("links") or [] if x.get("via") == "text"]
         self.assertTrue(any(x["text"] == "telegram.org" and x["verdict"]["rule"] == "shown" for x in hidden),
                         "скрытая ссылка: подписано telegram.org, ведёт на другой сайт")
