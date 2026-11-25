@@ -210,15 +210,42 @@ def msg_dict(m, who: str = "") -> dict:
         d["dur"] = _duration(m)
     if kind == "file":
         d["file"] = file_brief(m)
-    for rc in getattr(getattr(m, "reactions", None), "results", None) or []:  # реакция, которую поставил ты
-        if getattr(rc, "chosen_order", None) is not None and getattr(rc.reaction, "emoticon", None):
-            d["my_reaction"] = rc.reaction.emoticon
-            break
+    try:  # ответ на сообщение этого же чата; сообщение в теме форума, ответ из другого чата и на историю — не ответ
+        rt = getattr(m, "reply_to", None)
+        if type(rt).__name__ == "MessageReplyHeader" and getattr(rt, "reply_to_msg_id", None) \
+                and not getattr(rt, "reply_to_peer_id", None) \
+                and not (getattr(rt, "forum_topic", False) and not getattr(rt, "reply_to_top_id", None)):
+            d["reply_to"] = int(rt.reply_to_msg_id)
+    except Exception:
+        pass
+    if d["fwd"]:
+        d["fwd_name"] = _fwd_name(m)  # сам не падает: что не разобралось — ""
+    try:
+        if getattr(m, "pinned", None):
+            d["pinned"] = True
+    except Exception:
+        pass
+    try:  # реакции со счётчиками и та, что поставил ты
+        reactions, mine = reaction_list(getattr(m, "reactions", None))
+        if reactions:
+            d["reactions"] = reactions
+        if mine:
+            d["my_reaction"] = mine
+    except Exception:
+        pass
+    try:  # оформление, которое правка обычным текстом сотрёт
+        if any(type(e).__name__ in _STYLE_ENTITIES for e in getattr(m, "entities", None) or []):
+            d["styled"] = True
+    except Exception:
+        pass
     ttl = getattr(getattr(m, "media", None), "ttl_seconds", None)
     if ttl:
         d["ttl"] = int(ttl)  # исчезающее фото или видео
-    if getattr(m, "edit_date", None):
-        d["edit_t"] = int(m.edit_date.timestamp())
+    try:  # «изменено» — кроме сообщений, где Telegram просит его не показывать
+        if getattr(m, "edit_date", None) and not getattr(m, "edit_hide", False):
+            d["edit_t"] = int(m.edit_date.timestamp())
+    except Exception:
+        pass
     links, buttons = _msg_links(m)
     if links:
         d["links"] = links
@@ -424,6 +451,8 @@ class TG:
         self.on_auth = None  # (dict) — в аккаунт вошло новое устройство
         self.on_flags = None  # (chat_id, {поле: значение}) — закреп / архив / звук / «непрочитано» поменялись с телефона;
         #                       (None, {}) — список и папки поменялись, перечитай
+        self.on_reactions = None  # (чат, номер, реакции, своя, min) — реакции на сообщение поменялись
+        self.on_pins = None  # (чат, [номера], закреплены ли) — сообщения закрепили или открепили
         self.client = None
         self.state = "no_creds"
         self.error = ""
@@ -648,6 +677,9 @@ class TG:
             types.UpdateNotifySettings, types.UpdateDialogPinned, types.UpdatePinnedDialogs,
             types.UpdateDialogUnreadMark, types.UpdateFolderPeers, types.UpdatePeerBlocked,
             types.UpdateDialogFilter, types.UpdateDialogFilters, types.UpdateDialogFilterOrder)))
+        self.client.add_event_handler(self._on_reactions, events.Raw(types.UpdateMessageReactions))
+        self.client.add_event_handler(self._on_pins, events.Raw((types.UpdatePinnedMessages,
+                                                                 types.UpdatePinnedChannelMessages)))
         self._retry_n = 0
         try:
             await self.dialogs(force=True)
@@ -760,7 +792,7 @@ class TG:
             out.append(item)
             self._chats[item["id"]] = {"name": item["name"], "kind": kind, "entity": d.input_entity,
                                        "can_post": item["can_post"], "joined": True, "username": item["username"],
-                                       **flags}
+                                       "rights": msg_rights(ent, kind), **flags}
         self._dialogs_cache = (time.time(), out)
         return out
 
@@ -887,7 +919,7 @@ class TG:
         if not known or not joined:
             self._chats[pid] = {"name": name, "kind": kind, "entity": utils.get_input_peer(ent),
                                 "can_post": can_post(ent, kind) if joined else False, "joined": joined,
-                                "username": getattr(ent, "username", None) or "",
+                                "username": getattr(ent, "username", None) or "", "rights": msg_rights(ent, kind),
                                 "bot": bool(getattr(ent, "bot", False)), "deleted": bool(getattr(ent, "deleted", False))}
         return {"id": pid, "name": name, "kind": kind, "username": getattr(ent, "username", None) or "",
                 "joined": joined, "members": getattr(ent, "participants_count", None),
@@ -2150,7 +2182,7 @@ class TG:
         cid = str(utils.get_peer_id(ch))
         self._chats[cid] = {"name": title, "kind": kind, "entity": utils.get_input_peer(ch), "can_post": True,
                             "joined": True, "username": "", "pinned": False, "archived": False, "muted_until": 0,
-                            "unread_mark": False}
+                            "unread_mark": False, "rights": {"delete_any": True, "pin": True, "noforwards": False}}
         self._dialogs_cache = (0.0, self._dialogs_cache[1])
         missing: list[str] = []
         if kind == "group" and members:
@@ -2173,17 +2205,19 @@ class TG:
             self._contacts_owner = me
             self._contacts_known.clear()
 
-    async def _ask(self, req, what: str):
-        """Как _act, но известные отказы профиля и контактов Telegram — по-русски (PROFILE_ERRORS)."""
+    async def _ask(self, req, what: str, table: dict | None = None):
+        """Как _act, но известные отказы Telegram — по-русски: по table (код ошибки → текст), без него — PROFILE_ERRORS
+        (профиль и контакты)."""
         from telethon import errors
+        table = PROFILE_ERRORS if table is None else table
         try:
             return await self._act(req, what)
         except UserError as e:
             cause = e.__cause__
             if isinstance(cause, errors.RPCError) and not isinstance(e, FloodWait):
                 code = self._rpc_code(cause)
-                if code in PROFILE_ERRORS:
-                    raise UserError(PROFILE_ERRORS[code]) from cause
+                if code in table:
+                    raise UserError(table[code]) from cause
             raise
 
     async def _contact_peer(self, uid: str):
@@ -2426,6 +2460,149 @@ class TG:
                             "сохранил настройку конфиденциальности")
         return privacy_rule(r.rules)
 
+    # ---- действия с сообщениями ----
+
+    def rights(self, chat_id: str) -> dict:
+        """Что тебе можно с сообщениями в чате (msg_rights). Прав чата не знаем — по его виду или по знаку номера."""
+        c = self._chats.get(str(chat_id)) or {}
+        if c.get("rights"):
+            return dict(c["rights"])
+        kind = c.get("kind")
+        if not kind:
+            try:
+                kind = "private" if int(chat_id) > 0 else "group"
+            except (TypeError, ValueError):
+                kind = "group"  # не номер — как незнакомая группа
+        return msg_rights(None, kind)
+
+    def _msg_dicts(self, chat_id: str, msgs) -> list[dict]:
+        """Сообщения Telethon -> msg_dict, кто — как в history; пустые (не из этого чата) и служебные — мимо."""
+        name = (self._chats.get(str(chat_id)) or {}).get("name", "")
+        out = []
+        for m in msgs or []:
+            if m is None or getattr(m, "action", None) is not None:
+                continue
+            who = "" if m.out else (_name(getattr(m, "sender", None)) or name)
+            out.append(msg_dict(m, who))
+        return out
+
+    async def messages(self, chat_id: str, ids: list[int]) -> list[dict]:
+        """Сообщения этого чата по номерам (не больше 100), по порядку ids. Номера из других чатов Telethon отдаёт
+        пустыми — их здесь нет."""
+        self._check_chat(chat_id)
+        ids = [int(i) for i in ids][:100]
+        if not ids:
+            return []
+        peer = await self._peer(chat_id)
+        return self._msg_dicts(chat_id, await self._run(self.client.get_messages(peer, ids=ids), "показал сообщения"))
+
+    async def edit_message(self, chat_id: str, mid: int, text: str) -> dict | None:
+        """Новый текст сообщения — обычным текстом. Изменённое сообщение, None — Telegram его не вернул.
+        Своё ли оно, не старое ли, не длинное ли — проверяет движок."""
+        from telethon import functions, types
+        peer = await self._chat_peer(chat_id)
+        r = await self._ask(functions.messages.EditMessageRequest(peer=peer, id=int(mid), message=text),
+                            "изменил сообщение", MSG_ERRORS)
+        for u in getattr(r, "updates", None) or []:
+            if isinstance(u, (types.UpdateEditMessage, types.UpdateEditChannelMessage)) \
+                    and getattr(u.message, "id", None) == int(mid):
+                return msg_dict(u.message)
+        return None
+
+    async def delete_messages(self, chat_id: str, ids: list[int], revoke: bool) -> None:
+        """Удалить сообщения; revoke — и у собеседника (личка, обычная группа). В супергруппе и канале — всегда у всех.
+        В личке и обычной группе Telegram удаляет по номеру, без чата: что номера этого чата, проверяет движок."""
+        from telethon import functions, utils
+        kind = await self._kind_of(chat_id)  # чат не нашёлся в списке — отказ, а не догадка
+        peer = await self._chat_peer(chat_id)
+        ids = [int(i) for i in ids]
+        if kind in ("super", "channel"):
+            req = functions.channels.DeleteMessagesRequest(channel=utils.get_input_channel(peer), id=ids)
+        else:
+            req = functions.messages.DeleteMessagesRequest(id=ids, revoke=bool(revoke))
+        await self._ask(req, "удалил сообщения", MSG_ERRORS)
+        self._dialogs_cache = (0.0, self._dialogs_cache[1])
+
+    async def forward_messages(self, src: str, ids: list[int], to: str, drop_author: bool = False) -> list[dict]:
+        """Переслать сообщения из чата src в чат to; drop_author — без «Переслано от». Ушедшее — по порядку."""
+        from telethon import functions, types
+        from_peer = await self._chat_peer(src)
+        to_peer = await self._chat_peer(to)
+        r = await self._ask(functions.messages.ForwardMessagesRequest(
+            from_peer=from_peer, id=[int(i) for i in ids], to_peer=to_peer, drop_author=bool(drop_author)),
+            "переслал сообщения", MSG_ERRORS)
+        self._dialogs_cache = (0.0, self._dialogs_cache[1])
+        return [msg_dict(u.message) for u in getattr(r, "updates", None) or []
+                if isinstance(u, (types.UpdateNewMessage, types.UpdateNewChannelMessage))]
+
+    async def pin(self, chat_id: str, mid: int, notify: bool = False, both: bool = True) -> None:
+        """Закрепить сообщение. notify — с уведомлением; both=False — только у себя (бывает лишь в личке)."""
+        from telethon import functions
+        kind = await self._kind_of(chat_id)
+        peer = await self._chat_peer(chat_id)
+        await self._ask(functions.messages.UpdatePinnedMessageRequest(
+            peer=peer, id=int(mid), silent=not notify, unpin=False, pm_oneside=kind == "private" and not both),
+            "закрепил сообщение", MSG_ERRORS)
+
+    async def unpin(self, chat_id: str, mid: int | None = None) -> None:
+        """Открепить сообщение; без номера — все (Telegram открепляет кусками: повторяем, пока не скажет, что всё)."""
+        from telethon import functions
+        peer = await self._chat_peer(chat_id)
+        if mid is not None:
+            await self._ask(functions.messages.UpdatePinnedMessageRequest(peer=peer, id=int(mid), unpin=True),
+                            "открепил сообщение", MSG_ERRORS)
+            return
+        for _ in range(10):
+            r = await self._ask(functions.messages.UnpinAllMessagesRequest(peer=peer), "открепил сообщения", MSG_ERRORS)
+            if not (getattr(r, "offset", 0) or 0) > 0:
+                return
+
+    async def pinned(self, chat_id: str, limit: int = 20) -> list[dict]:
+        """Закреплённые сообщения чата, новые сверху."""
+        from telethon import types
+        self._check_chat(chat_id)
+        peer = await self._peer(chat_id)
+        req = self.client.get_messages(peer, limit=int(limit), filter=types.InputMessagesFilterPinned())
+        return self._msg_dicts(chat_id, await self._run(req, "показал закреплённые"))
+
+    async def set_reaction(self, chat_id: str, mid: int, emoji: str) -> tuple[list[dict], str] | None:
+        """Поставить свою реакцию ("" — снять). Реакции сообщения после этого (reaction_list) — или None, если
+        Telegram их не прислал."""
+        from telethon import functions, types
+        peer = await self._chat_peer(chat_id)
+        r = await self._ask(functions.messages.SendReactionRequest(
+            peer=peer, msg_id=int(mid), reaction=[types.ReactionEmoji(emoticon=emoji)] if emoji else []),
+            "поставил реакцию", MSG_ERRORS)
+        for u in getattr(r, "updates", None) or []:
+            if isinstance(u, types.UpdateMessageReactions) and u.msg_id == int(mid):
+                return reaction_list(u.reactions)
+        return None
+
+    async def _on_reactions(self, update) -> None:
+        """Реакции на сообщение поменялись — с телефона или у собеседника. min — без отметки «твоя»."""
+        try:
+            cid = _peer_key(update.peer)
+            if not cid or int(cid) == SERVICE_CHAT or self.on_reactions is None:
+                return
+            self.on_reactions(cid, int(update.msg_id), *reaction_list(update.reactions),
+                              bool(getattr(update.reactions, "min", False)))
+        except Exception:
+            log.exception("Не получилось разобрать изменение реакций")
+
+    async def _on_pins(self, update) -> None:
+        """Сообщения закрепили или открепили — с телефона или собеседник."""
+        from telethon import types
+        try:
+            if isinstance(update, types.UpdatePinnedChannelMessages):
+                cid = _peer_key(types.PeerChannel(update.channel_id))
+            else:
+                cid = _peer_key(update.peer)
+            if not cid or int(cid) == SERVICE_CHAT or self.on_pins is None:
+                return
+            self.on_pins(cid, [int(i) for i in update.messages], bool(update.pinned))
+        except Exception:
+            log.exception("Не получилось разобрать закреп сообщений")
+
 
 SERVICE_CHAT_TEXT = "Со служебным чатом Telegram Yukogram ничего не делает"
 MUTE_FOREVER = 2 ** 31 - 1  # «без звука навсегда» в Telegram: mute_until на границе 32-битного времени
@@ -2601,3 +2778,84 @@ def privacy_input(rules, users, value: str) -> list:
     base = {"all": types.InputPrivacyValueAllowAll, "contacts": types.InputPrivacyValueAllowContacts,
             "nobody": types.InputPrivacyValueDisallowAll}[value]
     return out + [base()]
+
+
+# Ошибки Telegram при действиях с сообщениями — по-русски (код ошибки → текст)
+MSG_ERRORS = {
+    "MESSAGE_NOT_MODIFIED": "Текст не изменился",
+    "MESSAGE_EDIT_TIME_EXPIRED": "Это сообщение уже не изменить: Telegram даёт менять сообщения 48 часов",
+    "MESSAGE_AUTHOR_REQUIRED": "Изменить можно только своё сообщение",
+    "MESSAGE_ID_INVALID": "Telegram не нашёл это сообщение — может, его уже удалили",
+    "MESSAGE_IDS_EMPTY": "Telegram не нашёл эти сообщения — может, их уже удалили",
+    "MESSAGE_EMPTY": "Пустым сообщение быть не может — если оно не нужно, удали его",
+    "MESSAGE_TOO_LONG": "Сообщение — не длиннее 4096 знаков",
+    "MEDIA_CAPTION_TOO_LONG": "Подпись слишком длинная — сократи",
+    "MESSAGE_DELETE_FORBIDDEN": "Telegram не дал удалить это сообщение — здесь на это нужны права админа",
+    "CHAT_FORWARDS_RESTRICTED": "В этом чате запрещено пересылать сообщения — так решили его админы",
+    "CHAT_ADMIN_REQUIRED": "Здесь это могут только админы",
+    "CHAT_WRITE_FORBIDDEN": "В этот чат нельзя писать",
+    "USER_BANNED_IN_CHANNEL": "Тебе запретили писать в этот чат",
+    "CHAT_SEND_PLAIN_FORBIDDEN": "В этом чате нельзя отправлять текст",
+    "PIN_RESTRICTED": "Закреплять сообщения здесь нельзя",
+    "REACTION_INVALID": "В этом чате такую реакцию поставить нельзя",
+    "REACTION_EMPTY": "В этом чате такую реакцию поставить нельзя",
+    "REACTIONS_TOO_MANY": "Больше реакций на это сообщение поставить нельзя",
+    "YOU_BLOCKED_USER": "Ты заблокировал этого человека — сначала разблокируй",
+    "USER_IS_BLOCKED": "Этот человек тебя заблокировал",
+    "MEDIA_EMPTY": "Это вложение переслать нельзя",
+}
+
+# Оформление, которое при правке обычным текстом пропадёт. Ссылки, @, # и почту Telegram найдёт в новом тексте сам —
+# это не оформление.
+_STYLE_ENTITIES = frozenset({"MessageEntityBold", "MessageEntityItalic", "MessageEntityUnderline",
+                             "MessageEntityStrike", "MessageEntityCode", "MessageEntityPre", "MessageEntityTextUrl",
+                             "MessageEntitySpoiler", "MessageEntityBlockquote", "MessageEntityCustomEmoji",
+                             "MessageEntityMentionName"})
+
+
+def reaction_list(reactions) -> tuple[list[dict], str]:
+    """Реакции сообщения: ([{"e": эмодзи, "n": сколько, "my": твоя ли}], твоя или ""). Только обычные эмодзи — свои
+    эмодзи (Premium) и платные звёзды не берём; что-то не разобралось — то, что успели собрать."""
+    out: list[dict] = []
+    mine = ""
+    try:
+        for rc in getattr(reactions, "results", None) or []:
+            emoji = getattr(rc.reaction, "emoticon", None)
+            if not emoji:
+                continue
+            my = getattr(rc, "chosen_order", None) is not None
+            out.append({"e": emoji, "n": int(getattr(rc, "count", 0) or 0), "my": my})
+            if my and not mine:
+                mine = emoji
+    except Exception:
+        pass
+    return out, mine
+
+
+def msg_rights(ent, kind: str) -> dict:
+    """Что тебе можно с сообщениями в чате: удалять чужие (у всех), закреплять; запрещена ли там пересылка.
+    Личка — всё можно; группа или канал, о которых ничего не знаем, — ничего."""
+    if kind == "private":
+        return {"delete_any": True, "pin": True, "noforwards": False}
+    if ent is None:
+        return {"delete_any": False, "pin": False, "noforwards": False}
+    creator = bool(getattr(ent, "creator", False))
+    admin = getattr(ent, "admin_rights", None)
+    banned = any(getattr(getattr(ent, attr, None), "pin_messages", False)
+                 for attr in ("default_banned_rights", "banned_rights"))
+    if kind == "channel":  # в канале закрепляет тот, кто правит посты
+        pin = creator or bool(getattr(admin, "edit_messages", False))
+    else:
+        pin = creator or bool(getattr(admin, "pin_messages", False)) or not banned
+    return {"delete_any": creator or bool(getattr(admin, "delete_messages", False)), "pin": pin,
+            "noforwards": bool(getattr(ent, "noforwards", False))}
+
+
+def _fwd_name(m) -> str:
+    """Откуда переслано: канал или человек, иначе имя, которое скрывший себя человек оставил в пересылке; нет — ""."""
+    try:
+        f = getattr(m, "forward", None)
+        name = (_name(f.sender) or _name(f.chat)) if f is not None else ""
+        return name or getattr(m.fwd_from, "from_name", None) or ""
+    except Exception:
+        return ""
