@@ -4,7 +4,9 @@
 """
 from __future__ import annotations
 
+import asyncio  # noqa: F401
 import datetime as dt
+import json  # noqa: F401
 import time
 import unittest
 from types import SimpleNamespace
@@ -145,6 +147,22 @@ class TgFlags(TgCase):
         n = len(asked)
         self.assertTrue(await t.is_blocked("102"))                         # из обновления, без запроса
         self.assertEqual(len(asked), n)
+
+    async def test_sub_list_updates_do_not_touch_the_chat(self):
+        from telethon import types
+        t, asked = await self._tg()
+        got = []
+        t.on_flags = lambda cid, flags: got.append((cid, flags))
+        t._own_docs()
+        t._blocked["102"] = (time.monotonic(), False)
+        await t._on_chat_update(types.UpdatePeerBlocked(peer_id=types.PeerUser(102), blocked=True,
+                                                        blocked_my_stories_from=True))   # «скрыть истории», не чёрный список
+        self.assertFalse(await t.is_blocked("102"))
+        await t._on_chat_update(types.UpdateDialogUnreadMark(peer=types.DialogPeer(types.PeerUser(101)), unread=True,
+                                                             saved_peer_id=types.PeerUser(5)))  # тема, не весь чат
+        self.assertFalse(t.chat_flags("101")["unread_mark"])
+        self.assertEqual(got, [])
+        self.assertEqual(asked, [])
 
     async def test_is_blocked_asks_once(self):
         from telethon import errors, functions

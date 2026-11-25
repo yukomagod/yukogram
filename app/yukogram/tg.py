@@ -1760,14 +1760,15 @@ class TG:
                                    _ts(getattr(u.notify_settings, "mute_until", None)))
             elif isinstance(u, types.UpdateDialogPinned) and isinstance(u.peer, types.DialogPeer):
                 self._flag_changed(_peer_key(u.peer.peer), "pinned", bool(u.pinned))
-            elif isinstance(u, types.UpdateDialogUnreadMark) and isinstance(u.peer, types.DialogPeer):
+            elif isinstance(u, types.UpdateDialogUnreadMark) and isinstance(u.peer, types.DialogPeer) \
+                    and u.saved_peer_id is None:  # метка темы монофорума — не всего чата
                 self._flag_changed(_peer_key(u.peer.peer), "unread_mark", bool(u.unread))
             elif isinstance(u, types.UpdateFolderPeers):
                 for fp in u.folder_peers:
                     self._flag_changed(_peer_key(fp.peer), "archived", fp.folder_id == 1)
             elif isinstance(u, types.UpdatePeerBlocked):
                 key = _peer_key(u.peer_id)
-                if key:
+                if key and not u.blocked_my_stories_from:  # иначе это «скрыть мои истории», а не чёрный список
                     self._blocked[key] = (time.monotonic(), bool(u.blocked))
             elif isinstance(u, (types.UpdatePinnedDialogs, types.UpdateDialogFilter, types.UpdateDialogFilters,
                                 types.UpdateDialogFilterOrder)):  # что именно — не разбираем, читаем заново
