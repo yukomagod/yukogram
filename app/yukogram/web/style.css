@@ -1444,3 +1444,11 @@ body.send-dragging::after { content: "Отпусти — отправлю в э�
 .ep-empty { padding: 34px 16px; text-align: center; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
 .ep-empty .btn { margin-top: 10px; }
 @media (max-width: 560px) { .epanel { left: 8px; right: 8px; width: auto; max-width: none; } }
+
+/* ---- список чатов: закреплённые, без звука, архив, папки Telegram ---- */
+.unread.muted { background: var(--muted); }
+.unread.mark { min-width: 11px; width: 11px; height: 11px; padding: 0; border-radius: 50%; }
+.cmute { font-size: 11px; margin-left: 5px; opacity: .75; flex: none; }
+.cpin { display: inline-grid; place-items: center; }
+.cpin svg { width: 15px; height: 15px; fill: none; stroke: var(--muted); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.rail .rail-btn .femo { font-size: 26px; line-height: 26px; height: 26px; display: block; }

@@ -18,7 +18,7 @@ const store = {
 const S = {
   state: null,
   page: 'chats', sub: '',
-  chats: [], chatsLoaded: false, filter: 'all', q: '',
+  chats: [], chatsLoaded: false, tgFolders: [], filter: 'all', q: '',
   cur: null, view: null, lastDay: '', editing: null, sending: false,
   style: null, learnPick: null, learnSel: new Set(), learnLimit: 0, ask: null, replyTo: {},
   journal: null, jfilter: 'all', prompts: {}, promptOpen: null,
@@ -77,6 +77,8 @@ const ICON = {
   chart: '<svg viewBox="0 0 24 24"><path d="M4 20V4M4 20h16"/><path d="M8 16v-4M12 16V8M16 16v-6"/></svg>',
   brief: '<svg viewBox="0 0 24 24"><path d="M5 6h14M5 10h14M5 14h9M5 18h6"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M14.5 3.5l6 6-3 1.5-3.5 3.5.5 4-2 1-3.5-3.5L5 20.5 3.5 19l4.5-4L4.5 11.5l1-2 4 .5L13 6.5z"/></svg>',
+  folder: '<svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 012-2h4l2 2.5h7a2 2 0 012 2v7.5a2 2 0 01-2 2h-13a2 2 0 01-2-2z"/></svg>',
+  archive: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4.5" rx="1"/><path d="M5 8.5V18a2 2 0 002 2h10a2 2 0 002-2V8.5M9.5 12.5h5"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/><path d="M10 11v5.5M14 11v5.5"/></svg>',
   swords: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 17.5L3 6V3h3l11.5 11.5"/><path d="M13 19l6-6M16 16l4 4M19 21l2-2"/><path d="M14.5 6.5L18 3h3v3l-3.5 3.5M5 14l4 4M7 17l-3 3M3 19l2 2"/></svg>',
 };
@@ -232,6 +234,8 @@ function onEvent(ev) {
     case 'state': setState(ev.state); break;
     case 'tg': onTg(ev.status); break;
     case 'message': onMessage(ev); break;
+    case 'chat_flags': onChatFlags(ev); break;
+    case 'chats_changed': scheduleReloadChats(); break;
     case 'upload': onUpload(ev); break;
     case 'upload_done': onUploadDone(ev); break;
     case 'live': onLive(ev); break;
@@ -1109,16 +1113,74 @@ function fcCheckFiles(files) {
 const FOLDERS = [['all', 'Все чаты', 'chat'], ['private', 'Личные', 'user'], ['group', 'Группы', 'group'],
   ['channel', 'Каналы', 'megaphone'], ['on', 'Yukogram', 'spark'], ['needs', 'Нужен ты', 'bell']];
 function inFolder(c, f) {
+  if (f === 'archive') return !!c.archived;
+  if (f.startsWith('tg:')) { const r = tgRule(f); return r ? inTgFolder(c, r) : false; }
+  if (f === 'on') return c.mode !== 'off';
+  if (f === 'needs') return c.flag === 'needs' || c.flag === 'suggest';
+  if (c.archived) return false;
   if (f === 'private') return c.kind === 'private';
   if (f === 'group') return c.kind === 'group';
   if (f === 'channel') return c.kind === 'channel';
-  if (f === 'on') return c.mode !== 'off';
-  if (f === 'needs') return c.flag === 'needs' || c.flag === 'suggest';
   return true;
 }
 function folderCount(f) {
   if (f === 'needs') return S.chats.filter((c) => c.id !== S.cur && inFolder(c, f)).length;
-  return S.chats.filter((c) => c.unread && c.id !== S.cur && inFolder(c, f)).length;
+  return S.chats.filter((c) => (c.unread || c.unread_mark) && !isMuted(c) && c.id !== S.cur && inFolder(c, f)).length;
+}
+
+// ------------------------------------------------------------------ список чатов: закреплённые, без звука, архив, папки Telegram
+
+const chatOf = (cid) => S.chats.find((x) => x.id === cid) || null;
+const isMuted = (c) => !!c && (c.muted_until || 0) * 1000 > Date.now();
+const tgRule = (fid) => {
+  const n = String(fid).startsWith('tg:') ? String(fid).slice(3) : null;
+  return n === null ? null : (S.tgFolders.find((f) => String(f.id) === n) || null);
+};
+function inTgFolder(c, r) {
+  if (r.exclude.includes(c.id)) return false;
+  if (r.pinned.includes(c.id) || r.include.includes(c.id)) return true;
+  const type = c.kind === 'private' ? (c.contact ? 'contacts' : 'non_contacts') : c.kind === 'group' ? 'groups' : 'broadcasts';
+  if (!r[type]) return false;
+  if (r.exclude_muted && isMuted(c)) return false;
+  if (r.exclude_read && !(c.unread || c.unread_mark || c.id === S.cur)) return false; // открытый не уходит, пока открыт
+  if (r.exclude_archived && c.archived) return false;
+  return true;
+}
+function folderTabs() {
+  const tabs = FOLDERS.map(([id, name, ic]) => ({ id, name, icon: ICON[ic] }));
+  for (const f of S.tgFolders) {
+    tabs.push({ id: 'tg:' + f.id, name: f.title, icon: f.emoticon ? `<span class="femo">${esc(f.emoticon)}</span>` : ICON.folder });
+  }
+  if (S.chats.some((c) => c.archived)) tabs.push({ id: 'archive', name: 'Архив', icon: ICON.archive });
+  return tabs;
+}
+function fixFilter() {
+  if (!folderTabs().some((t) => t.id === S.filter)) S.filter = 'all';
+}
+function pinnedHere(c, f) {
+  const r = tgRule(f);
+  return r ? r.pinned.includes(c.id) : !!c.pinned && !String(f).startsWith('tg:');
+}
+function sortForTab(items, f) {
+  const r = tgRule(f);
+  if (r) {
+    const first = r.pinned.map((id) => items.find((c) => c.id === id)).filter(Boolean);
+    return [...first, ...items.filter((c) => !r.pinned.includes(c.id))];
+  }
+  return [...items.filter((c) => c.pinned), ...items.filter((c) => !c.pinned)];
+}
+function renderFtabs() {
+  const el = $('#chat-filter');
+  if (el) el.innerHTML = folderTabs().map((t) => `<button data-act="folder" data-v="${esc(t.id)}" class="${S.filter === t.id ? 'on' : ''}">${esc(t.name)}</button>`).join('');
+}
+function onChatFlags(ev) {
+  const c = chatOf(ev.chat_id);
+  if (c) Object.assign(c, ev.flags || {});
+  fixFilter();
+  renderFtabs();
+  renderChatList();
+  renderNav();
+  if (S.cur === ev.chat_id && S.view) renderChatHead();
 }
 
 function renderNav() {
@@ -1126,9 +1188,9 @@ function renderNav() {
   const n = attention();
   const onChats = S.page === 'chats' && !S.loginShown;
   $('#nav').innerHTML = `<button class="rail-btn menu" data-act="drawer" title="Меню" aria-label="Меню">${ICON.menu}</button>`
-    + FOLDERS.map(([id, name, ic]) => {
+    + folderTabs().map(({ id, name, icon }) => {
       const k = folderCount(id);
-      return `<a href="#chats" class="rail-btn ${onChats && S.filter === id ? 'on' : ''}" data-act="folder" data-v="${id}">${ICON[ic]}<span>${name}</span>${k ? `<b class="nbadge ${id === 'needs' ? 'warn' : ''}">${k > 99 ? '99+' : k}</b>` : ''}</a>`;
+      return `<a href="#chats" class="rail-btn ${onChats && S.filter === id ? 'on' : ''}" data-act="folder" data-v="${esc(id)}">${icon}<span>${esc(name)}</span>${k ? `<b class="nbadge ${id === 'needs' ? 'warn' : ''}">${k > 99 ? '99+' : k}</b>` : ''}</a>`;
     }).join('')
     + '<span class="spacer"></span>'
     + limitsRail()
@@ -1186,7 +1248,7 @@ function renderChatsPage() {
         <button class="iconbtn menu-btn" data-act="drawer" aria-label="Меню" title="Меню">${ICON.menu}</button>
         <label class="search">${ICON.search}<input id="chat-q" type="search" placeholder="Поиск" value="${esc(S.q)}" autocomplete="off"></label>
       </div>
-      <div class="ftabs" id="chat-filter">${FOLDERS.map(([k, n]) => `<button data-act="folder" data-v="${k}" class="${S.filter === k ? 'on' : ''}">${n}</button>`).join('')}</div>
+      <div class="ftabs" id="chat-filter">${folderTabs().map((t) => `<button data-act="folder" data-v="${esc(t.id)}" class="${S.filter === t.id ? 'on' : ''}">${esc(t.name)}</button>`).join('')}</div>
       <div id="clist-status" class="clist-status"></div>
       <div class="clist-items" id="clist"></div>
     </aside>
@@ -1203,7 +1265,10 @@ async function loadChats() {
   try {
     const r = await api('/api/chats');
     S.chats = r.chats;
+    S.tgFolders = r.folders || [];
     S.chatsLoaded = true;
+    fixFilter();
+    renderFtabs();
   } catch (e) { toast(e.message, 'err'); }
   renderChatList();
   renderNav();
@@ -1224,25 +1289,30 @@ function renderChatList() {
     return;
   }
   const q = S.q.trim().toLowerCase();
-  const items = S.chats.filter((c) => (!q || c.name.toLowerCase().includes(q)) && inFolder(c, S.filter));
+  const items = sortForTab(S.chats.filter((c) => (!q || c.name.toLowerCase().includes(q)) && inFolder(c, S.filter)), S.filter);
   if (q.length >= 3) searchMessages(q);
   else S.msgHits = null;
   if (q.length >= 2) searchGlobal(q);
   else S.globHits = null;
   if (!items.length && !(q.length >= 3)) {
     const empty = { on: 'Yukogram пока не включён ни в одном чате. Открой чат и выбери «Подсказки» или «Авто».',
-      needs: 'Сейчас Yukogram никого к тебе не зовёт.' };
+      needs: 'Сейчас Yukogram никого к тебе не зовёт.', archive: 'В архиве пусто.' };
+    if (S.filter.startsWith('tg:')) empty[S.filter] = 'В этой папке сейчас пусто.';
     el.innerHTML = `<div class="empty-list">${!q && empty[S.filter] ? empty[S.filter] : 'Ничего не нашлось.'}</div>`;
     return;
   }
   const html = items.map((c) => {
     const flag = c.flag ? `<i class="flag ${c.flag}" title="${FLAG_TITLE[c.flag]}"></i>` : '';
-    const unread = c.unread && S.cur !== c.id ? `<b class="unread">${c.unread > 99 ? '99+' : c.unread}</b>` : '';
+    const muted = isMuted(c);
+    const unread = S.cur === c.id ? ''
+      : c.unread ? `<b class="unread${muted ? ' muted' : ''}">${c.unread > 99 ? '99+' : c.unread}</b>`
+      : c.unread_mark ? '<b class="unread mark" title="Помечен непрочитанным"></b>'
+      : pinnedHere(c, S.filter) ? `<span class="cpin" title="Закреплён">${ICON.pin}</span>` : '';
     const last = isTyping(c.id) ? '<span class="typing">печатает…</span>'
       : `${c.last_out ? '<span class="you">Ты: </span>' : ''}${esc(c.last || '')}`;
     return `<div class="citem ${S.cur === c.id ? 'on' : ''}" data-act="open-chat" data-id="${esc(c.id)}" role="button" tabindex="0">
       ${avatar(c.name, c.id, c.mode)}
-      <div class="cbody"><div class="cline"><span class="cname">${c.kind === 'channel' ? `<span class="gicon">${ICON.megaphone}</span>` : c.kind === 'group' ? `<span class="gicon">${ICON.group}</span>` : ''}${esc(c.name)}${c.star ? '<span class="cstar" title="Важный чат">★</span>' : ''}</span><span class="ctime">${listTime(c.t)}</span></div>
+      <div class="cbody"><div class="cline"><span class="cname">${c.kind === 'channel' ? `<span class="gicon">${ICON.megaphone}</span>` : c.kind === 'group' ? `<span class="gicon">${ICON.group}</span>` : ''}${esc(c.name)}${c.star ? '<span class="cstar" title="Важный чат">★</span>' : ''}${muted ? '<span class="cmute" title="Без звука">🔕</span>' : ''}</span><span class="ctime">${listTime(c.t)}</span></div>
       <div class="cline"><span class="clast">${last}</span><span class="cflags">${flag}${unread}</span></div></div>
     </div>`;
   }).join('') + (q.length >= 2 ? `<div class="hits" id="glob-hits">${globHtml()}</div>` : '')
@@ -2072,7 +2142,7 @@ function renderChatHead() {
   el.innerHTML = `<div class="chead-row">
       <button class="iconbtn back" data-act="close-chat" aria-label="Назад к чатам">${ICON.back}</button>
       <button class="chead-who" data-act="profile" data-id="${esc(c.id)}" title="Профиль">${avatar(c.name, c.id)}
-      <div class="ctitle-wrap"><div class="ctitle">${esc(c.name)}${repChip(repOf(entityOfChat(c)))}</div><div class="csub" id="csub">${chatSub(c)}</div></div></button>
+      <div class="ctitle-wrap"><div class="ctitle">${esc(c.name)}${isMuted(chatOf(c.id)) ? '<span class="cmute" title="Без звука">🔕</span>' : ''}${repChip(repOf(entityOfChat(c)))}</div><div class="csub" id="csub">${chatSub(c)}</div></div></button>
       <span class="spacer"></span>
       <button class="iconbtn" data-act="chat-search" title="Поиск в этом чате" aria-label="Поиск в чате">${ICON.search}</button>
       ${dv ? `<div class="seg seg-sm" role="group" aria-label="Что делает Yukogram в этом чате" title="${esc(modeHint(c.mode, c.tone))}">${MODES.map((m) => `<button data-act="set-mode" data-v="${m.id}" aria-pressed="${c.mode === m.id}" class="${c.mode === m.id ? 'on ' + m.id : ''}">${m.name}</button>`).join('')}</div>
@@ -2520,8 +2590,9 @@ function onMessage(ev) {
     c.last_out = m.out;
     c.t = m.t;
     if (!m.out && S.cur !== c.id) c.unread = (c.unread || 0) + 1;
-    S.chats = [c, ...S.chats.filter((x) => x !== c)];
+    if (!c.pinned) S.chats = [c, ...S.chats.filter((x) => x !== c)];
     renderChatList();
+    if (c.archived) scheduleReloadChats();
   } else if (S.chatsLoaded) {
     scheduleReloadChats();
   }
@@ -4066,7 +4137,7 @@ const ACT = {
   folder: (a) => {
     S.filter = a.dataset.v;
     if (S.page !== 'chats') { location.hash = '#chats'; return; }
-    $$('#chat-filter button').forEach((b) => b.classList.toggle('on', b.dataset.v === S.filter));
+    renderFtabs();
     renderNav();
     renderChatList();
   },
