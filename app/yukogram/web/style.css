@@ -1474,3 +1474,16 @@ body.send-dragging::after { content: "Отпусти — отправлю в э�
 .btn.danger-fill { background: var(--red); color: #fff; border-color: transparent; }
 .btn.danger-fill:hover { background: var(--red); filter: brightness(1.08); }
 @media (max-width: 600px) { .ask-panel { width: min(440px, calc(100vw - 32px)); height: auto; border-radius: 14px; } }
+
+/* ---- новая группа и канал ---- */
+.new-panel { width: min(480px, calc(100vw - 32px)); height: auto; max-height: min(calc(100vh / var(--zoom, 1) - 48px), 720px); }
+.new-sub { font-size: 13px; color: var(--muted); font-weight: 600; }
+.new-people { max-height: 320px; overflow: auto; display: grid; gap: 2px; align-content: start; }
+.new-person { display: flex; align-items: center; gap: 12px; padding: 6px 8px; border-radius: 10px; cursor: pointer; }
+.new-person:hover { background: var(--panel-2); }
+.new-person .ava { width: 32px; height: 32px; flex: none; font-size: 13px; }
+.new-person span:not(.ava) { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.new-empty { margin: 8px 0; text-align: center; }
+.new-count { color: var(--muted); font-size: 13px; }
+.ctx-item.ic { flex-direction: row; align-items: center; gap: 10px; }
+.ctx-item.ic svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }

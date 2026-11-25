@@ -53,6 +53,7 @@ const ICON = {
   more: '<svg viewBox="0 0 24 24"><path d="M12 5.5h.01M12 12h.01M12 18.5h.01"/></svg>',
   menu: '<svg viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h16"/></svg>',
   user: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.8 20c.8-3.8 3.6-5.9 7.2-5.9s6.4 2.1 7.2 5.9"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
   group: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5c.6-3.3 3-5.2 6-5.2s5.4 1.9 6 5.2"/><circle cx="16.8" cy="9.5" r="2.5"/><path d="M16.5 14.4c2.3.2 4 1.8 4.5 4.6"/></svg>',
   spark: '<svg viewBox="0 0 24 24"><path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9-1.9 5.1-1.9-5.1-5.1-1.9 5.1-1.9z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg>',
   bell: '<svg viewBox="0 0 24 24"><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 2h-14z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg>',
@@ -1248,6 +1249,7 @@ function renderChatsPage() {
       <div class="clist-head">
         <button class="iconbtn menu-btn" data-act="drawer" aria-label="Меню" title="Меню">${ICON.menu}</button>
         <label class="search">${ICON.search}<input id="chat-q" type="search" placeholder="Поиск" value="${esc(S.q)}" autocomplete="off"></label>
+        <button class="iconbtn" data-act="new-menu" title="Новая группа или канал" aria-label="Создать группу или канал">${ICON.plus}</button>
       </div>
       <div class="ftabs" id="chat-filter">${folderTabs().map((t) => `<button data-act="folder" data-v="${esc(t.id)}" class="${S.filter === t.id ? 'on' : ''}">${esc(t.name)}</button>`).join('')}</div>
       <div id="clist-status" class="clist-status"></div>
@@ -2915,6 +2917,111 @@ document.addEventListener('contextmenu', (e) => {
   if (!el) return;
   e.preventDefault();
   openChatMenu(el.dataset.id, e.clientX, e.clientY, 'list');
+});
+
+// ------------------------------------------------------------------ новая группа и канал
+
+function newChatPeople() {
+  const nc = S.newChat, q = nc.q.trim().toLowerCase();
+  const all = S.chats.filter((c) => c.kind === 'private');
+  const list = q ? all.filter((c) => String(c.name || '').toLowerCase().includes(q)) : all;
+  if (!list.length) return `<p class="new-empty muted">${all.length ? 'Никого не нашлось' : 'Личных чатов нет — звать некого'}</p>`;
+  return list.map((c) => `<label class="new-person"><input type="checkbox" data-new-pick="${esc(c.id)}" ${nc.sel.has(c.id) ? 'checked' : ''}>${avatar(c.name, c.id)}<span>${esc(c.name)}</span></label>`).join('');
+}
+function newChatCanCreate() {
+  const nc = S.newChat;
+  return !!(nc && !nc.busy && nc.title.trim() && (nc.kind === 'channel' || nc.sel.size));
+}
+function newChatCount() {
+  const nc = S.newChat;
+  if (nc.busy) return 'Создаю…';
+  if (nc.kind === 'channel') return '';
+  return nc.sel.size ? `Выбрано: ${nc.sel.size}` : 'Выбери хотя бы одного';
+}
+function syncNewChat() {
+  const nc = S.newChat;
+  if (!nc) return;
+  const b = $('#new-create'), c = $('#new-count');
+  if (b) b.disabled = !newChatCanCreate();
+  if (c) c.textContent = newChatCount();
+}
+function openNewChat(kind) {
+  S.newChat = { kind, title: '', about: '', q: '', sel: new Set(), busy: false };
+  renderNewChat();
+}
+function renderNewChat() {
+  const nc = S.newChat;
+  if (!nc) return;
+  const g = nc.kind === 'group';
+  const title = g ? 'Новая группа' : 'Новый канал';
+  const m = modalHost('newmodal');
+  m.innerHTML = `<div class="sm-back" data-act="new-close"></div>
+    <div class="sm-panel new-panel" role="dialog" aria-label="${title}">
+      <header class="sm-head"><b>${title}</b><span class="spacer"></span>
+        <button class="iconbtn" data-act="new-close" aria-label="Закрыть">${ICON.close}</button></header>
+      <div class="sheet-body">
+        <input class="inp" id="new-title" maxlength="128" placeholder="${g ? 'Название группы' : 'Название канала'}" aria-label="${g ? 'Название группы' : 'Название канала'}" autocomplete="off" value="${esc(nc.title)}">
+        ${g ? `<b class="new-sub">Участники</b>
+          <label class="search">${ICON.search}<input id="new-q" type="search" placeholder="Найти по имени" autocomplete="off" value="${esc(nc.q)}"></label>
+          <div class="new-people" id="new-people">${newChatPeople()}</div>`
+        : `<textarea class="inp" id="new-about" rows="3" maxlength="255" placeholder="Описание (необязательно)" aria-label="Описание">${esc(nc.about)}</textarea>`}
+      </div>
+      <footer class="sheet-foot"><span class="new-count" id="new-count">${esc(newChatCount())}</span><span class="spacer"></span>
+        <button class="btn ghost" data-act="new-close">Отмена</button>
+        <button class="btn primary" id="new-create" data-act="new-create" ${newChatCanCreate() ? '' : 'disabled'}>Создать</button></footer>
+    </div>`;
+  $('#new-title')?.focus();
+}
+function closeNewChat() {
+  S.newChat = null;
+  closeModal($('#newmodal'));
+}
+async function newChatCreate() {
+  const nc = S.newChat;
+  if (!nc || !newChatCanCreate()) return;
+  nc.busy = true;
+  syncNewChat();
+  try {
+    const r = await api('/api/new_chat', { kind: nc.kind, title: nc.title.trim(), about: nc.about, members: [...nc.sel] });
+    closeNewChat();
+    await loadChats();
+    openChat(r.chat.id);
+    toast(nc.kind === 'group' ? `Группа «${r.chat.name}» создана` : `Канал «${r.chat.name}» создан`);
+    if (r.missing?.length) toast(`Не добавились: ${r.missing.join(', ')} — у них в настройках запрещено приглашать их в группы, либо Telegram просит подождать`, '', 9000);
+  } catch (e) {
+    if (S.newChat === nc) { nc.busy = false; syncNewChat(); }
+    toast(e.message, 'err');
+  }
+}
+Object.assign(ACT, {
+  'new-menu': (a) => {
+    if ($('#ctxmenu')) { closeMenu(); return; }
+    if (S.state.tg.state !== 'ready') { toast('Сначала подключи Telegram в настройках'); return; }
+    const r = a.getBoundingClientRect();
+    popMenu(r.left, r.bottom + 4, `<button class="ctx-item ic" role="menuitem" data-act="new-chat" data-v="group">${ICON.group}<span>Новая группа</span></button>
+      <button class="ctx-item ic" role="menuitem" data-act="new-chat" data-v="channel">${ICON.megaphone}<span>Новый канал</span></button>`);
+  },
+  'new-chat': (a) => { closeMenu(); openNewChat(a.dataset.v === 'channel' ? 'channel' : 'group'); },
+  'new-close': () => closeNewChat(),
+  'new-create': () => newChatCreate(),
+});
+document.addEventListener('input', (e) => {
+  const nc = S.newChat, t = e.target;
+  if (!nc) return;
+  if (t.id === 'new-title') { nc.title = t.value; syncNewChat(); }
+  else if (t.id === 'new-about') nc.about = t.value;
+  else if (t.id === 'new-q') { nc.q = t.value; const p = $('#new-people'); if (p) p.innerHTML = newChatPeople(); }
+});
+document.addEventListener('change', (e) => {
+  const nc = S.newChat, id = e.target.dataset?.newPick;
+  if (!nc || id === undefined) return;
+  if (e.target.checked) nc.sel.add(id); else nc.sel.delete(id);
+  syncNewChat();
+});
+document.addEventListener('keydown', (e) => {
+  if (!S.newChat || !$('#newmodal:not(.closing)')) return;
+  if (e.key === 'Escape' && !$('#ctxmenu')) { e.preventDefault(); closeNewChat(); }
+  else if (e.key === 'Enter' && e.target.id === 'new-title' && !e.isComposing) { e.preventDefault(); newChatCreate(); }
 });
 
 // ------------------------------------------------------------------ собеседник
