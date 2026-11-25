@@ -1,6 +1,6 @@
 # Защита (Yukogram 2.3.0) — план реализации
 
-> Вышла как Yukogram 2.4.0 (версии 2.3.0 и 2.3.1 успел выпустить другой поток работ).
+> Вышла как Yukogram 2.5.0 (версии 2.3.0 и 2.3.1 успел выпустить другой поток работ).
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

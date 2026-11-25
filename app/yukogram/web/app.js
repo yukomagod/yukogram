@@ -18,7 +18,7 @@ const store = {
 const S = {
   state: null,
   page: 'chats', sub: '',
-  chats: [], chatsLoaded: false, filter: 'all', q: '',
+  chats: [], chatsLoaded: false, tgFolders: [], filter: 'all', q: '',
   cur: null, view: null, lastDay: '', editing: null, sending: false,
   style: null, learnPick: null, learnSel: new Set(), learnLimit: 0, ask: null, replyTo: {},
   journal: null, jfilter: 'all', prompts: {}, promptOpen: null,
@@ -52,8 +52,10 @@ const ICON = {
   back: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
   person: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.6"/><path d="M4.8 20c.8-3.8 3.6-5.9 7.2-5.9s6.4 2.1 7.2 5.9"/></svg>',
   close: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>',
+  more: '<svg viewBox="0 0 24 24"><path d="M12 5.5h.01M12 12h.01M12 18.5h.01"/></svg>',
   menu: '<svg viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h16"/></svg>',
   user: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.8 20c.8-3.8 3.6-5.9 7.2-5.9s6.4 2.1 7.2 5.9"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
   group: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5c.6-3.3 3-5.2 6-5.2s5.4 1.9 6 5.2"/><circle cx="16.8" cy="9.5" r="2.5"/><path d="M16.5 14.4c2.3.2 4 1.8 4.5 4.6"/></svg>',
   spark: '<svg viewBox="0 0 24 24"><path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9-1.9 5.1-1.9-5.1-5.1-1.9 5.1-1.9z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg>',
   bell: '<svg viewBox="0 0 24 24"><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 2h-14z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg>',
@@ -79,6 +81,8 @@ const ICON = {
   chart: '<svg viewBox="0 0 24 24"><path d="M4 20V4M4 20h16"/><path d="M8 16v-4M12 16V8M16 16v-6"/></svg>',
   brief: '<svg viewBox="0 0 24 24"><path d="M5 6h14M5 10h14M5 14h9M5 18h6"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M14.5 3.5l6 6-3 1.5-3.5 3.5.5 4-2 1-3.5-3.5L5 20.5 3.5 19l4.5-4L4.5 11.5l1-2 4 .5L13 6.5z"/></svg>',
+  folder: '<svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 012-2h4l2 2.5h7a2 2 0 012 2v7.5a2 2 0 01-2 2h-13a2 2 0 01-2-2z"/></svg>',
+  archive: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4.5" rx="1"/><path d="M5 8.5V18a2 2 0 002 2h10a2 2 0 002-2V8.5M9.5 12.5h5"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/><path d="M10 11v5.5M14 11v5.5"/></svg>',
   swords: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 17.5L3 6V3h3l11.5 11.5"/><path d="M13 19l6-6M16 16l4 4M19 21l2-2"/><path d="M14.5 6.5L18 3h3v3l-3.5 3.5M5 14l4 4M7 17l-3 3M3 19l2 2"/></svg>',
   guard: '<svg viewBox="0 0 24 24"><path d="M12 2.8l7.6 3v5.7c0 4.7-3.2 8.4-7.6 9.7-4.4-1.3-7.6-5-7.6-9.7V5.8z"/><rect x="9" y="11" width="6" height="4.8" rx="1.2"/><path d="M10.3 11V9.7a1.7 1.7 0 0 1 3.4 0V11"/></svg>',
@@ -237,6 +241,8 @@ function onEvent(ev) {
     case 'state': setState(ev.state); break;
     case 'tg': onTg(ev.status); break;
     case 'message': onMessage(ev); break;
+    case 'chat_flags': onChatFlags(ev); break;
+    case 'chats_changed': scheduleReloadChats(); break;
     case 'upload': onUpload(ev); break;
     case 'upload_done': onUploadDone(ev); break;
     case 'live': onLive(ev); break;
@@ -1563,26 +1569,96 @@ function wipeLoginCode() {
 const FOLDERS = [['all', 'Все чаты', 'chat'], ['private', 'Личные', 'user'], ['group', 'Группы', 'group'],
   ['channel', 'Каналы', 'megaphone'], ['on', 'Yukogram', 'spark'], ['needs', 'Нужен ты', 'bell']];
 function inFolder(c, f) {
+  if (f === 'archive') return !!c.archived;
+  if (f.startsWith('tg:')) { const r = tgRule(f); return r ? inTgFolder(c, r) : false; }
+  if (f === 'on') return c.mode !== 'off';
+  if (f === 'needs') return c.flag === 'needs' || c.flag === 'suggest';
+  if (c.archived) return false;
   if (f === 'private') return c.kind === 'private';
   if (f === 'group') return c.kind === 'group';
   if (f === 'channel') return c.kind === 'channel';
-  if (f === 'on') return c.mode !== 'off';
-  if (f === 'needs') return c.flag === 'needs' || c.flag === 'suggest';
   return true;
 }
 function folderCount(f) {
   if (f === 'needs') return S.chats.filter((c) => c.id !== S.cur && inFolder(c, f)).length;
-  return S.chats.filter((c) => c.unread && c.id !== S.cur && inFolder(c, f)).length;
+  return S.chats.filter((c) => (c.unread || c.unread_mark) && !isMuted(c) && c.id !== S.cur && inFolder(c, f)).length;
 }
+
+// ------------------------------------------------------------------ список чатов: закреплённые, без звука, архив, папки Telegram
+
+const chatOf = (cid) => S.chats.find((x) => x.id === cid) || null;
+const isMuted = (c) => !!c && (c.muted_until || 0) * 1000 > Date.now();
+const tgRule = (fid) => {
+  const n = String(fid).startsWith('tg:') ? String(fid).slice(3) : null;
+  return n === null ? null : (S.tgFolders.find((f) => String(f.id) === n) || null);
+};
+function inTgFolder(c, r) {
+  if (r.exclude.includes(c.id)) return false;
+  if (r.pinned.includes(c.id) || r.include.includes(c.id)) return true;
+  const type = c.kind === 'private' ? (c.contact ? 'contacts' : 'non_contacts') : c.kind === 'group' ? 'groups' : 'broadcasts';
+  if (!r[type]) return false;
+  if (r.exclude_muted && isMuted(c)) return false;
+  if (r.exclude_read && !(c.unread || c.unread_mark || c.id === S.cur)) return false; // открытый не уходит, пока открыт
+  if (r.exclude_archived && c.archived) return false;
+  return true;
+}
+function folderTabs() {
+  const tabs = FOLDERS.map(([id, name, ic]) => ({ id, name, icon: ICON[ic] }));
+  for (const f of S.tgFolders) {
+    tabs.push({ id: 'tg:' + f.id, name: f.title, icon: f.emoticon ? `<span class="femo">${esc(f.emoticon)}</span>` : ICON.folder });
+  }
+  if (S.chats.some((c) => c.archived)) tabs.push({ id: 'archive', name: 'Архив', icon: ICON.archive });
+  return tabs;
+}
+function fixFilter() {
+  if (!folderTabs().some((t) => t.id === S.filter)) S.filter = 'all';
+}
+function pinnedHere(c, f) {
+  const r = tgRule(f);
+  return r ? r.pinned.includes(c.id) : !!c.pinned && !String(f).startsWith('tg:');
+}
+function sortForTab(items, f) {
+  const r = tgRule(f);
+  if (r) {
+    const first = r.pinned.map((id) => items.find((c) => c.id === id)).filter(Boolean);
+    return [...first, ...items.filter((c) => !r.pinned.includes(c.id))];
+  }
+  return [...items.filter((c) => c.pinned), ...items.filter((c) => !c.pinned)];
+}
+function renderFtabs() {
+  const el = $('#chat-filter');
+  if (el) el.innerHTML = folderTabs().map((t) => `<button data-act="folder" data-v="${esc(t.id)}" class="${S.filter === t.id ? 'on' : ''}">${esc(t.name)}</button>`).join('');
+}
+function onChatFlags(ev) {
+  const c = chatOf(ev.chat_id);
+  if (c) {
+    const newlyPinned = ev.flags?.pinned === true && !c.pinned;
+    Object.assign(c, ev.flags || {});
+    if (newlyPinned) S.chats = [c, ...S.chats.filter((x) => x !== c)]; // закрепили на телефоне — наверх, как здесь
+  }
+  if (S.cur === ev.chat_id) chatFlagsHead = true;
+  if (chatFlagsFrame) return; // пачка событий (папка с 30 чатами) — одна перерисовка на кадр
+  chatFlagsFrame = requestAnimationFrame(() => {
+    chatFlagsFrame = 0;
+    fixFilter();
+    renderFtabs();
+    renderChatList();
+    renderNav();
+    if (chatFlagsHead && S.view) renderChatHead();
+    chatFlagsHead = false;
+  });
+}
+let chatFlagsFrame = 0;
+let chatFlagsHead = false;
 
 function renderNav() {
   if (!S.state) return;
   const n = attention();
   const onChats = S.page === 'chats' && !S.loginShown;
   $('#nav').innerHTML = `<button class="rail-btn menu" data-act="drawer" title="Меню" aria-label="Меню">${ICON.menu}</button>`
-    + FOLDERS.map(([id, name, ic]) => {
+    + folderTabs().map(({ id, name, icon }) => {
       const k = folderCount(id);
-      return `<a href="#chats" class="rail-btn ${onChats && S.filter === id ? 'on' : ''}" data-act="folder" data-v="${id}">${ICON[ic]}<span>${name}</span>${k ? `<b class="nbadge ${id === 'needs' ? 'warn' : ''}">${k > 99 ? '99+' : k}</b>` : ''}</a>`;
+      return `<a href="#chats" class="rail-btn ${onChats && S.filter === id ? 'on' : ''}" data-act="folder" data-v="${esc(id)}">${icon}<span>${esc(name)}</span>${k ? `<b class="nbadge ${id === 'needs' ? 'warn' : ''}">${k > 99 ? '99+' : k}</b>` : ''}</a>`;
     }).join('')
     + '<span class="spacer"></span>'
     + limitsRail()
@@ -1639,8 +1715,9 @@ function renderChatsPage() {
       <div class="clist-head">
         <button class="iconbtn menu-btn" data-act="drawer" aria-label="Меню" title="Меню">${ICON.menu}</button>
         <label class="search">${ICON.search}<input id="chat-q" type="search" placeholder="Поиск" value="${esc(S.q)}" autocomplete="off"></label>
+        <button class="iconbtn" data-act="new-menu" title="Новая группа или канал" aria-label="Создать группу или канал">${ICON.plus}</button>
       </div>
-      <div class="ftabs" id="chat-filter">${FOLDERS.map(([k, n]) => `<button data-act="folder" data-v="${k}" class="${S.filter === k ? 'on' : ''}">${n}</button>`).join('')}</div>
+      <div class="ftabs" id="chat-filter">${folderTabs().map((t) => `<button data-act="folder" data-v="${esc(t.id)}" class="${S.filter === t.id ? 'on' : ''}">${esc(t.name)}</button>`).join('')}</div>
       <div id="clist-status" class="clist-status"></div>
       <div class="clist-items" id="clist"></div>
     </aside>
@@ -1657,12 +1734,16 @@ async function loadChats() {
   try {
     const r = await api('/api/chats');
     S.chats = r.chats;
+    S.tgFolders = r.folders || [];
     S.chatsLoaded = true;
+    fixFilter();
+    renderFtabs();
   } catch (e) { toast(e.message, 'err'); }
   renderChatList();
   renderNav();
 }
 let reloadChatsTimer = 0;
+let archReloadAt = 0;
 function scheduleReloadChats() { clearTimeout(reloadChatsTimer); reloadChatsTimer = setTimeout(loadChats, 1500); }
 
 function renderChatList() {
@@ -1678,25 +1759,30 @@ function renderChatList() {
     return;
   }
   const q = S.q.trim().toLowerCase();
-  const items = S.chats.filter((c) => (!q || c.name.toLowerCase().includes(q)) && inFolder(c, S.filter));
+  const items = sortForTab(S.chats.filter((c) => (!q || c.name.toLowerCase().includes(q)) && inFolder(c, S.filter)), S.filter);
   if (q.length >= 3) searchMessages(q);
   else S.msgHits = null;
   if (q.length >= 2) searchGlobal(q);
   else S.globHits = null;
   if (!items.length && !(q.length >= 3)) {
     const empty = { on: 'Yukogram пока не включён ни в одном чате. Открой чат и выбери «Подсказки» или «Авто».',
-      needs: 'Сейчас Yukogram никого к тебе не зовёт.' };
+      needs: 'Сейчас Yukogram никого к тебе не зовёт.', archive: 'В архиве пусто.' };
+    if (S.filter.startsWith('tg:')) empty[S.filter] = 'В этой папке сейчас пусто.';
     el.innerHTML = `<div class="empty-list">${!q && empty[S.filter] ? empty[S.filter] : 'Ничего не нашлось.'}</div>`;
     return;
   }
   const html = items.map((c) => {
     const flag = c.flag ? `<i class="flag ${c.flag}" title="${FLAG_TITLE[c.flag]}"></i>` : '';
-    const unread = c.unread && S.cur !== c.id ? `<b class="unread">${c.unread > 99 ? '99+' : c.unread}</b>` : '';
+    const muted = isMuted(c);
+    const unread = S.cur === c.id ? ''
+      : c.unread ? `<b class="unread${muted ? ' muted' : ''}">${c.unread > 99 ? '99+' : c.unread}</b>`
+      : c.unread_mark ? '<b class="unread mark" title="Помечен непрочитанным"></b>'
+      : pinnedHere(c, S.filter) ? `<span class="cpin" title="Закреплён">${ICON.pin}</span>` : '';
     const last = isTyping(c.id) ? '<span class="typing">печатает…</span>'
       : `${c.last_out ? '<span class="you">Ты: </span>' : ''}${esc(c.last || '')}`;
     return `<div class="citem ${S.cur === c.id ? 'on' : ''}" data-act="open-chat" data-id="${esc(c.id)}" role="button" tabindex="0">
       ${avatar(c.name, c.id, c.mode)}
-      <div class="cbody"><div class="cline"><span class="cname">${c.kind === 'channel' ? `<span class="gicon">${ICON.megaphone}</span>` : c.kind === 'group' ? `<span class="gicon">${ICON.group}</span>` : ''}${esc(c.name)}${c.star ? '<span class="cstar" title="Важный чат">★</span>' : ''}</span><span class="ctime">${listTime(c.t)}</span></div>
+      <div class="cbody"><div class="cline"><span class="cname">${c.kind === 'channel' ? `<span class="gicon">${ICON.megaphone}</span>` : c.kind === 'group' ? `<span class="gicon">${ICON.group}</span>` : ''}${esc(c.name)}${c.star ? '<span class="cstar" title="Важный чат">★</span>' : ''}${muted ? '<span class="cmute" title="Без звука">🔕</span>' : ''}</span><span class="ctime">${listTime(c.t)}</span></div>
       <div class="cline"><span class="clast">${last}</span><span class="cflags">${flag}${unread}</span></div></div>
     </div>`;
   }).join('') + (q.length >= 2 ? `<div class="hits" id="glob-hits">${globHtml()}</div>` : '')
@@ -2526,7 +2612,7 @@ function renderChatHead() {
   el.innerHTML = `<div class="chead-row">
       <button class="iconbtn back" data-act="close-chat" aria-label="Назад к чатам">${ICON.back}</button>
       <button class="chead-who" data-act="profile" data-id="${esc(c.id)}" title="Профиль">${avatar(c.name, c.id)}
-      <div class="ctitle-wrap"><div class="ctitle">${esc(c.name)}${repChip(repOf(entityOfChat(c)))}</div><div class="csub" id="csub">${chatSub(c)}</div></div></button>
+      <div class="ctitle-wrap"><div class="ctitle">${esc(c.name)}${isMuted(chatOf(c.id)) ? '<span class="cmute" title="Без звука">🔕</span>' : ''}${repChip(repOf(entityOfChat(c)))}</div><div class="csub" id="csub">${chatSub(c)}</div></div></button>
       <span class="spacer"></span>
       <button class="iconbtn" data-act="chat-search" title="Поиск в этом чате" aria-label="Поиск в чате">${ICON.search}</button>
       ${dv ? `<div class="seg seg-sm" role="group" aria-label="Что делает Yukogram в этом чате" title="${esc(modeHint(c.mode, c.tone))}">${MODES.map((m) => `<button data-act="set-mode" data-v="${m.id}" aria-pressed="${c.mode === m.id}" class="${c.mode === m.id ? 'on ' + m.id : ''}">${m.name}</button>`).join('')}</div>
@@ -2537,6 +2623,7 @@ function renderChatHead() {
       ${S.state.settings.ghost ? `<button class="iconbtn" data-act="mark-read" title="Отметить прочитанным (в режиме призрака Yukogram сам не отмечает)" aria-label="Прочитать">${ICON.eye}</button>` : ''}
       ${dv ? `<button class="iconbtn pbtn" id="pbtn" data-act="person-toggle" aria-controls="person" aria-expanded="false"
           title="Собеседник: какой это человек, его портрет и то, как он пишет">${ICON.person}</button>` : ''}
+      <button class="iconbtn" data-act="chat-menu" title="Ещё" aria-label="Действия с чатом">${ICON.more}</button>
     </div>
     ${S.csearch ? `<div class="csearch"><span class="search">${ICON.search}<input id="csearch-q" placeholder="Поиск в этом чате" value="${esc(S.csearch.q)}" autocomplete="off"></span><button class="iconbtn" data-act="chat-search" aria-label="Закрыть поиск">${ICON.close}</button></div>
       <div class="csearch-list" id="csearch-list">${csearchHtml()}</div>` : ''}`;
@@ -2974,8 +3061,12 @@ function onMessage(ev) {
     c.last_out = m.out;
     c.t = m.t;
     if (!m.out && S.cur !== c.id) c.unread = (c.unread || 0) + 1;
-    S.chats = [c, ...S.chats.filter((x) => x !== c)];
+    if (!c.pinned) S.chats = [c, ...S.chats.filter((x) => x !== c)];
     renderChatList();
+    if (c.archived && !isMuted(c) && !m.out && Date.now() - archReloadAt > 30000) {
+      archReloadAt = Date.now(); // в архиве шумят заглушённые — список не перегружаем чаще раза в 30 с
+      scheduleReloadChats();
+    }
   } else if (S.chatsLoaded) {
     scheduleReloadChats();
   }
@@ -3097,6 +3188,303 @@ async function setChatField(field, value) {
     if (value === 'auto') toast('Авто включено: Yukogram будет отвечать в этом чате сам. Пока идёт отсчёт, ответ можно отменить.');
   }
 }
+
+// ------------------------------------------------------------------ меню чата и окно-вопрос
+
+const MENU_MUTE = [[3600, 'На 1 час'], [28800, 'На 8 часов'], [172800, 'На 2 дня'], [0, 'Навсегда']];
+const DANGER_DO = ['clear', 'delete', 'leave', 'block'];
+let menuSeq = 0;
+
+// Меню у точки (x, y); alignRight — x это правый край. Потом сдвигается внутрь окна, фокус — на первый пункт
+function popMenu(x, y, html, alignRight = false) {
+  closeMenu();
+  const m = document.createElement('div');
+  m.id = 'ctxmenu';
+  m.className = 'ctxmenu';
+  m.setAttribute('role', 'menu');
+  m.innerHTML = html;
+  document.body.appendChild(m);
+  placeMenu(m, x, y, alignRight);
+  m.querySelector('.ctx-item')?.focus();
+  return m;
+}
+function placeMenu(m, x, y, alignRight) {
+  const w = m.offsetWidth, h = m.offsetHeight, pad = 8;
+  const left = Math.max(pad, Math.min(alignRight ? x - w : x, window.innerWidth - w - pad));
+  const top = Math.max(pad, Math.min(y, window.innerHeight - h - pad));
+  m.style.left = left + 'px';
+  m.style.top = top + 'px';
+}
+function closeMenu() {
+  menuSeq++;
+  S.menu = null;
+  $('#ctxmenu')?.remove();
+}
+document.addEventListener('click', (e) => {
+  if (!$('#ctxmenu') || e.target.closest?.('#ctxmenu, [data-act="chat-menu"], [data-act="new-menu"]')) return;
+  closeMenu();
+}, true);
+document.addEventListener('scroll', (e) => { if (e.target?.id === 'clist' && $('#ctxmenu')) closeMenu(); }, true);
+window.addEventListener('resize', () => { if ($('#ctxmenu')) closeMenu(); });
+document.addEventListener('keydown', (e) => {
+  const m = $('#ctxmenu');
+  if (!m || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+  const items = [...m.querySelectorAll('.ctx-item')];
+  if (!items.length) return;
+  e.preventDefault();
+  const i = items.indexOf(document.activeElement);
+  const n = e.key === 'ArrowDown' ? (i + 1) % items.length : (i <= 0 ? items.length - 1 : i - 1);
+  items[n].focus();
+}, true);
+
+async function openChatMenu(cid, x, y, from) {
+  cid = String(cid);
+  if (from === 'list' && !x && !y) { // вызвали клавишей — под строкой чата
+    const el = $(`#clist .citem[data-id="${CSS.escape(cid)}"]`);
+    if (el) { const r = el.getBoundingClientRect(); x = r.left + 24; y = r.bottom; }
+  }
+  popMenu(x, y, '<div class="ctx-load"><span class="spin"></span></div>', from === 'head');
+  const seq = menuSeq;
+  let r;
+  try { r = await api(`/api/chats/${encodeURIComponent(cid)}/menu`); } catch (e) {
+    if (seq === menuSeq) closeMenu();
+    toast(e.message, 'err');
+    return;
+  }
+  if (seq !== menuSeq || !$('#ctxmenu')) return;
+  S.menu = { cid, from, can: r.can || [], blocked: !!r.blocked, muteOpen: false, x, y, right: from === 'head' };
+  renderChatMenu();
+}
+function muteNote(c) {
+  const t = c.muted_until || 0;
+  if (t * 1000 - Date.now() > 365 * 86400000) return 'выключен навсегда';
+  const same = new Date(t * 1000).toDateString() === new Date().toDateString();
+  return 'выключен до ' + (same ? hhmm(t) : fullTime(t));
+}
+function renderChatMenu(focusAct) {
+  const s = S.menu, m = $('#ctxmenu');
+  if (!s || !m) return;
+  const c = chatOf(s.cid) || {};
+  const item = (text, act, extra = '', note = '', cls = '') => `<button class="ctx-item ${cls}" role="menuitem" data-act="${act}" data-id="${esc(s.cid)}" ${extra}>${esc(text)}${note ? `<em>${esc(note)}</em>` : ''}</button>`;
+  const doIt = (text, d, cls = '', note = '') => item(text, 'chat-do', `data-do="${d}"`, note, cls);
+  const safe = [], danger = [];
+  for (const k of s.can) {
+    if (k === 'mute') {
+      if (isMuted(c)) safe.push(doIt('Включить звук', 'unmute', '', muteNote(c)));
+      else {
+        safe.push(item('Выключить звук ▸', 'chat-mute-open', `aria-expanded="${s.muteOpen}"`));
+        if (s.muteOpen) safe.push(`<div class="ctx-sub">${MENU_MUTE.map(([sec, name]) => item(name, 'chat-do', `data-do="mute" data-s="${sec}"`)).join('')}</div>`);
+      }
+    } else if (k === 'pin') {
+      if (s.from === 'list' && String(S.filter).startsWith('tg:')) continue;
+      safe.push(c.pinned ? doIt('Открепить', 'unpin') : doIt('Закрепить', 'pin'));
+    } else if (k === 'archive') safe.push(c.archived ? doIt('Из архива', 'unarchive') : doIt('В архив', 'archive'));
+    else if (k === 'readmark') safe.push(c.unread || c.unread_mark ? doIt('Прочитано', 'read') : doIt('Пометить непрочитанным', 'unread'));
+    else if (k === 'clear') danger.push(doIt('Очистить историю', 'clear', 'danger'));
+    else if (k === 'delete') danger.push(doIt('Удалить чат', 'delete', 'danger'));
+    else if (k === 'leave') danger.push(doIt(c.kind === 'channel' ? 'Отписаться от канала' : 'Выйти из группы', 'leave', 'danger'));
+    else if (k === 'block') {
+      if (s.blocked) safe.push(doIt('Разблокировать', 'unblock'));
+      else danger.push(doIt('Заблокировать', 'block', 'danger'));
+    }
+  }
+  m.innerHTML = safe.length + danger.length
+    ? safe.join('') + (safe.length && danger.length ? '<hr class="ctx-sep">' : '') + danger.join('')
+    : '<div class="ctx-empty">Здесь с этим чатом ничего не сделать</div>';
+  placeMenu(m, s.x, s.y, s.right);
+  (focusAct && m.querySelector(`[data-act="${focusAct}"]`) || m.querySelector('.ctx-item'))?.focus();
+}
+
+const chatKind = (cid) => chatOf(cid)?.kind || S.view?.chat.kind;
+function dangerText(act, cid) {
+  const n = chatName(cid), dm = chatKind(cid) === 'private', ch = chatKind(cid) === 'channel';
+  const both = 'Удалить и у собеседника';
+  if (act === 'clear') return { title: `Очистить историю чата «${n}»?`, ok: 'Очистить', check: dm ? both : '',
+    text: 'Все сообщения пропадут у тебя — и в Telegram, и в копии Yukogram. ' + (dm ? '' : 'У остальных участников они останутся. ') + 'Вернуть их будет нельзя.' };
+  if (act === 'delete') return dm
+    ? { title: `Удалить чат «${n}»?`, ok: 'Удалить', check: both, text: 'Чат пропадёт из списка вместе со всеми сообщениями — и в Telegram, и в копии Yukogram. Вернуть его будет нельзя.' }
+    : { title: `Удалить чат «${n}»?`, ok: 'Удалить и выйти', check: '', text: 'Ты выйдешь из группы, и она пропадёт из списка вместе с сообщениями — и в Telegram, и в копии Yukogram. Вернуться можно, только если тебя снова добавят.' };
+  if (act === 'leave') return ch
+    ? { title: `Отписаться от канала «${n}»?`, ok: 'Отписаться', check: '', text: 'Канал пропадёт из списка. Подписаться снова можно через поиск, если канал открытый, или по ссылке.' }
+    : { title: `Выйти из группы «${n}»?`, ok: 'Выйти', check: '', text: 'Группа пропадёт из списка. Вернуться можно, если тебя снова добавят, по ссылке-приглашению или через поиск, если группа открытая.' };
+  return { title: `Заблокировать «${n}»?`, ok: 'Заблокировать', check: '', text: 'Этот человек не сможет писать тебе и звонить. Разблокировать можно здесь же — в меню чата.' };
+}
+function doneText(act, cid, seconds) {
+  const n = chatName(cid);
+  switch (act) {
+    case 'mute': return { 3600: 'Звук выключен на 1 час', 28800: 'Звук выключен на 8 часов', 172800: 'Звук выключен на 2 дня' }[seconds] || 'Звук выключен';
+    case 'unmute': return 'Звук включён';
+    case 'pin': return 'Чат закреплён';
+    case 'unpin': return 'Чат откреплён';
+    case 'archive': return 'Чат в архиве';
+    case 'unarchive': return 'Чат вернулся из архива';
+    case 'unread': return 'Помечен непрочитанным';
+    case 'read': return 'Отмечено прочитанным';
+    case 'clear': return 'История очищена';
+    case 'delete': return 'Чат удалён';
+    case 'leave': return chatKind(cid) === 'channel' ? `Готово: канала «${n}» больше нет в списке` : `Готово: группы «${n}» больше нет в списке`;
+    case 'block': return `Готово: «${n}» больше не сможет тебе писать`;
+    default: return `Готово: «${n}» снова может тебе писать`;
+  }
+}
+function applyChatResult(cid, act, r) {
+  const open = S.cur === cid;
+  if (r.gone) {
+    S.chats = S.chats.filter((x) => x.id !== cid);
+    if (open) { S.cur = null; S.view = null; renderChat(); }
+  } else {
+    const c = chatOf(cid);
+    if (c) {
+      Object.assign(c, r.chat || {});
+      if (act === 'pin') S.chats = [c, ...S.chats.filter((x) => x !== c)];
+      if (act === 'read') c.unread = 0;
+    }
+    if (act === 'clear' && open) openChat(cid);
+  }
+  fixFilter();
+  renderFtabs();
+  renderChatList();
+  renderNav();
+  if (open && S.view) renderChatHead();
+}
+async function chatDo(cid, act, seconds) {
+  closeMenu();
+  let both = false;
+  if (DANGER_DO.includes(act)) {
+    const a = await askDanger(dangerText(act, cid));
+    if (!a) return;
+    both = a.both;
+  }
+  const r = await run(() => api(`/api/chats/${encodeURIComponent(cid)}/do`, { do: act, seconds, both }));
+  if (r == null) return;
+  const said = doneText(act, cid, seconds); // имя берём до того, как чат уйдёт из списка
+  applyChatResult(cid, act, r);
+  toast(said);
+  scheduleReloadChats();
+}
+function askDanger({ title, text, check, ok }) {
+  if (S.danger) { S.danger.resolve(null); S.danger = null; }
+  return new Promise((resolve) => {
+    S.danger = { resolve };
+    const m = modalHost('dgrmodal', 'dgrmodal');
+    m.innerHTML = `<div class="sm-back" data-act="dgr-no"></div>
+      <div class="sm-panel dgr-panel" role="alertdialog" aria-label="${esc(title)}">
+        <header class="sm-head"><b>${esc(title)}</b><span class="spacer"></span>
+          <button class="iconbtn" data-act="dgr-no" aria-label="Закрыть">${ICON.close}</button></header>
+        <div class="sheet-body"><p class="dgr-text">${esc(text)}</p>
+          ${check ? `<label class="sheet-opt"><input type="checkbox" id="dgr-both"><span>${esc(check)}</span></label>` : ''}</div>
+        <footer class="sheet-foot"><span class="spacer"></span>
+          <button class="btn ghost" data-act="dgr-no" id="dgr-cancel">Отмена</button>
+          <button class="btn danger-fill" data-act="dgr-yes">${esc(ok)}</button></footer>
+      </div>`;
+    $('#dgr-cancel')?.focus();
+  });
+}
+function answerDanger(v) {
+  const d = S.danger;
+  S.danger = null;
+  closeModal($('#dgrmodal'));
+  if (d) d.resolve(v);
+}
+document.addEventListener('contextmenu', (e) => {
+  const el = e.target.closest?.('#clist .citem[data-act="open-chat"]:not(.hit)');
+  if (!el) return;
+  e.preventDefault();
+  openChatMenu(el.dataset.id, e.clientX, e.clientY, 'list');
+});
+
+// ------------------------------------------------------------------ новая группа и канал
+
+function newChatPeople() {
+  const nc = S.newChat, q = nc.q.trim().toLowerCase();
+  const all = S.chats.filter((c) => c.kind === 'private');
+  const list = q ? all.filter((c) => String(c.name || '').toLowerCase().includes(q)) : all;
+  if (!list.length) return `<p class="new-empty muted">${all.length ? 'Никого не нашлось' : 'Личных чатов нет — звать некого'}</p>`;
+  return list.map((c) => `<label class="new-person"><input type="checkbox" data-new-pick="${esc(c.id)}" ${nc.sel.has(c.id) ? 'checked' : ''}>${avatar(c.name, c.id)}<span>${esc(c.name)}</span></label>`).join('');
+}
+function newChatCanCreate() {
+  const nc = S.newChat;
+  return !!(nc && !nc.busy && nc.title.trim() && (nc.kind === 'channel' || nc.sel.size));
+}
+function newChatCount() {
+  const nc = S.newChat;
+  if (nc.busy) return 'Создаю…';
+  if (nc.kind === 'channel') return '';
+  return nc.sel.size ? `Выбрано: ${nc.sel.size}` : 'Выбери хотя бы одного';
+}
+function syncNewChat() {
+  const nc = S.newChat;
+  if (!nc) return;
+  const b = $('#new-create'), c = $('#new-count');
+  if (b) b.disabled = !newChatCanCreate();
+  if (c) c.textContent = newChatCount();
+}
+function openNewChat(kind) {
+  S.newChat = { kind, title: '', about: '', q: '', sel: new Set(), busy: false };
+  renderNewChat();
+}
+function renderNewChat() {
+  const nc = S.newChat;
+  if (!nc) return;
+  const g = nc.kind === 'group';
+  const title = g ? 'Новая группа' : 'Новый канал';
+  const m = modalHost('newmodal');
+  m.innerHTML = `<div class="sm-back" data-act="new-close"></div>
+    <div class="sm-panel new-panel" role="dialog" aria-label="${title}">
+      <header class="sm-head"><b>${title}</b><span class="spacer"></span>
+        <button class="iconbtn" data-act="new-close" aria-label="Закрыть">${ICON.close}</button></header>
+      <div class="sheet-body">
+        <input class="inp" id="new-title" maxlength="128" placeholder="${g ? 'Название группы' : 'Название канала'}" aria-label="${g ? 'Название группы' : 'Название канала'}" autocomplete="off" value="${esc(nc.title)}">
+        ${g ? `<b class="new-sub">Участники</b>
+          <label class="search">${ICON.search}<input id="new-q" type="search" placeholder="Найти по имени" autocomplete="off" value="${esc(nc.q)}"></label>
+          <div class="new-people" id="new-people">${newChatPeople()}</div>`
+        : `<textarea class="inp" id="new-about" rows="3" maxlength="255" placeholder="Описание (необязательно)" aria-label="Описание">${esc(nc.about)}</textarea>`}
+      </div>
+      <footer class="sheet-foot"><span class="new-count" id="new-count">${esc(newChatCount())}</span><span class="spacer"></span>
+        <button class="btn ghost" data-act="new-close">Отмена</button>
+        <button class="btn primary" id="new-create" data-act="new-create" ${newChatCanCreate() ? '' : 'disabled'}>Создать</button></footer>
+    </div>`;
+  $('#new-title')?.focus();
+}
+function closeNewChat() {
+  S.newChat = null;
+  closeModal($('#newmodal'));
+}
+async function newChatCreate() {
+  const nc = S.newChat;
+  if (!nc || !newChatCanCreate()) return;
+  nc.busy = true;
+  syncNewChat();
+  try {
+    const r = await api('/api/new_chat', { kind: nc.kind, title: nc.title.trim(), about: nc.about, members: [...nc.sel] });
+    closeNewChat();
+    await loadChats();
+    openChat(r.chat.id);
+    toast(nc.kind === 'group' ? `Группа «${r.chat.name}» создана` : `Канал «${r.chat.name}» создан`);
+    if (r.missing?.length) toast(`Не добавились: ${r.missing.join(', ')} — у них в настройках запрещено приглашать их в группы, либо Telegram просит подождать`, '', 9000);
+  } catch (e) {
+    if (S.newChat === nc) { nc.busy = false; syncNewChat(); }
+    toast(e.message, 'err');
+  }
+}
+document.addEventListener('input', (e) => {
+  const nc = S.newChat, t = e.target;
+  if (!nc) return;
+  if (t.id === 'new-title') { nc.title = t.value; syncNewChat(); }
+  else if (t.id === 'new-about') nc.about = t.value;
+  else if (t.id === 'new-q') { nc.q = t.value; const p = $('#new-people'); if (p) p.innerHTML = newChatPeople(); }
+});
+document.addEventListener('change', (e) => {
+  const nc = S.newChat, id = e.target.dataset?.newPick;
+  if (!nc || id === undefined) return;
+  if (e.target.checked) nc.sel.add(id); else nc.sel.delete(id);
+  syncNewChat();
+});
+document.addEventListener('keydown', (e) => {
+  if (!S.newChat || !$('#newmodal:not(.closing)')) return;
+  if (e.key === 'Escape' && !$('#ctxmenu')) { e.preventDefault(); e.stopImmediatePropagation(); closeNewChat(); }
+  else if (e.key === 'Enter' && e.target.id === 'new-title' && !e.isComposing) { e.preventDefault(); newChatCreate(); }
+});
 
 // ------------------------------------------------------------------ собеседник
 
@@ -4539,7 +4927,7 @@ const ACT = {
   folder: (a) => {
     S.filter = a.dataset.v;
     if (S.page !== 'chats') { location.hash = '#chats'; return; }
-    $$('#chat-filter button').forEach((b) => b.classList.toggle('on', b.dataset.v === S.filter));
+    renderFtabs();
     renderNav();
     renderChatList();
   },
@@ -5129,6 +5517,31 @@ Object.assign(ACT, {
   'sticker-send': (a) => sendDoc(a.dataset.id, 'sticker'),
   'gif-send': (a) => sendDoc(a.dataset.id, 'gif'),
 });
+// Меню чата и окно-вопрос
+Object.assign(ACT, {
+  'chat-menu': (a) => {
+    if (S.menu?.from === 'head') { closeMenu(); return; }
+    const r = a.getBoundingClientRect();
+    if (S.cur) openChatMenu(S.cur, r.right, r.bottom + 4, 'head');
+  },
+  'chat-do': (a) => chatDo(a.dataset.id, a.dataset.do, a.dataset.do === 'mute' ? Number(a.dataset.s) : undefined),
+  'chat-mute-open': () => { if (S.menu) { S.menu.muteOpen = !S.menu.muteOpen; renderChatMenu('chat-mute-open'); } },
+  'dgr-yes': () => answerDanger({ both: !!$('#dgr-both')?.checked }),
+  'dgr-no': () => answerDanger(null),
+});
+// Новая группа и канал
+Object.assign(ACT, {
+  'new-menu': (a) => {
+    if ($('#ctxmenu')) { closeMenu(); return; }
+    if (S.state.tg.state !== 'ready') { toast('Сначала подключи Telegram в настройках'); return; }
+    const r = a.getBoundingClientRect();
+    popMenu(r.left, r.bottom + 4, `<button class="ctx-item ic" role="menuitem" data-act="new-chat" data-v="group">${ICON.group}<span>Новая группа</span></button>
+      <button class="ctx-item ic" role="menuitem" data-act="new-chat" data-v="channel">${ICON.megaphone}<span>Новый канал</span></button>`);
+  },
+  'new-chat': (a) => { closeMenu(); openNewChat(a.dataset.v === 'channel' ? 'channel' : 'group'); },
+  'new-close': () => closeNewChat(),
+  'new-create': () => newChatCreate(),
+});
 // Панель закрывается щелчком мимо (поле ввода — не мимо: можно печатать и вставлять эмодзи) и по Esc
 document.addEventListener('click', (e) => {
   if (!S.panel || e.target.closest?.('#epanel, [data-act="panel"], #compose')) return;
@@ -5281,6 +5694,8 @@ document.addEventListener('keydown', (e) => {
     if (t.classList?.contains('fcard')) { ACT['fc-open'](t); return; }
   }
   if (e.key === 'Escape' && S.askDone) { S.askDone(false); return; }
+  if (e.key === 'Escape' && $('#dgrmodal:not(.closing)')) { ACT['dgr-no'](); return; }
+  if (e.key === 'Escape' && $('#ctxmenu')) { closeMenu(); return; }
   if (e.key === 'Escape' && S.protOpen) { closeProtect(); return; }
   if (e.key === 'Escape' && $('#fcmodal')) { ACT['fc-close'](); return; }
   if (e.key === 'Escape' && S.limOpen) { ACT['limits-close'](); return; }
@@ -5328,7 +5743,7 @@ document.addEventListener('input', (e) => {
 setInterval(syncSendMic, 400); // поле меняют и подсказки, и отправка — проверяем и так
 window.addEventListener('beforeunload', () => { if (S.rec) releaseRec(S.rec); });
 // Поверх чата открыто что-то своё (проверка файла, профиль, настройки, лимиты, поиск в переписке) — Esc его
-const overlayOnTop = () => !!($('.setmodal:not(#sendmodal):not(.closing)') || S.limOpen || S.csearch || S.page === 'settings');
+const overlayOnTop = () => !!($('.setmodal:not(#sendmodal):not(.closing)') || $('#ctxmenu') || S.limOpen || S.csearch || S.page === 'settings');
 const recBarShown = () => { const b = $('#recbar'); return !!(b && b.offsetParent !== null); };
 // Esc по порядку: окно «Отправить N файлов» → то, что поверх, закрывает себя само (обработчик ниже) → панель
 // эмодзи → запись голосового (только если её полоска на виду)

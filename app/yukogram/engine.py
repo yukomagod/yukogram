@@ -34,6 +34,7 @@ from .people import RECENT_LIMIT, People, user_id
 from .protect import LOGIN_KINDS, Protect
 from .style import StyleModel, msg_text, their_quotes
 from .tg import SERVICE_CHAT as _TG_SERVICE, FloodWait
+from .tg import MUTE_FOREVER, chat_type
 
 log = logging.getLogger("yukogram")
 
@@ -339,6 +340,12 @@ class Engine:
         self.tg.on_service = self._on_service
         self._devices_lock = asyncio.Lock()  # сверки устройств идут по одной
         self._login_check_t = -1e9  # когда последний раз «пришёл вход» запустил сверку (monotonic)
+        self.tg.on_flags = self._on_tg_flags
+        self._own_delete: dict[str, float] = {}  # чат -> до какого момента удаление наше, а не чужое
+        self._folders_task: asyncio.Task | None = None
+        self._folders_seen: list[dict] = []
+        self._folders_waiting = 0  # сколько запросов сейчас ждут папки
+        self._folders_failed = False
         # Своя копия переписки — чтобы видеть удалённые и изменённые сообщения
         self.archive = Archive()
         if not self.settings["service_chat_purged"]:
@@ -1618,6 +1625,8 @@ class Engine:
         for r in rows:
             by_chat[r["chat"]].append(_archived_msg(r))
         for cid, msgs in by_chat.items():
+            if self._own_delete.get(cid, 0) > time.monotonic():
+                continue  # очистили или удалили чат мы сами — это не «удалили сообщение»
             # удалили сохранённое раньше — показываем всегда; уведомляем — только если в чате сохранение включено
             self.bus.emit("deleted", chat_id=cid, name=msgs[0].get("chat_name", ""), msgs=msgs)
             if self._keeps(cid, "notify"):
@@ -1876,13 +1885,15 @@ class Engine:
             return
         cid = info["chat_id"]
         cfg = self.chats.get(cid)
+        mention = info.get("kind") == "group" and (info.get("mentioned") or info.get("reply_to_me"))
+        if self.tg.muted(cid) and not (cfg.get("star") or mention):
+            return  # чат без звука в Telegram — тихо; ★ и упоминание сильнее
         text = msg_text(msg)
         words = [w.strip().lower() for w in re.split(r"[,\n;]+", self.settings["notify_words"]) if w.strip()]
         hit = next((w for w in words if w in text.lower()), "")
         if info.get("kind") == "channel" and not (cfg.get("star") or hit):
             return  # каналы — только ★ или ключевые слова, иначе посты засыпали бы уведомлениями
         if how == "smart":
-            mention = info.get("kind") == "group" and (info.get("mentioned") or info.get("reply_to_me"))
             if not (cfg.get("star") or mention or hit):
                 return
         who = msg.get("who") or ""
@@ -3933,6 +3944,170 @@ class Engine:
     async def media_voice(self, cid: str, mid: int) -> bytes | None:
         self._closed(cid)
         return await self.tg.voice_bytes(str(cid), int(mid))
+
+    # ------------------------------------------------------------------ действия с чатом, папки Telegram, новая группа
+    CHAT_DO = {"mute": "mute", "unmute": "mute", "pin": "pin", "unpin": "pin", "archive": "archive",
+               "unarchive": "archive", "unread": "readmark", "read": "readmark", "clear": "clear",
+               "delete": "delete", "leave": "leave", "block": "block", "unblock": "block"}
+    MUTE_FOR = (3600, 28800, 172800, 0)  # 1 час, 8 часов, 2 дня, навсегда (0)
+
+    @staticmethod
+    def chat_can(cid: str, kind: str, joined: bool) -> list[str]:
+        """Какие пункты меню чата есть: по виду чата и по тому, состоишь ли ты в нём."""
+        if int(cid) == int(SERVICE_CHAT):
+            return []
+        if not joined:
+            return ["block"] if kind == "private" else []
+        base = ["mute", "pin", "archive", "readmark"]
+        return base + {"private": ["clear", "delete", "block"], "basic": ["clear", "delete"],
+                       "super": ["clear", "leave"], "channel": ["leave"]}[chat_type(cid, kind)]
+
+    def _chat_kind(self, cid: str) -> tuple[str, bool]:
+        """(вид, состоишь ли). Чата нет в списке — вид по знаку номера, как в tg.py, и «не участник»."""
+        info = self.tg.chat_info(cid)
+        if "joined" not in info:
+            return ("private" if int(cid) > 0 else "group"), False
+        return info["kind"], bool(info["joined"])
+
+    async def chat_menu(self, cid: str) -> dict:
+        cid = str(cid)
+        kind, joined = self._chat_kind(cid)
+        can = self.chat_can(cid, kind, joined)
+        return {"can": can, "blocked": await self.tg.is_blocked(cid) if "block" in can else False}
+
+    async def chat_do(self, cid: str, do: str, seconds=None, both: bool = False) -> dict:
+        cid = str(cid)
+        item = self.CHAT_DO.get(do)
+        if not item:
+            raise UserError("Неизвестное действие")
+        if int(cid) == int(SERVICE_CHAT):
+            raise UserError("Со служебным чатом Telegram Yukogram ничего не делает")
+        kind, joined = self._chat_kind(cid)
+        if item not in self.chat_can(cid, kind, joined):
+            raise UserError("В этом чате так нельзя")
+        until = 0
+        if do == "mute":
+            if not isinstance(seconds, int) or isinstance(seconds, bool) or seconds not in self.MUTE_FOR:
+                raise UserError("Звук можно выключить на 1 час, 8 часов, 2 дня или навсегда")
+            until = MUTE_FOREVER if seconds == 0 else int(time.time()) + seconds
+        both = both is True and chat_type(cid, kind) == "private"
+        gone, said = False, ""
+        if do in ("clear", "delete"):
+            self._own_delete[cid] = time.monotonic() + 30
+        try:
+            if item == "mute":
+                await self.tg.set_mute(cid, until)
+            elif item == "pin":
+                await self.tg.set_pinned(cid, do == "pin")
+            elif item == "archive":
+                await self.tg.set_archived(cid, do == "archive")
+            elif do == "unread":
+                await self.tg.set_unread_mark(cid, True)
+            elif do == "read":
+                await self.tg.read_chat(cid)
+                if self._ghost("offline"):
+                    self._spawn(self._offline())
+            elif do == "clear":
+                await self.tg.clear_history(cid, both)
+                said = "История очищена"
+            elif do == "delete":
+                await self.tg.delete_chat(cid, both)
+                said, gone = "Чат удалён", True
+            elif do == "leave":
+                await self.tg.leave(cid)
+                said, gone = "Ты вышел из чата", True
+            else:
+                await self.tg.set_blocked(cid, do == "block")
+                said = "Заблокирован" if do == "block" else "Разблокирован"
+        except Exception as e:
+            self._own_delete.pop(cid, None)
+            if isinstance(e, FloodWait):  # ожидание у каждого метода своё — авто-ответы не трогаем
+                raise UserError(f"Telegram просит подождать {e.seconds} сек — попробуй позже") from e
+            raise
+        if do in ("clear", "delete"):
+            self.archive.clear_chat(cid)
+        if gone and self.chats.get(cid)["mode"] != "off":
+            self.chat_config(cid, {"mode": "off"})
+        if said:
+            self._log("info", cid, said, "через Yukogram", trigger="chat", do=do)
+        return {"chat": {"id": cid, **self.tg.chat_flags(cid)}, "gone": gone}
+
+    async def _fetch_folders(self) -> list[dict] | None:
+        """Папки из Telegram; не вышло — None (ожидаемая беда Telegram не должна ронять список чатов)."""
+        try:
+            got = await self.tg.folders()
+        except Exception as e:
+            if not self._folders_failed:  # одна строка на серию неудач, без стека
+                log.info("Папки Telegram недоступны: %s", e if isinstance(e, UserError) else type(e).__name__)
+            self._folders_failed = True
+            return None
+        self._folders_failed = False
+        return got
+
+    def _folders_arrived(self, t: asyncio.Task) -> None:
+        got = None if t.cancelled() else t.result()
+        if got is None or got == self._folders_seen:
+            return
+        self._folders_seen = got
+        if not self._folders_waiting:  # кто ждал — получил ответ сам; остальным скажем событием
+            self.bus.emit("chats_changed")
+
+    async def tg_folders(self) -> list[dict]:
+        """Папки Telegram для списка чатов. Список не ждёт: нет ответа за 1,5 с — отдаём что помним,
+        а когда папки придут (и окажутся другими), окну уходит chats_changed. Ошибка папок список не ломает."""
+        if self._folders_task is None or self._folders_task.done():
+            self._folders_task = self._spawn(self._fetch_folders())
+            self._folders_task.add_done_callback(self._folders_arrived)
+        self._folders_waiting += 1
+        try:
+            got = await asyncio.wait_for(asyncio.shield(self._folders_task), 1.5)
+            if got is not None:
+                self._folders_seen = got
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            self._folders_waiting -= 1
+        return self._folders_seen
+
+    def _on_tg_flags(self, cid, flags) -> None:
+        if cid:
+            self.bus.emit("chat_flags", chat_id=cid, flags=flags)
+        else:
+            self.bus.emit("chats_changed")
+
+    async def create_chat(self, kind: str, title: str, about: str = "", members: list | None = None) -> dict:
+        if kind not in ("group", "channel"):
+            raise UserError("Не понял, что создать")
+        title = " ".join(str(title or "").split())
+        if not title:
+            raise UserError("Напиши название")
+        if len(title) > 128:
+            raise UserError("Название — не длиннее 128 знаков")
+        about = str(about or "").strip() if kind == "channel" else ""
+        if len(about) > 255:
+            raise UserError("Описание — не длиннее 255 знаков")
+        ids: list[str] = []
+        if kind == "group":
+            mine = {c["id"] for c in await self.tg.dialogs() if c["kind"] == "private"}
+            for m in members or []:
+                m = str(m)
+                if m not in mine:
+                    raise UserError("Участников можно выбрать только из твоих личных чатов")
+                if m not in ids:
+                    ids.append(m)
+            if not ids:
+                raise UserError("Выбери хотя бы одного участника")
+            if len(ids) > 200:
+                raise UserError("За раз — не больше 200 участников")
+        try:
+            got = await self.tg.create_chat(kind, title, about, ids)
+        except FloodWait as e:
+            raise UserError(f"Telegram просит подождать {e.seconds} сек — попробуй позже") from e
+        missing = [self.tg.chat_info(m)["name"] for m in got.get("missing") or []]
+        note = "через Yukogram" + (f"; не добавлены: {', '.join(missing)}" if missing else "")
+        self._log("info", got["id"], f"Создана группа «{title}»" if kind == "group" else f"Создан канал «{title}»",
+                  note, trigger="chat", do="create")
+        return {"chat": {"id": got["id"], "name": got["name"], "kind": got["kind"]}, "missing": missing}
 
     def job_action(self, job_id: str, action: str) -> None:
         job = self._jobs.get(job_id)
