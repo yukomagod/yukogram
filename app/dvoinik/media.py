@@ -29,7 +29,7 @@ log = logging.getLogger("dvoinik")
 MAX_PHOTOS = 4            # фото в одном запросе к ИИ
 MAX_STICKERS = 2          # стикеров в одном запросе к ИИ
 PREVIEW_CACHE = 80        # картинок для окна чата в памяти
-PREVIEW_VIDEO_MAX = 20 * 2**20  # у ролика нет обложки — кадр для окна берём сами, если он не больше этого
+PREVIEW_VIDEO_MAX = 12 * 2**20  # у ролика нет обложки — кадр для окна берём сами, если он не больше этого
 MAX_VOICES = 3            # голосовых, которые расшифровываются для одного ответа
 MAX_VOICE_SEC = 300       # голосовые длиннее не расшифровываем
 FRESH = 48 * 3600         # вложения старше — не смотрим
@@ -225,9 +225,11 @@ class Media:
         if key in self._videos and self._videos[key][0]:  # Двойник уже смотрел этот ролик — кадр есть
             got = ("image/jpeg", base64.b64decode(self._videos[key][0][0]["jpeg"]))
         else:
-            got = await self.tg.preview_bytes(cid, mid)
-            if not got and kind in VIDEO_KINDS:
-                got = await self._first_frame(cid, mid)
+            video = kind in VIDEO_KINDS
+            # у ролика размытая миниатюра — на крайний случай: сначала настоящий кадр
+            got = await self.tg.preview_bytes(cid, mid, blurry=not video)
+            if not got and video:
+                got = await self._first_frame(cid, mid) or await self.tg.preview_bytes(cid, mid, blurry=True)
         self._previews[key] = got
         while len(self._previews) > PREVIEW_CACHE:
             self._previews.popitem(last=False)

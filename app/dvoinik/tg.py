@@ -21,7 +21,15 @@ log = logging.getLogger("dvoinik.tg")
 SERVICE_CHAT = 777000  # служебный чат «Telegram», откуда приходят коды входа — его не трогаем никогда
 
 
+def is_link_preview(m) -> bool:
+    """У сообщения не вложение, а превью ссылки (картинка и иногда видео — то, что Telegram взял по ссылке).
+    Это не то, что прислал человек, и по ссылкам Двойник не ходит: такое не смотрим и не качаем."""
+    return type(getattr(m, "media", None)).__name__ == "MessageMediaWebPage"
+
+
 def media_kind(m) -> tuple[str, str]:
+    if is_link_preview(m):
+        return "", ""  # текст со ссылкой; превью ссылки — не вложение
     if getattr(m, "sticker", None):
         emoji = ""
         try:
@@ -674,28 +682,34 @@ class TG:
         m = await self._guard(self.client.get_messages(peer, ids=int(msg_id)))
         return peer, m
 
+    async def _attached(self, chat_id: str, msg_id: int):
+        """Сообщение — только если у него настоящее вложение (не превью ссылки), иначе None."""
+        _, m = await self._message(chat_id, msg_id)
+        return None if m is None or is_link_preview(m) else m
+
     async def photo_bytes(self, chat_id: str, msg_id: int) -> tuple[str, bytes] | None:
         """Фото из сообщения — (mime, байты) в размере не больше PHOTO_MAX_SIDE, или None, если фото нет."""
-        _, m = await self._message(chat_id, msg_id)
+        m = await self._attached(chat_id, msg_id)
         return await self._photo_of(m) if m is not None else None
 
     async def sticker_bytes(self, chat_id: str, msg_id: int) -> tuple[str, bytes] | None:
         """Стикер картинкой: обычный — сам файл (webp), анимированный и видео — его превью от Telegram."""
-        _, m = await self._message(chat_id, msg_id)
+        m = await self._attached(chat_id, msg_id)
         return await self._sticker_of(m) if m is not None else None
 
-    async def preview_bytes(self, chat_id: str, msg_id: int) -> tuple[str, bytes] | None:
-        """Картинка для окна чата: фото, стикер или обложка видео, гифки, кружка, файла — что есть."""
-        _, m = await self._message(chat_id, msg_id)
+    async def preview_bytes(self, chat_id: str, msg_id: int, blurry: bool = False) -> tuple[str, bytes] | None:
+        """Картинка для окна чата: фото, стикер или обложка видео, гифки, кружка, файла — что есть.
+        blurry — годится и крошечная размытая миниатюра (когда ничего лучше нет)."""
+        m = await self._attached(chat_id, msg_id)
         if m is None:
             return None
         if getattr(m, "photo", None) or _image_mime(m):
             return await self._photo_of(m)
         if getattr(m, "sticker", None):
             return await self._sticker_of(m)
-        return await self._thumb_image(m)
+        return await self._thumb_image(m, blurry=blurry)
 
-    async def _thumb_image(self, m) -> tuple[str, bytes] | None:
+    async def _thumb_image(self, m, blurry: bool = True) -> tuple[str, bytes] | None:
         """Картинка-превью документа от Telegram: сначала лучшая обычная, потом остальные обычные, потом размытая
         миниатюра. Только то, что правда картинка (не контур и не видео), иначе None — и в журнал, что там было."""
         from telethon import types
@@ -703,7 +717,7 @@ class TG:
         thumbs = list(getattr(doc, "thumbs", None) or []) if doc is not None else []
         still = sorted((t for t in thumbs if isinstance(t, (types.PhotoSize, types.PhotoCachedSize))),
                        key=lambda t: -((getattr(t, "w", 0) or 0) * (getattr(t, "h", 0) or 0)))
-        order = still + [t for t in thumbs if isinstance(t, types.PhotoStrippedSize)]
+        order = still + ([t for t in thumbs if isinstance(t, types.PhotoStrippedSize)] if blurry else [])
         for t in order:
             try:
                 data = await self._guard(self.client.download_media(m, bytes, thumb=t))
@@ -716,7 +730,7 @@ class TG:
             mime = image_mime(data)
             if mime and len(data) <= IMAGE_MAX_BYTES:
                 return mime, data
-        if doc is not None:
+        if doc is not None and (blurry or not thumbs):
             log.info("У вложения нет картинки-превью (%s): %s", getattr(doc, "mime_type", "") or "?",
                      ", ".join(f"{type(t).__name__}:{getattr(t, 'type', '')}" for t in thumbs) or "превью нет")
         return None
@@ -790,7 +804,7 @@ class TG:
 
     async def voice_file(self, chat_id: str, msg_id: int, folder) -> str | None:
         """Голосовое или кружок — во временный файл (для распознавания на этом компьютере)."""
-        _, m = await self._message(chat_id, msg_id)
+        m = await self._attached(chat_id, msg_id)
         if m is None or not (getattr(m, "voice", None) or getattr(m, "video_note", None)):
             return None
         folder.mkdir(parents=True, exist_ok=True)
@@ -801,11 +815,12 @@ class TG:
 
     async def video_file(self, chat_id: str, msg_id: int, folder, max_bytes: int) -> str | None:
         """Видео, гифка или кружок — во временный файл, если не больше max_bytes (иначе None)."""
-        _, m = await self._message(chat_id, msg_id)
+        m = await self._attached(chat_id, msg_id)
         if m is None or not (getattr(m, "video", None) or getattr(m, "gif", None) or getattr(m, "video_note", None)):
             return None
-        size = getattr(m.file, "size", 0) or 0 if m.file else 0
-        if size > max_bytes:
+        # размер — самого ролика (m.file у сообщения с превью ссылки смотрит на картинку, а не на видео)
+        size = int(getattr(m.document, "size", 0) or 0)
+        if not size or size > max_bytes:
             return None
         folder.mkdir(parents=True, exist_ok=True)
         dest = folder / f"vid{int(time.time() * 1000)}-{int(msg_id)}.mp4"
@@ -815,7 +830,7 @@ class TG:
     async def video_thumb(self, chat_id: str, msg_id: int) -> bytes | None:
         """Обложка видео от Telegram (один кадр, JPEG) — когда сам ролик слишком большой или разбирать нечем.
         Раньше брался «самый большой» вариант превью, а им бывает и короткое видео — Claude такой запрос отклонил бы."""
-        _, m = await self._message(chat_id, msg_id)
+        m = await self._attached(chat_id, msg_id)
         if m is None or not getattr(m, "document", None):
             return None
         got = await self._thumb_image(m)

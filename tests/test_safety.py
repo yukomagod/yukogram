@@ -274,7 +274,7 @@ class StickersSeen(EngineCase):
         local = FakeLocal()
         self.engine.media.local = local
 
-        async def no_preview(cid, mid):
+        async def no_preview(cid, mid, blurry=False):
             return None
 
         async def video_file(cid, mid, folder, max_bytes):
@@ -291,6 +291,50 @@ class StickersSeen(EngineCase):
         self.assertEqual(got, ("image/jpeg", b"JPG"))  # «SlBH» — это base64 от «JPG»
         self.assertEqual(local.calls[-1][1:], (1, False))  # один кадр, без речи
         self.assertEqual(list((local.root / "tmp").iterdir()), [], "ролик после разбора удалён")
+
+    async def test_link_preview_is_not_an_attachment(self) -> None:
+        """Ссылка с превью (картинка, видео по ссылке) — не вложение: не «фото прислал», ничего не качаем."""
+        from types import SimpleNamespace
+        from telethon import types
+        page = types.MessageMediaWebPage(webpage=types.WebPageEmpty(id=1))
+        msg = SimpleNamespace(media=page, sticker=None, video=object(), photo=object(), document=object())
+        self.assertEqual(tg.media_kind(msg), ("", ""))
+        client = tg.TG(config.Settings(), None, lambda s: None)
+        downloads: list = []
+
+        async def download_media(*a, **kw):
+            downloads.append(a)
+            return b""
+
+        async def message(cid, mid):
+            return None, msg
+        client.client = SimpleNamespace(download_media=download_media)
+        client._message = message
+        folder = DATA / "tmp-link"
+        self.assertIsNone(await client.video_file("1", 1, folder, 10 ** 9))
+        self.assertIsNone(await client.photo_bytes("1", 1))
+        self.assertIsNone(await client.preview_bytes("1", 1))
+        self.assertEqual(downloads, [])
+
+    async def test_big_video_is_not_downloaded(self) -> None:
+        """Размер — самого ролика; неизвестный размер — тоже не качаем."""
+        from types import SimpleNamespace
+        client = tg.TG(config.Settings(), None, lambda s: None)
+        downloads: list = []
+
+        async def download_media(*a, **kw):
+            downloads.append(a)
+            return None
+        client.client = SimpleNamespace(download_media=download_media)
+        for size in (100 * 2**20, 0):
+            msg = SimpleNamespace(media=object(), video=True, gif=None, video_note=None,
+                                  document=SimpleNamespace(size=size), file=SimpleNamespace(size=10))
+
+            async def message(cid, mid, msg=msg):
+                return None, msg
+            client._message = message
+            self.assertIsNone(await client.video_file("1", 1, DATA / "tmp-big", 20 * 2**20))
+        self.assertEqual(downloads, [])
 
     async def test_preview_tries_thumbs_until_a_real_picture(self) -> None:
         """Превью перебираются от лучшего; контур (SVG) пропускается; то, что не картинка (видео), не годится."""

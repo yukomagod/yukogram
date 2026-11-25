@@ -273,7 +273,7 @@ class DemoTG:
         m = next((x for x in self._chats[str(cid)]["msgs"] if x["id"] == int(msg_id)), None)
         return ("image/png", demo_png()) if m and m.get("media") == "sticker" else None
 
-    async def preview_bytes(self, cid: str, msg_id: int) -> tuple[str, bytes] | None:
+    async def preview_bytes(self, cid: str, msg_id: int, blurry: bool = False) -> tuple[str, bytes] | None:
         m = next((x for x in self._chats[str(cid)]["msgs"] if x["id"] == int(msg_id)), None)
         if not m or m.get("media") not in ("photo", "sticker", "video", "gif", "videonote"):
             return None
