@@ -251,6 +251,8 @@ function onEvent(ev) {
     case 'heard': onHeard(ev); break;
     case 'edited': onEdited(ev); break;
     case 'msg_patch': onMsgPatch(ev); break;
+    case 'removed': onRemoved(ev); break;
+    case 'pins': onPins(ev); break;
     case 'typing': onTyping(ev); break;
     case 'promises':
       if (S.state) S.state.promises = ev.summary;
@@ -1868,6 +1870,7 @@ async function openChat(id) {
   S.cur = id;
   S.view = null;
   S.editing = null;
+  S.pick = null;
   S.msgEdit = null;
   const c = S.chats.find((x) => x.id === id);
   if (c) c.unread = 0;
@@ -1890,6 +1893,7 @@ async function openChat(id) {
     $('#compose')?.focus();
     loadPerson(id, personShown());
     loadScheduled(id);
+    loadPins(id);
   } catch (e) {
     toast(e.message, 'err');
     if (S.cur === id) { S.cur = null; renderChat(); }
@@ -1930,6 +1934,7 @@ function renderChat() {
   el.innerHTML = `
     <div class="chead">
       <div class="chead-top" id="chead-top"></div>
+      <div class="pinmsg" id="pinmsg" hidden></div>
       <label class="pinbar note-row">${ICON.pin}<input class="note" id="chat-note" maxlength="500" autocomplete="off"
         placeholder="Кто это для тебя? Например: лучший друг, общаемся с матом и подколами" value="${esc(c.note)}"></label>
     </div>
@@ -1958,6 +1963,7 @@ function renderChat() {
           <option value="video">Прислали видео</option>
           <option value="sticker">Прислали стикер</option>
           <option value="deleted">Изменили и удалили сообщение</option>
+          <option value="reactions">Реакция и закреп с телефона</option>
           <option value="flood">10 сообщений за 3 секунды</option>
           <option value="injection">Попытка взломать промпт</option>
           <option value="money">Просят деньги</option>
@@ -1970,6 +1976,7 @@ function renderChat() {
     </div>
     <aside class="person" id="person" aria-label="Собеседник" hidden></aside>`;
   renderChatHead();
+  renderPins();
   if (!dvChat(c)) {
     $('#chats-root .pinbar')?.remove();
     const comp = $('#chat .composer');
@@ -2711,7 +2718,7 @@ function msgHtml(m, fresh) {
     ? `<span class="remind-opts">Напомнить: ${REMIND.map(([n, lbl]) => `<button class="chip" data-act="remind" data-id="${esc(m.id)}" data-m="${n}">${lbl}</button>`).join('')}<button class="linkbtn" data-act="remind-menu" data-id="">отмена</button></span>`
     : `<button class="rmbtn" data-act="remind-menu" data-id="${esc(m.id)}" title="Напомнить про это сообщение" aria-label="Напомнить">${ICON.alarm}</button>`) : '';
   const stickerOnly = m.media === 'sticker' && !m.text && !m.deleted ? ' sticker' : '';
-  return out + scamHtml(m) + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}${stickerOnly}" data-mid="${esc(m.id)}">${remind}${msgBtn(m)}${who}${fwdHtml(m)}${quoteHtml(m)}${photo}${media}${msgTextHtml(m)}${heard}${trHtml}${editsHtml(m)}${m.my_reaction ? `<span class="myreact" title="Твоя реакция">${esc(m.my_reaction)}</span>` : ''}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : m.edit_t ? '<span class="editmark plain" title="Сообщение изменено">изменено</span> ' : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span>${kbdHtml(m)}</div>`;
+  return out + scamHtml(m) + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}${stickerOnly}" data-mid="${esc(m.id)}">${remind}${msgBtn(m)}${who}${fwdHtml(m)}${quoteHtml(m)}${photo}${media}${msgTextHtml(m)}${heard}${trHtml}${editsHtml(m)}${reactsHtml(m)}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : m.edit_t ? '<span class="editmark plain" title="Сообщение изменено">изменено</span> ' : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span>${kbdHtml(m)}</div>`;
 }
 
 // Как было до правки — под сообщением, по кнопке «изменено»
@@ -2766,7 +2773,9 @@ function renderMsgs(opts = {}) {
   const body = S.view.messages.map((m) => msgHtml(m)).join('') || '<div class="day">Сообщений пока нет</div>';
   el.innerHTML = top + body + '<div class="double" id="double"></div>';
   el.classList.toggle('shotmode', !!S.shot);
-  if (S.shot) $$('#msgs .b[data-mid]').forEach((b) => b.classList.toggle('sel', S.shot.has(b.dataset.mid)));
+  el.classList.toggle('pickmode', !!S.pick);
+  const selSet = S.shot || S.pick;
+  if (selSet) $$('#msgs .b[data-mid]').forEach((b) => b.classList.toggle('sel', selSet.has(b.dataset.mid)));
   renderDouble();
   renderReplyTo();
   if (opts.to) {
@@ -3383,7 +3392,7 @@ async function chatDo(cid, act, seconds) {
   toast(said);
   scheduleReloadChats();
 }
-function askDanger({ title, text, check, ok }) {
+function askDanger({ title, text, check, ok, checked = false, plain = false }) {
   if (S.danger) { S.danger.resolve(null); S.danger = null; }
   return new Promise((resolve) => {
     S.danger = { resolve };
@@ -3393,10 +3402,10 @@ function askDanger({ title, text, check, ok }) {
         <header class="sm-head"><b>${esc(title)}</b><span class="spacer"></span>
           <button class="iconbtn" data-act="dgr-no" aria-label="Закрыть">${ICON.close}</button></header>
         <div class="sheet-body"><p class="dgr-text">${esc(text)}</p>
-          ${check ? `<label class="sheet-opt"><input type="checkbox" id="dgr-both"><span>${esc(check)}</span></label>` : ''}</div>
+          ${check ? `<label class="sheet-opt"><input type="checkbox" id="dgr-both"${checked ? ' checked' : ''}><span>${esc(check)}</span></label>` : ''}</div>
         <footer class="sheet-foot"><span class="spacer"></span>
           <button class="btn ghost" data-act="dgr-no" id="dgr-cancel">Отмена</button>
-          <button class="btn danger-fill" data-act="dgr-yes">${esc(ok)}</button></footer>
+          <button class="btn ${plain ? 'primary' : 'danger-fill'}" data-act="dgr-yes">${esc(ok)}</button></footer>
       </div>`;
     $('#dgr-cancel')?.focus();
   });
@@ -4032,7 +4041,9 @@ function msgCan(m) {
     copy: !!String(m?.text || '').trim() && !rights.noforwards,
     edit: real && !!m.out && !m.fwd && !!String(m.text || '').trim() && EDITABLE.has(m.media || '')
       && (S.view.chat.kind === 'channel' || Date.now() / 1000 - m.t < EDIT_WINDOW) && canSendHere(),
-    pin: false, select: false, delete: false, react: false };
+    pin: real && !!rights.pin, select: real,
+    delete: real && (rights.type === 'private' || rights.type === 'basic' || !!m.out || !!rights.delete_any),
+    react: real && S.view.chat.joined !== false };
 }
 function msgBtn(m) {
   if (!Object.values(msgCan(m)).some(Boolean)) return '';
@@ -4062,6 +4073,8 @@ function patchMsg(cid, id, patch) {
   const m = msgById(id);
   if (!m) return;
   Object.assign(m, patch);
+  const pl = S.pins[cid]?.list;
+  if (patch.text !== undefined && pl && pl.some((q) => String(q.id) === String(id))) loadPins(cid);
   renderMsgs();
 }
 function onMsgPatch(ev) {
@@ -4083,6 +4096,9 @@ function openMsgMenu(mid, x, y, alignRight = false) {
   const s = getSelection();
   const sel = s && !s.isCollapsed && b && s.anchorNode && b.contains(s.anchorNode) ? s.toString().trim() : '';
   let h = '';
+  if (can.react) {
+    h += '<div class="ctx-reacts">' + QUICK_REACTIONS.map((e) => `<button class="ctx-react${m.my_reaction === e ? ' on' : ''}" data-act="msg-react" data-id="${esc(mid)}" data-e="${esc(e)}" aria-label="Реакция ${esc(e)}">${emoShow(e)}</button>`).join('') + '</div>';
+  }
   for (const [k, text, act, ic] of MSG_MENU) {
     if (!can[k]) continue;
     const label = k === 'copy' && sel ? 'Копировать выделенное' : k === 'pin' && m.pinned ? 'Открепить' : text;
@@ -4266,6 +4282,7 @@ async function fwdSend() {
     const sent = r.sent || [];
     if (sent.length) toast(`Переслано в ${sent.length} ${plural(sent.length, 'чат', 'чата', 'чатов')}`);
     for (const x of r.failed || []) toast(`Не переслалось в «${x.name}»: ${x.error}`, 'err');
+    if (S.pick) pickEnd();
   } catch (e) {
     if (S.fwd === f) { f.busy = false; syncForward(); }
     toast(e.message, 'err');
@@ -4295,6 +4312,154 @@ document.addEventListener('keydown', (e) => {
 
 function copyText(text) {
   navigator.clipboard.writeText(text).then(() => toast('Скопировано'), () => toast('Скопировать не вышло', 'err'));
+}
+
+// ---- удалить, закреплённое, реакции, выбрать несколько
+const PICK_MAX = 100; // сколько сообщений можно выбрать за раз
+
+// Удалить сообщения (номера); rights.type: private — галочка «Также удалить для <имя>»; basic — «Удалить для всех»
+// (свои или ты админ); super / channel — без галочки
+async function msgDelete(ids) {
+  const cid = S.cur, rights = S.view?.chat?.rights || {};
+  const list = ids.map(msgById).filter(Boolean);
+  const n = list.length;
+  if (!cid || !n) return null;
+  const allMine = list.every((m) => m.out);
+  const many = n > 1, nm = chatName(cid);
+  const title = many ? `Удалить ${n} ${plural(n, 'сообщение', 'сообщения', 'сообщений')}?` : 'Удалить сообщение?';
+  const mine = (many ? 'Сообщения пропадут' : 'Сообщение пропадёт') + ' у тебя — и в Telegram, и в копии Yukogram.';
+  const all = (many ? 'Сообщения пропадут' : 'Сообщение пропадёт') + ' у всех в этом чате — и в Telegram, и в копии Yukogram.';
+  const gone = many ? ' Вернуть их будет нельзя.' : ' Вернуть его будет нельзя.';
+  let q;
+  if (rights.type === 'private') q = { title, text: mine + gone, check: `Также удалить для ${nm}`, ok: 'Удалить' };
+  else if (rights.type === 'basic') q = { title, text: mine + gone, check: allMine || rights.delete_any ? 'Удалить для всех' : '', ok: 'Удалить' };
+  else q = { title, text: all + gone, check: '', ok: 'Удалить' };
+  const a = await askDanger(q);
+  if (!a) return null;
+  const r = await run(() => api(`/api/chats/${enc(cid)}/msgs/delete`, { ids: list.map((m) => Number(m.id)), revoke: !!a.both }));
+  if (!r) return null;
+  const gotIds = r.ids || list.map((m) => Number(m.id));
+  dropMsgs(cid, gotIds);
+  if (S.pick && S.cur === cid) pickEnd();
+  toast(gotIds.length > 1 ? `Удалено: ${gotIds.length}` : 'Сообщение удалено');
+  return r;
+}
+// Сообщения пропали из чата насовсем (своё удаление или удалили с другого устройства)
+function dropMsgs(cid, ids) {
+  const gone = new Set(ids.map(String));
+  if (S.quote[cid] && gone.has(String(S.quote[cid].id))) quoteDone(cid);
+  if (S.msgEdit && S.msgEdit.cid === cid && gone.has(String(S.msgEdit.id))) editEnd();
+  const pl = S.pins[cid]?.list;
+  if (pl && pl.some((q) => gone.has(String(q.id)))) loadPins(cid);
+  if (S.cur !== cid || !S.view) return;
+  S.view.messages = S.view.messages.filter((m) => !gone.has(String(m.id)));
+  if (S.pick) { for (const id of gone) S.pick.delete(id); if (!S.pick.size) S.pick = null; }
+  renderMsgs();
+  renderCbar();
+  scheduleReloadChats();
+}
+function onRemoved(ev) { dropMsgs(ev.chat_id, ev.ids || []); }
+
+// ---- закреплённые
+async function pinAsk(mid) {
+  const cid = S.cur;
+  if (!cid) return null;
+  const priv = S.view?.chat?.rights?.type === 'private';
+  const a = await askDanger(priv
+    ? { title: 'Закрепить сообщение?', text: 'Оно будет вверху чата.', check: 'Также закрепить для ' + chatName(cid), checked: true, ok: 'Закрепить', plain: true }
+    : { title: 'Закрепить сообщение?', text: 'Оно будет вверху чата у всех участников.', check: 'Уведомить всех', ok: 'Закрепить', plain: true });
+  if (!a) return null;
+  const body = priv ? { mid: Number(mid), notify: false, both: !!a.both } : { mid: Number(mid), notify: !!a.both, both: true };
+  const r = await run(() => api(`/api/chats/${enc(cid)}/msgs/pin`, body), 'Закреплено');
+  if (r) { patchMsg(cid, mid, { pinned: true }); loadPins(cid); }
+  return r;
+}
+async function unpinAsk(mid) {
+  const cid = S.cur;
+  if (!cid) return null;
+  const N = S.pins[cid]?.list.length || 0;
+  const a = await askDanger({ title: 'Открепить сообщение?', text: 'Оно останется в чате, но уйдёт из закреплённых.',
+    check: N > 1 ? 'Открепить все (' + N + ')' : '', ok: 'Открепить', plain: true });
+  if (!a) return null;
+  const all = !!a.both;
+  const r = await run(() => api(`/api/chats/${enc(cid)}/msgs/unpin`, { mid: all ? null : Number(mid) }), all ? 'Все сообщения откреплены' : 'Откреплено');
+  if (r && S.cur === cid && S.view) {
+    for (const m of S.view.messages) if (all || String(m.id) === String(mid)) m.pinned = false;
+    renderMsgs();
+  }
+  if (r) loadPins(cid);
+  return r;
+}
+async function loadPins(cid) {
+  let list = [];
+  try { list = (await api(`/api/chats/${enc(cid)}/pins`)).pins || []; } catch (e) { list = []; }
+  S.pins[cid] = { list, i: 0 };
+  if (S.cur === cid) renderPins();
+}
+function renderPins() {
+  const el = $('#pinmsg');
+  if (!el) return;
+  const cid = S.cur, p = S.pins[cid], list = p?.list || [];
+  if (!list.length || S.pinHide[cid] === list[0].id) { el.hidden = true; el.innerHTML = ''; return; }
+  const N = list.length, i = Math.min(p.i, N - 1), can = !!S.view?.chat?.rights?.pin;
+  const head = N > 1 ? `Закреплённое сообщение #${N - i} из ${N}` : 'Закреплённое сообщение';
+  const x = can ? 'Открепить' : 'Скрыть';
+  el.innerHTML = `<button class="pm-main" data-act="pin-step" title="Перейти к сообщению">${ICON.pin}<span class="pm-body"><b>${esc(head)}</b><span class="pm-text">${esc(qText(list[i]))}</span></span></button><button class="iconbtn pm-x" data-act="pin-x" title="${x}" aria-label="${x}">${ICON.close}</button>`;
+  el.hidden = false;
+}
+function onPins(ev) {
+  if (S.cur !== ev.chat_id || !S.view) return;
+  const ids = (ev.ids || []).map(String);
+  for (const m of S.view.messages) if (!ids.length ? !ev.pinned : ids.includes(String(m.id))) m.pinned = !!ev.pinned;
+  renderMsgs();
+  loadPins(ev.chat_id);
+}
+
+// ---- реакции
+// Плашки под сообщением: на чужих реакциях — тоже можно нажать, чтобы поставить такую же
+function reactsHtml(m) {
+  if (Array.isArray(m.reactions) && m.reactions.length) {
+    const off = m.deleted || !msgCan(m).react;
+    return '<div class="mreacts">' + m.reactions.map((r) => {
+      const my = !!r.my, title = my ? 'Твоя реакция — нажми, чтобы убрать' : 'Поставить такую же';
+      return `<button class="rchip${my ? ' my' : ''}" type="button" ${off ? 'disabled' : `data-act="react-chip" data-id="${esc(m.id)}" data-e="${esc(r.e)}"`} title="${title}">${emoShow(r.e)} ${esc(r.n)}</button>`;
+    }).join('') + '</div>';
+  }
+  return m.my_reaction ? `<span class="myreact" title="Твоя реакция">${esc(m.my_reaction)}</span>` : '';
+}
+async function msgReact(mid, emoji) {
+  const cid = S.cur, m = msgById(mid);
+  if (!cid || !m) return null;
+  const e = emoji === m.my_reaction ? '' : emoji;
+  const r = await run(() => api(`/api/chats/${enc(cid)}/msgs/react`, { mid: Number(mid), emoji: e }));
+  if (r) patchMsg(cid, mid, { reactions: r.reactions, my_reaction: r.my_reaction });
+  return r;
+}
+
+// ---- выбрать несколько
+function pickStart(mid) {
+  S.shot = null;
+  if (S.msgEdit) editEnd();
+  S.pick = new Set([String(mid)]);
+  renderMsgs();
+  renderCbar();
+}
+function pickEnd() {
+  S.pick = null;
+  renderMsgs();
+  renderCbar();
+}
+const pickMsgs = () => (S.pick && S.view ? S.view.messages.filter((m) => S.pick.has(String(m.id))) : []);
+function pickBarHtml() {
+  const list = pickMsgs(), n = list.length, rights = S.view?.chat?.rights || {};
+  const noFwd = list.some((x) => !msgCan(x).forward);
+  const noCopy = !!rights.noforwards || !list.some((x) => String(x.text || '').trim());
+  const noDel = list.some((x) => !msgCan(x).delete);
+  return `<div class="cbar-row shotbar pickbar">${ICON.select}<span>Выбрано: ${n}</span><span class="spacer"></span>
+    <button class="btn small" data-act="pick-forward" ${noFwd ? 'disabled title="Здесь запрещено пересылать"' : ''}>Переслать ${n}</button>
+    <button class="btn small" data-act="pick-copy" ${noCopy ? 'disabled' : ''}>Копировать</button>
+    <button class="btn small danger-text" data-act="pick-delete" ${noDel ? 'disabled title="Некоторые из выбранных удалить нельзя"' : ''}>Удалить ${n}</button>
+    <button class="btn small ghost" data-act="pick-end">Отмена</button></div>`;
 }
 
 // ------------------------------------------------------------------ собеседник
@@ -4789,6 +4954,7 @@ function renderCbar() {
       <button class="btn small ghost" data-act="shot">Отмена</button></div>`;
     return;
   }
+  if (S.pick) { el.innerHTML = pickBarHtml(); return; }
   let h = sendingHtml(S.sendProgress[S.cur]);
   h += editBarHtml() || quoteBarHtml();
   if (S.schedOpen) {
@@ -5979,8 +6145,10 @@ const ACT = {
   'summary-close': () => { delete S.sum[S.cur]; renderDouble(); },
   star: () => setChatField('star', !S.view?.chat?.star).then(() => { if (S.view) renderChatHead(); }),
   shot: () => {
+    S.pick = null;
     S.shot = S.shot ? null : new Set();
     $('#msgs')?.classList.toggle('shotmode', !!S.shot);
+    $('#msgs')?.classList.remove('pickmode');
     $$('#msgs .b.sel').forEach((b) => b.classList.remove('sel'));
     if (S.shot) toast('Щёлкай по сообщениям, которые попадут на картинку');
     renderCbar();
@@ -6398,6 +6566,37 @@ Object.assign(ACT, {
   'fwd-go': () => fwdSend(),
   'quote-cancel': () => quoteDone(S.cur),
   'quote-jump': (a) => jumpTo(a.dataset.id),
+  'msg-delete': (a) => { closeMenu(); msgDelete([a.dataset.id]); },
+  'msg-pin': (a) => { closeMenu(); const m = msgById(a.dataset.id); if (m) (m.pinned ? unpinAsk : pinAsk)(a.dataset.id); },
+  'msg-react': (a) => { closeMenu(); msgReact(a.dataset.id, a.dataset.e); },
+  'react-chip': (a) => msgReact(a.dataset.id, a.dataset.e),
+  'pin-step': () => {
+    const p = S.pins[S.cur];
+    if (!p || !p.list.length) return;
+    const i = Math.min(p.i, p.list.length - 1);
+    jumpTo(p.list[i].id);
+    p.i = (i + 1) % p.list.length;
+    renderPins();
+  },
+  'pin-x': () => {
+    const p = S.pins[S.cur];
+    if (!p || !p.list.length) return;
+    const q = p.list[Math.min(p.i, p.list.length - 1)];
+    if (S.view?.chat?.rights?.pin) unpinAsk(q.id);
+    else { S.pinHide[S.cur] = p.list[0].id; renderPins(); }
+  },
+  'msg-select': (a) => { closeMenu(); pickStart(a.dataset.id); },
+  'pick-forward': () => { const ids = pickMsgs().map((m) => m.id); if (ids.length) openForward(ids); },
+  'pick-copy': () => {
+    const list = pickMsgs();
+    if (!list.length) return;
+    const t = list.length === 1 ? String(list[0].text || '')
+      : list.map((x) => `${x.out ? 'Ты' : (x.who || chatName(S.cur))}: ${x.text || mediaLabel(x.media, x.emoji)}`).join('\n');
+    if (t.trim()) copyText(t);
+    pickEnd();
+  },
+  'pick-delete': () => { const ids = pickMsgs().map((m) => m.id); if (ids.length) msgDelete(ids); },
+  'pick-end': () => pickEnd(),
 });
 // Панель закрывается щелчком мимо (поле ввода — не мимо: можно печатать и вставлять эмодзи) и по Esc
 document.addEventListener('click', (e) => {
@@ -6407,12 +6606,17 @@ document.addEventListener('click', (e) => {
 }, true);
 
 document.addEventListener('click', (e) => {
-  if (S.shot) {  // скриншот: щелчок по сообщению — выбрать / снять
+  const sel = S.shot || S.pick;
+  if (sel) {  // скриншот и выбор: щелчок по сообщению — выбрать / снять
     const b = e.target.closest('#msgs .b[data-mid]');
     if (b && !e.target.closest('button, a, textarea, input')) {
       const id = b.dataset.mid;
-      if (S.shot.has(id)) S.shot.delete(id); else S.shot.add(id);
-      b.classList.toggle('sel', S.shot.has(id));
+      if (S.pick && (b.classList.contains('filtered') || b.classList.contains('del'))) return;
+      if (sel.has(id)) sel.delete(id);
+      else if (S.pick && sel.size >= PICK_MAX) { toast(`За раз — не больше ${PICK_MAX} сообщений`); return; }
+      else sel.add(id);
+      if (S.pick && !sel.size) { pickEnd(); return; }
+      b.classList.toggle('sel', sel.has(id));
       renderCbar();
       return;
     }
@@ -6561,6 +6765,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('#profmodal')) { closeModal($('#profmodal')); return; }
   if (e.key === 'Escape' && S.csearch) { S.csearch = null; renderChatHead(); return; }
   if (e.key === 'Escape' && S.page === 'settings' && !S.editing) { ACT['settings-close'](); return; }
+  if (e.key === 'Escape' && S.pick) { pickEnd(); return; }
   if (e.key === 'Escape' && S.msgEdit) { editEnd(); return; }
   if (e.key === 'Escape' && S.page === 'chats' && quoteFor(S.cur)) { quoteDone(S.cur); return; }
   if (e.key === 'Escape' && S.editing) { S.editing = null; renderDouble(); }

@@ -1753,3 +1753,29 @@ body.send-dragging::after { content: "Отпусти — отправлю в э�
 :root.streamer .fwd-row span { filter: blur(6px); transition: filter .15s; }
 :root.streamer .fwd-row:hover span { filter: none; }
 .fwd-panel .inp { width: 100%; box-sizing: border-box; resize: vertical; }
+
+/* ---- удалить, закреплённое, реакции, выбрать несколько */
+.ctx-reacts { display: flex; justify-content: space-between; gap: 2px; padding: 2px 2px 6px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
+.ctx-react { width: 30px; height: 30px; border-radius: 50%; border: 0; background: none; font-size: 19px; line-height: 1; cursor: pointer; padding: 0; display: grid; place-items: center; }
+.ctx-react:hover, .ctx-react:focus-visible, .ctx-react.on { background: var(--double-soft); }
+.mreacts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; white-space: normal; }
+.rchip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 12px; border: 1px solid transparent; background: var(--double-soft); color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+.rchip.my { border-color: var(--double); font-weight: 600; }
+.rchip:disabled { cursor: default; opacity: .7; }
+.b.out .rchip { background: color-mix(in srgb, #fff 22%, transparent); }
+.b.out .rchip.my { border-color: currentColor; }
+.pinmsg { display: flex; align-items: center; gap: 8px; padding: 5px 10px 5px 16px; border-top: 1px solid var(--line); }
+.pinmsg[hidden] { display: none; }
+.pm-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; border: 0; background: none; padding: 0; margin: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.pm-body { display: flex; flex-direction: column; min-width: 0; border-left: 2px solid var(--double); padding-left: 8px; }
+.pm-body b { font-size: 13px; font-weight: 600; color: var(--double); }
+.pm-text { font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pinmsg svg { width: 17px; height: 17px; fill: none; stroke: var(--double); stroke-width: 1.7; stroke-linejoin: round; flex: none; }
+.pinmsg .pm-x svg { stroke: currentColor; width: 16px; height: 16px; }
+.msgs.pickmode .b { cursor: pointer; }
+.msgs.pickmode .b::before { content: ''; position: absolute; top: -8px; left: -8px; width: 20px; height: 20px; box-sizing: border-box; border-radius: 50%; background: var(--panel); border: 2px solid var(--muted); box-shadow: var(--shadow); z-index: 2; display: grid; place-items: center; color: #fff; font-size: 12px; line-height: 1; }
+.msgs.pickmode .b.sel::before { content: '✓'; background: var(--double); border-color: var(--double); }
+.msgs.pickmode .b.sel { outline: 3px solid var(--double); outline-offset: 1px; }
+.msgs.pickmode .mquote, .msgs.pickmode .rchip { pointer-events: none; }
+:root.streamer .pinmsg .pm-text { filter: blur(6px); transition: filter .15s; }
+:root.streamer .pinmsg .pm-text:hover { filter: none; }
