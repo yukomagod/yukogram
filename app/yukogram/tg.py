@@ -367,6 +367,7 @@ class TG:
         self._docs: dict[str, object] = {}
         self._sets: dict[str, tuple[int, int]] = {}
         self._panel_cache: tuple[float, dict] | None = None
+        self._docs_owner = ""  # чьи они (id аккаунта): вошёл другой — прежние забываем
 
     # ---- состояние ----
 
@@ -1391,19 +1392,51 @@ class TG:
 
     # ---- вложения, стикеры, гифки ----
 
-    async def _send_failed(self, e) -> None:
-        """Ошибка отправки -> понятный UserError (или FloodWait)."""
+    # Что в этом чате нельзя отправлять — по коду ошибки Telegram. Для части кодов в Telethon 1.42 нет своего
+    # класса (музыка, файлы, кружки) — они приходят общей ForbiddenError с кодом в .message.
+    _FORBIDDEN = {"CHAT_SEND_STICKERS_FORBIDDEN": "стикеры", "CHAT_SEND_GIFS_FORBIDDEN": "гифки",
+                  "CHAT_SEND_PHOTOS_FORBIDDEN": "фото", "CHAT_SEND_VIDEOS_FORBIDDEN": "видео",
+                  "CHAT_SEND_VOICES_FORBIDDEN": "голосовые", "CHAT_SEND_ROUNDVIDEOS_FORBIDDEN": "кружки",
+                  "CHAT_SEND_AUDIOS_FORBIDDEN": "музыку", "CHAT_SEND_DOCS_FORBIDDEN": "файлы"}
+
+    @staticmethod
+    def _rpc_code(e) -> str:
+        """Код ошибки Telegram (CHAT_SEND_PHOTOS_FORBIDDEN): у знакомых Telethon — по классу, у прочих — из .message."""
+        from telethon import errors
+        for code, cls in errors.rpc_errors_dict.items():
+            if type(e) is cls:
+                return code
+        return str(getattr(e, "message", "") or "").upper()
+
+    async def _send_failed(self, e, media: str = "файлы") -> None:
+        """Ошибка отправки -> понятный UserError (или FloodWait). media — что отправляли, если в чате нельзя
+        никаких вложений («файлы», «стикеры», «гифки»)."""
         from telethon import errors
         if isinstance(e, errors.FloodWaitError):
             raise _flood(e)
         if auth_dead(e):
             await self._session_dead(e)
             raise UserError(ACCOUNT_DEAD if _account_dead(e) else AUTH_DEAD) from e
-        if isinstance(e, (errors.ChatSendMediaForbiddenError, errors.ChatWriteForbiddenError)):
-            raise UserError("В этом чате нельзя отправлять файлы") from e
-        if isinstance(e, errors.RPCError):
-            raise UserError(f"Telegram не отправил файл: {e}") from e
-        raise e
+        if not isinstance(e, errors.RPCError):
+            raise e
+        code = self._rpc_code(e)
+        if code in self._FORBIDDEN:
+            raise UserError(f"В этом чате нельзя отправлять {self._FORBIDDEN[code]}") from e
+        if code == "CHAT_SEND_MEDIA_FORBIDDEN":
+            raise UserError(f"В этом чате нельзя отправлять {media}") from e
+        if code == "CHAT_SEND_PLAIN_FORBIDDEN":  # подпись — это текст
+            raise UserError("В этом чате нельзя отправлять текст — отправь без подписи") from e
+        if code == "VOICE_MESSAGES_FORBIDDEN":
+            raise UserError("Этот человек не принимает голосовые") from e
+        if code in ("CHAT_WRITE_FORBIDDEN", "CHAT_ADMIN_REQUIRED"):
+            raise UserError("В этот чат нельзя писать") from e
+        if code == "USER_BANNED_IN_CHANNEL":
+            raise UserError("Тебе запретили писать в этот чат") from e
+        if isinstance(e, errors.SlowModeWaitError):
+            raise UserError(f"В этом чате медленный режим: следующее можно отправить через {e.seconds} сек") from e
+        if isinstance(e, errors.ForbiddenError):
+            raise UserError("В этом чате нельзя отправлять такое") from e
+        raise UserError(f"Telegram не отправил файл: {e}") from e
 
     @contextlib.asynccontextmanager
     async def _best_effort_action(self, peer, act):
@@ -1424,9 +1457,11 @@ class TG:
                     log.info("«Отправляет файл…» не закрылось: %s", e)
 
     async def send_media(self, chat_id: str, groups: list[list[dict]], caption: str = "", reply_to: int | None = None,
-                         mark_read: bool = True, typing: bool = False, progress=None) -> list[dict]:
+                         mark_read: bool = True, typing: bool = False, progress=None, on_sent=None) -> list[dict]:
         """Отправляет файлы: каждая группа — одно сообщение или альбом. Подпись и ответ — только у первой группы.
-        progress(done, total, n, of): отправлено байт из общего размера, номер файла (с 1) из скольких."""
+        progress(done, total, n, of): отправлено байт из общего размера, номер файла (с 1) из скольких.
+        on_sent(msgs): группа ушла — её сообщения сразу (свои отправки Telethon обработчикам не отдаёт, а следующая
+        группа может и не уйти)."""
         from telethon import errors
         self._require()
         peer = await self._peer(chat_id)
@@ -1485,8 +1520,19 @@ class TG:
                 raise
             except Exception as e:
                 await self._send_failed(e)
-            sent += [msg_dict(m) for m in (r if isinstance(r, list) else [r])]
+            # None — Telegram не вернул сообщение (бывает с альбомами): показывать нечего, но группа ушла
+            got = [msg_dict(m) for m in (r if isinstance(r, list) else [r]) if m is not None]
+            sent += got
+            if on_sent:
+                on_sent(got)
         return sent
+
+    def _own_docs(self) -> None:
+        """Стикеры, наборы и гифки у каждого аккаунта свои: вошёл другой — прежние (и кеш панели) забываем."""
+        who = str((self.me or {}).get("id") or "")
+        if self._docs_owner != who:
+            self._docs_owner = who
+            self._docs, self._sets, self._panel_cache = {}, {}, None
 
     def _remember_doc(self, doc) -> str:
         key = str(doc.id)
@@ -1505,6 +1551,7 @@ class TG:
         """Недавние, избранные и наборы стикеров; Telegram спрашиваем не чаще раза в 10 минут."""
         from telethon import errors, functions
         self._require()
+        self._own_docs()
         if self._panel_cache and time.monotonic() - self._panel_cache[0] < 600:
             return self._panel_cache[1]
         try:
@@ -1528,8 +1575,10 @@ class TG:
     async def sticker_set(self, set_id: str) -> list[dict]:
         from telethon import errors, functions, types
         self._require()
+        self._own_docs()
         ref = self._sets.get(str(set_id))
         if ref is None:
+            self._panel_cache = None  # «ещё раз» — и наборы спросим у Telegram заново
             raise UserError("Не нашёл этот набор — открой панель ещё раз")
         try:
             r = await self._guard(self.client(functions.messages.GetStickerSetRequest(
@@ -1543,6 +1592,7 @@ class TG:
     async def saved_gifs(self) -> list[dict]:
         from telethon import errors, functions, types
         self._require()
+        self._own_docs()
         try:
             r = await self._guard(self.client(functions.messages.GetSavedGifsRequest(hash=0)))
         except errors.FloodWaitError as e:
@@ -1559,6 +1609,7 @@ class TG:
     async def doc_thumb(self, doc_id: str) -> tuple[str, bytes] | None:
         """Картинка стикера или гифки: превью от Telegram, а у обычного (webp) стикера — сам файл."""
         from telethon import types
+        self._own_docs()
         doc = self._docs.get(str(doc_id))
         if doc is None:
             return None
@@ -1574,12 +1625,16 @@ class TG:
         return (mime, data) if mime else None
 
     async def send_doc(self, chat_id: str, doc_id: str, reply_to: int | None = None, mark_read: bool = True) -> dict:
-        """Отправляет стикер или гифку из панели (документ, который показал sticker_panel / saved_gifs)."""
-        from telethon import errors
+        """Отправляет стикер или гифку из панели (документ, который показал sticker_panel / saved_gifs).
+        Если Telegram не вернул сообщение — {"media": ...} без id (ушло, но показать нечего)."""
+        from telethon import errors, types
         self._require()
+        self._own_docs()
         doc = self._docs.get(str(doc_id))
         if doc is None:
+            self._panel_cache = None  # «открой панель ещё раз» — и она спросит Telegram заново
             raise UserError("Не нашёл этот стикер — открой панель ещё раз")
+        sticker = any(isinstance(a, types.DocumentAttributeSticker) for a in getattr(doc, "attributes", None) or [])
         peer = await self._peer(chat_id)
         if mark_read:
             try:
@@ -1593,8 +1648,8 @@ class TG:
             self._docs.pop(str(doc_id), None)
             raise UserError("Не нашёл этот стикер — открой панель ещё раз")
         except Exception as e:
-            await self._send_failed(e)
-        return msg_dict(m)
+            await self._send_failed(e, media="стикеры" if sticker else "гифки")
+        return msg_dict(m) if m is not None else {"media": "sticker" if sticker else "gif"}
 
     async def voice_bytes(self, chat_id: str, msg_id: int) -> bytes | None:
         """Звук голосового сообщения (Ogg) — чтобы проиграть в окне; больше 20 МБ не берём."""

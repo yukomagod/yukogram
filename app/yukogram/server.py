@@ -206,9 +206,22 @@ def create_app(engine: Engine, port: int) -> Starlette:
         return int(body["reply_to"]) if str(body.get("reply_to") or "").strip().isdigit() else None
 
     async def chat_upload(request, body):
+        from starlette.requests import ClientDisconnect
         name = urllib.parse.unquote(request.headers.get("x-filename", "") or "файл")
-        mime = request.headers.get("x-mime") or request.headers.get("content-type", "")
-        return await engine.upload_save(cid(request), request.stream(), name, mime)
+        # Тип файла — только от окна (Content-Type у загрузки всегда octet-stream); нет — угадаем по имени
+        mime = request.headers.get("x-mime", "")
+        try:
+            length = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            length = 0
+        try:
+            return await engine.upload_save(cid(request), request.stream(), name, mime, length=length)
+        except ClientDisconnect:  # окно оборвало загрузку (закрыли окно отправки) — недогруженное уже стёрто
+            raise UserError("Загрузку прервали")
+
+    async def chat_upload_drop(request, body):
+        ids = body.get("ids")
+        return engine.upload_drop(cid(request), ids if isinstance(ids, list) else [])
 
     async def chat_send_files(request, body):
         items = body.get("items")
@@ -680,6 +693,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/chats/{cid}/suggest", chat_suggest, P),
         r("/api/chats/{cid}/send", chat_send, P),
         r("/api/chats/{cid}/upload", chat_upload, P),
+        r("/api/chats/{cid}/upload_drop", chat_upload_drop, P),
         r("/api/chats/{cid}/send_files", chat_send_files, P),
         r("/api/chats/{cid}/send_voice", chat_send_voice, P),
         r("/api/chats/{cid}/send_cancel", chat_send_cancel, P),

@@ -592,7 +592,7 @@ class DemoTG:
         return m
 
     async def send_media(self, cid: str, groups: list[list[dict]], caption: str = "", reply_to: int | None = None,
-                         mark_read: bool = True, typing: bool = False, progress=None) -> list[dict]:
+                         mark_read: bool = True, typing: bool = False, progress=None, on_sent=None) -> list[dict]:
         from pathlib import Path
         from .config import UserError
         from .tg import FloodWait
@@ -608,12 +608,14 @@ class DemoTG:
         done = n = 0
         sent = []
         for gi, group in enumerate(groups):
-            for k, item in enumerate(group):
+            for item in group:
                 n += 1
                 await asyncio.sleep(0.05)  # «загружается»: видно ход, и работает отмена
                 done += int(item.get("size") or 0)
                 if progress:
                     progress(min(total, done), total, n, of)
+            went = []  # группа (альбом) уходит разом, как в настоящем Telegram, — когда загрузилась вся
+            for k, item in enumerate(group):
                 kind = item.get("kind") or "file"
                 extra = {}
                 if kind in ("voice", "video", "audio"):
@@ -631,7 +633,10 @@ class DemoTG:
                     if data:
                         self.__dict__.setdefault("_media_bytes", {})[(str(cid), m["id"])] = (
                             item.get("mime") or ("audio/ogg" if kind == "voice" else "image/png"), data)
-                sent.append(m)
+                went.append(m)
+            sent += went
+            if on_sent and group:
+                on_sent(went)
         return sent
 
     async def sticker_panel(self) -> dict:

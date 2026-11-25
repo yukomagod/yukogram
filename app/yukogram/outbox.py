@@ -133,13 +133,14 @@ class Uploads:
             except OSError:
                 pass
 
-    def sweep(self, max_age: float = 6 * 3600) -> int:
-        """Стереть загрузки старше max_age секунд (по времени изменения файла данных); вернуть сколько."""
+    def sweep(self, max_age: float = 6 * 3600, keep=()) -> int:
+        """Стереть загрузки старше max_age секунд (по времени изменения файла данных), кроме id из keep
+        (они сейчас уходят); вернуть сколько."""
         cutoff = time.time() - max_age
         n = 0
         for p in self.folder.glob("*.bin"):
             try:
-                if _ID.fullmatch(p.stem) and p.stat().st_mtime < cutoff:
+                if _ID.fullmatch(p.stem) and p.stem not in keep and p.stat().st_mtime < cutoff:
                     self.drop(p.stem)
                     n += 1
             except OSError:
