@@ -1320,6 +1320,11 @@ function setScam(cid, mid, mark) {
   b.insertAdjacentHTML('beforebegin', html);
   b.previousElementSibling?.classList.add('fresh');
 }
+// «Это не развод»: «тревожить реже» обещаем, только когда сервер сказал, что вид развода и правда ослаб (tuned —
+// две и больше ложных тревог, не «просят код»); иначе — просто «Запомнил», как у файлов в 2.2.0
+function scamOkText(r) {
+  return r && r.tuned ? 'Запомнил: это не развод. На похожее Yukogram будет тревожить реже' : 'Запомнил: это не развод';
+}
 
 // Обзор «Защиты» (устройства, тревоги, счётчики). Каждый раз — запрос к Telegram, поэтому только по делу:
 // при запуске, при срочном уведомлении, после кнопок и когда открыто окно «Защита»
@@ -4621,9 +4626,10 @@ const ACT = {
   },
   'scam-ok': async (a) => {
     const cid = S.cur, mid = a.dataset.id;
-    if (!(await run(() => api('/api/protect/dismiss', { cid, mid: Number(mid) })))) return;
+    const r = await run(() => api('/api/protect/dismiss', { cid, mid: Number(mid) }));
+    if (!r) return;
     setScam(cid, mid, null);
-    toast('Запомнил: это не развод. На похожее Yukogram будет тревожить реже');
+    toast(scamOkText(r));
   },
   'scam-block': async (a) => {
     const cid = S.cur, mid = a.dataset.id;

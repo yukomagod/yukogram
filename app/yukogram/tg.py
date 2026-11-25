@@ -984,16 +984,27 @@ class TG:
         return res
 
     async def latest_login_code(self) -> str:
-        """Код входа из последних сообщений служебного чата или "". Только в памяти: не логируется и не хранится."""
+        """Код входа из последних сообщений служебного чата или "" (кода там нет). Только в памяти: не логируется и не
+        хранится. «Подожди» от Telegram — FloodWait с временем ожидания, мёртвый вход — как у всех (_guard), другой
+        сбой — «не смог прочитать служебный чат»: «кода нет» говорится, только когда чат прочитан."""
+        from telethon import errors
         self._require()
-        try:
+
+        async def read() -> str:
             async for m in self.client.iter_messages(SERVICE_CHAT, limit=5):
                 code = find_login_code(getattr(m, "raw_text", "") or "")
                 if code:
                     return code
-        except Exception as e:
+            return ""
+        try:
+            return await self._guard(read())
+        except errors.FloodWaitError as e:
+            raise _flood(e) from None
+        except UserError:
+            raise
+        except Exception as e:  # текст ошибки может нести код: в журнал — только её вид, исходную ошибку не цепляем
             log.warning("Служебный чат не прочитан: %s", type(e).__name__)
-        return ""
+            raise UserError("Не смог прочитать служебный чат Telegram — попробуй ещё раз чуть позже") from None
 
     async def profile(self, peer_id: str) -> dict:
         """Профиль человека, группы или канала: то, что Telegram показывает всем (или тебе — по настройкам человека)."""

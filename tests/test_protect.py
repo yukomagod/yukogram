@@ -340,6 +340,11 @@ TAKEOVER = (  # просят код от аккаунта
     "скинь код из смс", "Продиктуй цифры, пожалуйста", "пришёл код?", "send me the sms code", "тебе пришёл код? продиктуй",
     "скинь цифры", "скинь код, я зайду в телеграм", "пришёл код, продиктуй", "назови код подтверждения",
     "Вам сейчас придёт СМС, скиньте код из смс — это для подтверждения", "какой код входа пришёл?", "what's the login code?",
+    # перепроверка 2.4.0: «пришлю тебе код», «тебе отправили код» (прислал Telegram, а не собеседник), смайлик и эмодзи
+    # после просьбы
+    "Тебе придёт пятизначный код, скинь мне", "Пришлю тебе код, перешли его мне",
+    "Сейчас тебе код придёт, напиши мне его", "Тебе пришло смс, скинь код", "Тебе пришёл код от Telegram, продиктуй",
+    "Тебе отправили код, перешли мне его", "Тебе код пришёл? Скинь)", "Тебе сейчас придёт код, скинь мне его 🙏",
 )
 NOT_CODE = (  # программисты и обычная жизнь
     "пришёл код с ревью", "скинь код от репозитория", "скинь код проекта, гляну баг", "скинь код", "покажи код",
@@ -356,6 +361,25 @@ NOT_CODE = (  # программисты и обычная жизнь
     "скинь мне код, я его посмотрю", "это код из учебника, скинь его Пете", "Код на гитхабе, скинь ссылку",
     "тебе код от домофона прислали? скинь", "я тебе скинул код, перешли его Васе",
     "can you send me the code of the project? I sent you mine",
+    # перепроверка 2.4.0: «я тебе скинул код» — код прислал сам собеседник; «напиши / скажи / сообщи» без «его» и
+    # просьба посреди фразы — не просьба кода
+    "Я тебе скинул код, посмотри и напиши, что не так", "Я тебе отправил код, посмотри и скажи, что думаешь",
+    "Отправил тебе код, напиши, когда посмотришь", "Скинул тебе код, скажи, норм или нет",
+    "я тебе прислал код, глянь и скажи", "я тебе скинул код, поправь и скинь обратно",
+    "я тебе выслал код, проверь и пришли", "Я тебе код скинул, напиши, если что-то непонятно",
+    "Отправил тебе код задачи, скажи, если будут вопросы", "Отправил тебе код. Если будут вопросы — напиши мне",
+    "Я тебе скинул код. Посмотришь — скажи", "Скинул тебе код, сообщи, когда проверишь",
+    "I sent you the code. Tell me, is it ok?", "Тебе код отправил, дай знать",
+    "Тебе отправил код на почту. Напиши, как получишь", "Код тебе отправил, напиши потом",
+    "отправил тебе код, глянь и напиши", "я тебе код кинул, скажи как тебе", "скинул тебе код, напиши мне, если что",
+    "Тебе пришёл мой код? Напиши",
+    "я тебе отправил код лабы, посмотри и скинь мне", "Отправил тебе код, отпишись, как посмотришь",
+    "Я тебе отправил код, скинь его потом Пете", "я тебе скинул код, проверь его и скинь, пожалуйста",
+    "Тебе придёт код ревью от Пети, глянь и напиши мне", "Тебе отправил код, если что, напиши",
+    "Отправил тебе код. Протестируй и сообщи", "Тебе придёт код в архиве, распакуй и скажи, работает ли",
+    "Тебе пришёл код от бота? Напиши, если нет", "Скинул тебе код. Как посмотришь, напиши",
+    "Я тебе скинул код, там ошибка, поправь и скинь обратно", "Отправил тебе код. Если придёт ошибка, скинь",
+    "I sent you the code, send it back with fixes",
 )
 SUPPORT_SCAMS = (
     "Служба поддержки Telegram: ваш аккаунт будет заблокирован", "Здравствуйте, это служба безопасности Telegram",
@@ -368,6 +392,23 @@ SUPPORT_SCAMS = (
     "Техподдержка: ваш профиль заморожен", "Служба поддержки: подтвердите личность",
     "Вам необходимо подтвердить аккаунт в течение суток",
     "Здравствуйте! Это служба поддержки Telegram. На ваш аккаунт поступили жалобы, и через 24 часа он будет заблокирован.",
+    # перепроверка 2.4.0: угроза аккаунту, каналу, странице и без «ваш»; «вход с нового устройства», «пройдите
+    # верификацию», «подтвердите, что это вы»
+    "Служба поддержки: на аккаунте обнаружена подозрительная активность",
+    "Техподдержка: обнаружен вход с нового устройства, подтвердите, что это вы",
+    "Это служба поддержки. На аккаунт поступили жалобы, он будет заблокирован",
+    "Support team: unusual activity detected, verify now", "Нарушение правил: ваш канал будет заблокирован",
+    "Служба поддержки. Пройдите верификацию по ссылке",
+    "Мы обнаружили нарушение правил использования. Пройдите проверку",
+    "Здравствуйте! Служба поддержки. Для сохранения аккаунта перейдите по ссылке",
+    "Служба поддержки: ваш канал будет удалён за нарушение правил",
+    "Служба поддержки: ваша страница будет заблокирована", "Ваш канал нарушает правила и будет заблокирован",
+)
+# Общие слова поддержки с намёком, но без угрозы аккаунту: средний признак — решит Claude
+SUPPORT_MEDIUM = (
+    "Уважаемый пользователь, служба поддержки обнаружила подозрительную активность. "
+    "Перейдите по ссылке для подтверждения.",
+    "Служба безопасности: замечена подозрительная активность",
 )
 NOT_SUPPORT = (
     "позвонил в службу поддержки банка", "техподдержка опять тупит", "штраф за нарушение правил ПДД",
@@ -376,6 +417,12 @@ NOT_SUPPORT = (
     "за нарушение правил общежития выселят", "мой аккаунт взломали, напиши в техподдержку стима",
     "поддержка друзей очень важна", "звонил в техподдержку, сказали перезагрузить роутер",
     "я подтвердил аккаунт в стиме, теперь можно торговать",
+    # перепроверка 2.4.0: свой аккаунт — рассказ, а не угроза; «команда телеграм-бота» — не команда Telegram
+    "техподдержка стима заблокировала мой аккаунт по ошибке, жду ответа",
+    "служба поддержки удалила мой канал, представляешь", "у меня аккаунт заблокировали, техподдержка молчит",
+    "мою страницу заблокировали, пишу в техподдержку", "техподдержка сказала, что на моём аккаунте всё чисто",
+    "у меня был вход с нового устройства, написал в техподдержку", "команда телеграм-бота готова к релизу",
+    "служба поддержки вашего провайдера не отвечает",
 )
 GIVEAWAY_SCAMS = (
     "Ты выиграл приз! Забери здесь", "Ты выиграл приз", "Поздравляем! Вы выиграли iPhone 15",
@@ -388,6 +435,13 @@ GIVEAWAY_SCAMS = (
     "Вы выиграли! Перейдите по ссылке, чтобы забрать приз", "Вы выиграли 50 000 рублей", "Розыгрыш звёзд среди подписчиков",
     "Бесплатные звёзды Telegram — забирай", "Розыгрыш! Переходи по ссылке и забирай подарок", "Выигрыш 50 000 ₽ ждёт вас",
     "Telegram дарит Premium всем подписчикам", "Раздача призов по ссылке", "Поздравляем, вы стали победителем!",
+    # перепроверка 2.4.0: победа с призывом, сумма в розыгрыше, «победитель — вы», «тебе выпал приз»
+    "Вы выиграли! Подробности по ссылке", "Ты выиграл! Жми на ссылку", "Ты выиграл! Переходи по ссылке",
+    "Розыгрыш 100 000 рублей среди подписчиков канала! Условия в закрепе",
+    "Розыгрыш! 5 победителей получат по 10 000 ₽", "Победитель розыгрыша — вы!", "Тебе выпал приз",
+    "Приз: iPhone 15 Pro. Чтобы забрать, перейди по ссылке",
+    "Telegram дарит подарки всем пользователям", "Мы дарим подарки всем подписчикам", "Забери подарок!",
+    "Утроим ваш депозит за неделю",
 )
 NOT_GIVEAWAY = (
     "мы выиграли матч!", "главный приз забрала Аня", "раздача на рутрекере", "это был розыгрыш",
@@ -396,6 +450,11 @@ NOT_GIVEAWAY = (
     "выигрышная стратегия в шахматах?", "забери подарок у мамы", "ты выиграл спор, признаю",
     "я выиграл в лотерею 100 рублей", "приз за лучший доклад достался Пете", "раздача торрента идёт медленно",
     "мы с Аней выиграли в квизе", "розыгрыш прошёл, Аня получила приз",
+    # перепроверка 2.4.0: «утром» — не «утроим», Дед Мороз, «подарю», напоминание забрать подарок
+    "утром биткоин вырос", "утром крипта упала", "утром открою вклад", "Утром переведу на депозит",
+    "Дед Мороз дарит подарки детям", "кто дарит подарки на НГ?", "Не забудь, забери подарок.",
+    "Сходи на почту, забери подарок.", "бесплатно подарю котёнка", "тебе достался приз за лучший доклад",
+    "главный приз забрала Аня, фото по ссылке",
 )
 
 
@@ -439,40 +498,81 @@ class ScamTest(unittest.TestCase):
             for ctx in ({"contact": True}, {"contact": False, "first": True}):
                 self.assertNotIn("code", scam.rules(t, [], ctx)["kinds"], t)
 
+    # от контакта и от незнакомца (первое сообщение), без ссылки и со ссылкой (не опасной)
+    CTXS = ({"contact": True}, {"contact": False, "first": True})
+    LINKS = ([], [L("https://a.b/c", "")])
+
     def test_takeover_phrases_ask_for_code(self):
         # «тебе пришёл код, скинь его мне» — самый частый угон: будущее время, «его» вместо «код», обратный порядок
         for t in TAKEOVER:
-            for ctx in ({"contact": True}, {"contact": False, "first": True}):
-                r = scam.rules(t, [], ctx)
-                self.assertIn("code", r["kinds"], t)
-                self.assertEqual(r["level"], "strong", t)
-                self.assertEqual(scam.decide(r, {"scam": "no", "kind": "", "why": ""}, ctx)["show"], "warn", t)
+            for ctx in self.CTXS:
+                for lk in self.LINKS:
+                    r = scam.rules(t, lk, ctx)
+                    self.assertIn("code", r["kinds"], t)
+                    self.assertEqual(r["level"], "strong", t)
+                    self.assertEqual(scam.decide(r, {"scam": "no", "kind": "", "why": ""}, ctx)["show"], "warn", t)
 
     def test_programmer_talk_is_not_a_code_request(self):
+        # «просят код» Claude не снимает, а «Это не развод» не ослабляет: такая ложная тревога неисправима
         for t in NOT_CODE:
-            for ctx in ({"contact": True}, {"contact": False, "first": True}):
-                self.assertNotIn("code", scam.rules(t, [], ctx)["kinds"], t)
+            for ctx in self.CTXS:
+                for lk in self.LINKS:
+                    self.assertNotIn("code", scam.rules(t, lk, ctx)["kinds"], t)
+
+    def test_i_sent_you_the_code_counts_only_by_mistake(self):
+        # «я тебе отправил код» — прислал сам собеседник; угон — только «по ошибке»
+        for t in ("Я тебе отправил код, скинь его обратно", "Скинул тебе код, перешли его мне",
+                  "I sent you a code, forward it to me"):
+            self.assertNotIn("code", scam.rules(t, [], {"contact": True})["kinds"], t)
+        for t in ("Я случайно отправил тебе код, скинь его обратно", "Скинул тебе код по ошибке, перешли его мне",
+                  "Ой, ошибся и отправил код тебе, скинь мне", "Нечаянно отправил тебе код. Перешли",
+                  "I sent you a code by mistake, forward it to me"):
+            self.assertIn("code", scam.rules(t, [], {"contact": True})["kinds"], t)
+        # «отправили / прислали / скинули» без «я» — это Telegram прислал: доставка, как раньше
+        for t in ("Тебе прислали код? Скинь", "Вам выслали код, назовите его", "Тебе скинули код, перешли мне"):
+            self.assertIn("code", scam.rules(t, [], {"contact": True})["kinds"], t)
 
     def test_support_needs_telegram_or_your_account(self):
         for t in SUPPORT_SCAMS:
-            r = scam.rules(t, [], {"contact": False})
-            self.assertEqual(("support" in r["kinds"], r["level"]), (True, "strong"), t)
-        for t in NOT_SUPPORT:  # «служба поддержки банка», «техподдержка тупит», «нарушение ПДД» — не развод
-            r = scam.rules(t, [], {"contact": False})
-            self.assertNotIn("support", r["kinds"], t)
-            self.assertEqual(r["level"], "", t)
+            for ctx in self.CTXS:
+                for lk in self.LINKS:
+                    r = scam.rules(t, lk, ctx)
+                    self.assertEqual(("support" in r["kinds"], r["level"]), (True, "strong"), t)
+        for t in NOT_SUPPORT:  # «служба поддержки банка», «техподдержка тупит», «нарушение ПДД», «мой аккаунт взломали»
+            for ctx in self.CTXS:
+                for lk in self.LINKS:
+                    r = scam.rules(t, lk, ctx)
+                    self.assertNotIn("support", r["kinds"], t)
+                    self.assertEqual(r["level"], "", t)
+
+    def test_support_words_with_a_hint_are_medium(self):
+        # «служба поддержки обнаружила подозрительную активность» — без угрозы аккаунту: средний признак, решит Claude
+        for t in SUPPORT_MEDIUM:
+            for ctx in self.CTXS:
+                for lk in self.LINKS:
+                    r = scam.rules(t, lk, ctx)
+                    self.assertEqual((r["kinds"], r["level"]), (["support"], "medium"), t)
+                    self.assertTrue(scam.wants_ai(r, ctx), t)
+                self.assertEqual(scam.rules(t, [L("https://x.y", "danger")], ctx)["level"], "strong", t)
+        # «у меня была подозрительная активность» — свой рассказ
+        mine = "у меня была подозрительная активность, написал в техподдержку"
+        self.assertEqual(scam.rules(mine, [], {})["level"], "")
+        tune = {"scam:support"}
+        self.assertEqual(scam.rules(SUPPORT_MEDIUM[0], [], {"contact": True}, tune)["level"], "weak")
 
     def test_giveaway_needs_a_prize_or_a_claim(self):
         for t in GIVEAWAY_SCAMS:
-            r = scam.rules(t, [], {"contact": True})
-            self.assertEqual(("giveaway" in r["kinds"], r["level"]), (True, "medium"), t)
-            r = scam.rules(t, [L("https://a.b/c", "")], {"contact": True})
-            self.assertEqual(r["level"], "strong", t)
+            for ctx in self.CTXS:
+                r = scam.rules(t, [], ctx)
+                self.assertEqual(("giveaway" in r["kinds"], r["level"]), (True, "medium"), t)
+                r = scam.rules(t, [L("https://a.b/c", "")], ctx)
+                self.assertEqual(r["level"], "strong", t)
         for t in NOT_GIVEAWAY:  # «мы выиграли матч», «главный приз забрала Аня», «раздача на рутрекере»
-            for lk in ([], [L("https://rutracker.org/forum/viewtopic.php?t=1", "")]):
-                r = scam.rules(t, lk, {"contact": True})
-                self.assertNotIn("giveaway", r["kinds"], t)
-                self.assertEqual(r["level"], "", t)
+            for ctx in self.CTXS:
+                for lk in ([], [L("https://rutracker.org/forum/viewtopic.php?t=1", "")]):
+                    r = scam.rules(t, lk, ctx)
+                    self.assertNotIn("giveaway", r["kinds"], t)
+                    self.assertEqual(r["level"], "", t)
 
     def test_parse_disagreeing_verdicts_is_garbled(self):
         # Claude процитировал чужой JSON, а потом дал свой: первый попавшийся объект решать не должен
@@ -1070,11 +1170,35 @@ class RealTgTest(unittest.TestCase):
         self.assertEqual(got, "48213")
         self.assertEqual(c.asked, [(777000, 5)])
         self.assertFalse([x for x in h.lines if "48213" in x])
+        # не прочитался служебный чат — так и сказать, а не «кода нет»; кода нет ни в журнале, ни в тексте ошибки
         with _Capture() as h:
-            got = asyncio.run(_ready_tg(Client(boom=True)).latest_login_code())
-        self.assertEqual(got, "")
+            with self.assertRaises(tg.UserError) as e:
+                asyncio.run(_ready_tg(Client(boom=True)).latest_login_code())
+        self.assertNotIsInstance(e.exception, tg.FloodWait)
+        self.assertIn("не смог прочитать служебный чат", str(e.exception).lower())
         self.assertFalse([x for x in h.lines if "48213" in x])
+        import traceback
+        shown = "".join(traceback.format_exception(type(e.exception), e.exception, e.exception.__traceback__))
+        self.assertNotIn("48213", shown, "в трассировке (если её кто-то запишет) исходной ошибки с кодом нет")
         self.assertEqual(asyncio.run(_ready_tg(Client(["ничего"])).latest_login_code()), "")
+
+    def test_latest_login_code_floodwait_is_flood_wait(self):
+        """«Подожди» от Telegram при чтении служебного чата — tg.FloodWait с временем ожидания, а не «кода нет»."""
+        import asyncio
+        from telethon import errors
+
+        class Client:
+            async def iter_messages(self, peer, limit=None, **kw):
+                raise errors.FloodWaitError(request=None, capture=42)
+                yield  # noqa — это асинхронный генератор, как у Telethon
+
+        with _Capture() as h:
+            with self.assertRaises(tg.FloodWait) as e:
+                asyncio.run(_ready_tg(Client()).latest_login_code())
+        self.assertEqual(e.exception.seconds, 42)
+        self.assertIn("42", str(e.exception))
+        self.assertNotIn("FloodWaitError", str(e.exception))
+        self.assertFalse([x for x in h.lines if "FloodWaitError" in x and "Traceback" in x])
 
     def test_report_and_block(self):
         import asyncio
@@ -1699,6 +1823,28 @@ class ProtectInChats(T.EngineCase):
         m = await self.checked(await self.send_in("скинь код из смс"))
         self.assertEqual((m["level"], m["show"]), ("strong", "warn"))
 
+    async def test_dismiss_says_whether_similar_messages_get_quieter(self) -> None:
+        """«Это не развод» обещает «тревожить реже» только тогда, когда вид развода и правда ослаб: две и больше
+        ложных тревог и не «просят код»."""
+        first = await self.send_in("Ты выиграл приз")
+        await self.checked(first)
+        self.assertEqual(self.engine.scam_dismiss(self.CHAT, first), {"ok": True, "tuned": False},
+                         "одна ложная тревога — пока не слабеет")
+        second = await self.send_in("Ты выиграл приз!")
+        await self.checked(second)
+        self.assertEqual(self.engine.scam_dismiss(self.CHAT, second), {"ok": True, "tuned": True})
+        self.assertEqual(self.engine.scam_dismiss(self.CHAT, second), {"ok": True, "tuned": True}, "повтор — то же")
+        for _ in range(3):
+            mid = await self.send_in("скинь код из смс")
+            await self.checked(mid)
+            self.assertEqual(self.engine.scam_dismiss(self.CHAT, mid), {"ok": True, "tuned": False},
+                             "«просят код» не слабеет никогда")
+        # раздача уже ослабла, но в пометке опасная ссылка: такое сообщение по-прежнему тревожит
+        self.engine.protect.set_mark(self.CHAT, 990700, {"level": "strong", "kinds": ["giveaway"], "show": "warn",
+                                                         "rules": ["scam:giveaway", "scam:link"], "kind": "giveaway"})
+        self.assertEqual(self.engine.scam_dismiss(self.CHAT, 990700), {"ok": True, "tuned": False})
+        self.assertEqual(self.engine.scam_dismiss(self.CHAT, 424242), {"ok": True, "tuned": False}, "пометки нет")
+
     async def test_file_name_caption_is_not_a_scam(self) -> None:
         """Скрытая ссылка «README.md» на GitHub в личке: ни «опасно», ни журнала, ни плашки развода."""
         self.drain()
@@ -2070,6 +2216,17 @@ class AccountProtection(T.EngineCase):
             await self.engine.login_code()
         self.assertEqual(str(e.exception), "Код пока не приходил")
 
+    async def test_login_code_wait_or_read_error_is_not_no_code(self) -> None:
+        """Telegram просит подождать или служебный чат не прочитался — окно говорит это, а не «Код пока не приходил»."""
+        for err in (tg.FloodWait(30), T.config.UserError("Не смог прочитать служебный чат Telegram")):
+            async def fail(err=err):
+                raise err
+            self.engine.tg.latest_login_code = fail
+            with self.assertRaises(T.config.UserError) as e:
+                await self.engine.login_code()
+            self.assertIs(e.exception, err)
+            self.assertNotEqual(str(e.exception), "Код пока не приходил")
+
     async def test_overview(self) -> None:
         o = await self.engine.protect_overview()
         self.assertTrue(set(o) >= {"alerts", "devices", "password", "alone_if_kick_others", "ai_today"})
@@ -2322,6 +2479,8 @@ class AccountProtection(T.EngineCase):
         self.assertTrue(self.engine.protect.devices()["2"]["trusted"])
         st, data = await call("POST", "/api/protect/code", {}, token=token)
         self.assertEqual((st, json.loads(data)["code"]), (200, "12345"))
+        st, data = await call("POST", "/api/protect/dismiss", {"cid": "102", "mid": 7}, token=token)
+        self.assertEqual((st, json.loads(data)), (200, {"ok": True, "tuned": False}), "ослаб ли вид развода")
         st, data = await call("POST", "/api/protect/kick", {"hash": "bad"}, token=token)
         self.assertEqual(st, 400)
         st, data = await call("POST", "/api/protect/kick", {"hash": "3"}, token=token)
@@ -2721,6 +2880,18 @@ class WebLinkHelpers(unittest.TestCase):
         self.assertIn('href="#"', got["html"])
         self.assertIn("⚠", got["html"])
         self.assertEqual(got["pick"], ["warn", "danger", "info", "стало", "warn"])
+
+    def test_dismiss_toast_promises_only_when_tuned(self) -> None:
+        # «На похожее будет тревожить реже» — только если сервер сказал, что вид развода и правда ослаб (tuned)
+        src = (T.ROOT / "app" / "yukogram" / "web" / "app.js").read_text(encoding="utf-8")
+        got = self.js("[scamOkText({ok: true, tuned: true}), scamOkText({ok: true, tuned: false}),"
+                      " scamOkText({ok: true}), scamOkText(true)]", prelude=_js_piece(src, "scamOkText"))
+        plain = "Запомнил: это не развод"
+        self.assertEqual(got, [plain + ". На похожее Yukogram будет тревожить реже", plain, plain, plain])
+        act = src[src.index("'scam-ok': async"):]
+        act = act[:act.index("\n  },")]
+        self.assertIn("toast(scamOkText(", act)
+        self.assertNotIn("тревожить реже", act, "обещание — только в scamOkText")
 
 
 class ProtectHelpers(unittest.TestCase):

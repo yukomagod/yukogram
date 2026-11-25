@@ -2722,7 +2722,9 @@ class Engine:
         return None
 
     def scam_dismiss(self, cid: str, mid: int) -> dict:
-        """«Это не развод»: плашка убирается, а его приметы получают ложную тревогу (как «Ложная тревога» у файлов)."""
+        """«Это не развод»: плашка убирается, а его приметы получают ложную тревогу (как «Ложная тревога» у файлов).
+
+        tuned — на похожее Yukogram теперь и правда тревожит реже: окно обещает это только тогда."""
         cid, mid = str(cid), int(mid)
         mark = self.protect.mark(cid, mid) or {}
         if not mark.get("dismissed"):
@@ -2730,7 +2732,16 @@ class Engine:
             if mark.get("rules"):
                 self.threats.rule_count(mark["rules"], bad=1)
         self.bus.emit("protect", chat_id=cid, msg_id=mid, mark=None)
-        return {"ok": True}
+        return {"ok": True, "tuned": self._scam_tuned(mark)}
+
+    def _scam_tuned(self, mark: dict) -> bool:
+        """Ослабли ли все виды развода из пометки (две и больше ложных тревог). «Просят код» не слабеет никогда, а
+        вердикт опасной ссылки от «Это не развод» не меняется — с ними такое сообщение тревожит по-прежнему."""
+        kinds = [k for k in mark.get("kinds") or [] if k in scam.KINDS]
+        if not kinds or "code" in kinds or "scam:link" in (mark.get("rules") or []):
+            return False
+        tune = self._scam_tune()
+        return all("scam:" + k in tune for k in kinds)
 
     async def scam_block(self, cid: str, mid: int) -> dict:
         """«Заблокировать и пожаловаться»: того, кто прислал сообщение, — в блок (в личке — ещё и жалоба на спам)."""
