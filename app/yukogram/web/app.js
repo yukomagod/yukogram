@@ -1685,6 +1685,49 @@ function chatSearchInput(q) {
 }
 
 // Профиль человека, группы или канала — по щелчку на фото, имени или в поиске
+// Удалённые и правки по чатам: "" — как везде (по общему правилу), "on" — да, "off" — нет
+const ARCH_KEYS = [['keep_deleted', 'Удалённые и правки'], ['keep_photos', 'Фото, включая исчезающие'], ['notify_deleted', 'Уведомлять об удалении']];
+function archChoice(cid) {
+  return (S.state?.archive_chats || []).find((x) => x.id === String(cid)) || { id: String(cid), keep_deleted: '', keep_photos: '', notify_deleted: '' };
+}
+function archDefault(key, c, kind) {  // что сейчас значит «как везде» в этом чате
+  const s = S.state?.settings || {};
+  if (key === 'notify_deleted') return !!s.notify_deleted;
+  const keepAll = !!s.archive_on && s.archive_mode !== 'only';
+  if (key === 'keep_deleted') return keepAll;
+  const keep = !!s.archive_on && (c.keep_deleted ? c.keep_deleted === 'on' : keepAll);
+  return keep && !!s.archive_photos && kind === 'private';
+}
+function archBlock(cid, kind) {
+  const c = archChoice(cid), s = S.state?.settings || {};
+  const rows = ARCH_KEYS.map(([k, label]) => {
+    const v = c[k] || '';
+    const b = (val, text) => `<button class="${v === val ? 'on' : ''}" data-act="arch-chat" data-id="${esc(cid)}" data-kind="${esc(kind || '')}" data-k="${k}" data-v="${val}" aria-pressed="${v === val}">${text}</button>`;
+    return `<div class="arch-row"><span>${label}</span><div class="seg seg-sm" role="group" aria-label="${esc(label)}">${b('', `Как везде · ${archDefault(k, c, kind) ? 'да' : 'нет'}`)}${b('on', 'Да')}${b('off', 'Нет')}</div></div>`;
+  }).join('');
+  return `<div class="sm-group arch-chat" data-id="${esc(cid)}" data-kind="${esc(kind || '')}"><div class="arch-title">Удалённые и правки в этом чате</div>
+    ${s.archive_on ? '' : '<div class="help">Сохранение выключено в Настройках → «Удалённые и изменённые» — пока оно выключено, здесь ничего не сохраняется.</div>'}
+    ${rows}<button class="linkbtn danger" data-act="arch-clear-chat" data-id="${esc(cid)}">Стереть сохранённое из этого чата</button></div>`;
+}
+function updArchChats(cid, cfg) {
+  if (!S.state) return;
+  const rest = (S.state.archive_chats || []).filter((x) => x.id !== String(cid));
+  const row = { id: String(cid), name: cfg.name || String(cid) };
+  ARCH_KEYS.forEach(([k]) => { row[k] = cfg[k] || ''; });
+  if (ARCH_KEYS.some(([k]) => row[k])) rest.push(row);
+  S.state.archive_chats = rest.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+}
+function archListHtml() {
+  const rows = S.state?.archive_chats || [];
+  if (!rows.length) return '<div class="help">Пока нигде — везде по общему правилу.</div>';
+  const word = (v) => (v === 'on' ? 'да' : 'нет');
+  return `<div class="arch-list">${rows.map((r) => `<div class="arch-li"><span class="fmeta"><span class="fname">${esc(r.name)}</span><span class="fsub">${esc(ARCH_KEYS.filter(([k]) => r[k]).map(([k, label]) => `${label.toLowerCase()}: ${word(r[k])}`).join(' · '))}</span></span><button class="linkbtn" data-act="arch-reset-chat" data-id="${esc(r.id)}">Как везде</button></div>`).join('')}</div>`;
+}
+const renderArchList = () => { const el = $('#arch-list'); if (el) el.innerHTML = archListHtml(); };
+function renderArchBlocks(cid) {  // открытый профиль этого чата — с новыми переключателями
+  document.querySelectorAll(`.arch-chat[data-id="${CSS.escape(String(cid))}"]`).forEach((box) => { box.outerHTML = archBlock(cid, box.dataset.kind); });
+}
+
 async function openProfile(pid) {
   const m = modalHost('profmodal');
   m.innerHTML = `<div class="sm-back" data-act="profile-close"></div><div class="sm-panel prof-panel"><div class="loading"><span class="spin"></span> Загружаю профиль…</div></div>`;
@@ -1705,12 +1748,14 @@ async function openProfile(pid) {
   if (p.kind !== 'private' && !p.joined && !isChat) acts.push(`<button class="btn" data-act="join" data-id="${esc(p.id)}">${p.kind === 'channel' ? 'Подписаться' : 'Вступить'}</button>`);
   const ent = p.kind === 'private' ? (p.bot ? '' : entityOfChat({ id: p.id, kind: 'private' })) : p.kind === 'channel' ? entityOfChat({ id: p.id, kind: 'channel' }) : '';
   if (ent) acts.push(repBtns(ent, p.kind === 'private' ? 'user' : 'channel', p.name, repOf(ent)));
+  const chatKind = (S.chats.find((c) => c.id === p.id) || {}).kind || p.kind;
   m.innerHTML = `<div class="sm-back" data-act="profile-close"></div>
     <div class="sm-panel prof-panel" role="dialog" aria-label="Профиль">
       <header class="sm-head"><b>${p.kind === 'private' ? 'Профиль' : p.kind === 'channel' ? 'Канал' : 'Группа'}</b><span class="spacer"></span><button class="iconbtn" data-act="profile-close" aria-label="Закрыть">${ICON.close}</button></header>
       <div class="sm-body">
         <div class="prof-top">${avatar(p.name, p.id)}<div><b>${esc(p.name)}${p.verified ? ' <span class="vbadge">✓</span>' : ''}${p.premium ? ' <span class="prem">★</span>' : ''}</b><span class="muted">${esc(sub)}</span></div></div>
         <div class="sm-group prof-rows">${rows.map(([v, l]) => `<div class="prow2"><div class="pv">${esc(v)}</div><div class="pl muted">${esc(l)}</div></div>`).join('')}</div>
+        ${isChat ? archBlock(p.id, chatKind) : ''}
         <div class="prof-acts">${acts.join('')}</div>
       </div>
     </div>`;
@@ -3011,6 +3056,8 @@ function renderSettings() {
     <section class="sec" id="sec-archive"><h2>Удалённые и изменённые</h2>
       <p class="hint">Yukogram хранит у себя копию переписки — поэтому видно, что удалили и как было до правки. Только то, что пришло, пока Yukogram работал. Всё лежит на этом компьютере.</p>
       ${field('archive_on', 'Сохранять сообщения', sw('archive_on'), 'Удалённые сообщения остаются в чате с пометкой «удалено», у изменённых — кнопка «изменено» с прошлым текстом. Все сразу — в разделе «Удалённые».')}
+      ${field('archive_mode', 'Где сохранять', `<div class="seg">${[['all', 'Во всех чатах'], ['only', 'Только в выбранных']].map(([v, n]) => `<button class="${(s.archive_mode || 'all') === v ? 'on' : ''}" data-act="set-ui" data-k="archive_mode" data-v="${v}">${n}</button>`).join('')}</div>`, 'В самом чате можно включить или выключить отдельно: нажми на имя в шапке чата → «Удалённые и правки в этом чате». «Во всех, кроме…» — это «Во всех чатах» и выключить в нужных.')}
+      <div class="row"><label>Чаты, где иначе</label><div id="arch-list">${archListHtml()}</div></div>
       ${field('archive_photos', 'Сохранять фото из личек', sw('archive_photos'), 'Тогда видно и удалённые фото, и исчезающие.')}
       ${field('notify_deleted', 'Уведомлять об удалении', sw('notify_deleted'), 'Кто-то удалил сообщение — придёт уведомление с его текстом.')}
       ${field('archive_days', 'Хранить обычные сообщения', `<div class="pair">${num('archive_days', 1, 3650, 'дней')}</div>`, 'Удалённые и изменённые хранятся всегда, пока не уберёшь сам.')}
@@ -3394,6 +3441,23 @@ const ACT = {
   'arch-clear': () => {
     if (!confirm('Убрать всю свою копию переписки — и удалённые, и изменённые сообщения? Вернуть их будет нельзя.')) return;
     run(async () => { await api('/api/archive/clear', {}); S.arch = null; if (S.page === 'deleted') loadDeleted(); }, 'Своя копия переписки очищена');
+  },
+  'arch-chat': async (a) => {
+    const id = a.dataset.id;
+    const r = await run(() => api(`/api/chats/${enc(id)}/config`, { [a.dataset.k]: a.dataset.v }));
+    if (!r || !r.chat) return;
+    updArchChats(id, r.chat);
+    renderArchBlocks(id);
+    renderArchList();
+  },
+  'arch-reset-chat': async (a) => {
+    const id = a.dataset.id;
+    const r = await run(() => api(`/api/chats/${enc(id)}/config`, { keep_deleted: '', keep_photos: '', notify_deleted: '' }));
+    if (r && r.chat) { updArchChats(id, r.chat); renderArchList(); renderArchBlocks(id); }
+  },
+  'arch-clear-chat': (a) => {
+    if (!confirm('Стереть всё, что Yukogram сохранил из этого чата: удалённые и изменённые сообщения, фото? Вернуть будет нельзя.')) return;
+    run(async () => { await api('/api/archive/clear_chat', { chat: a.dataset.id }); S.arch = null; if (S.page === 'deleted') loadDeleted(); }, 'Сохранённое из этого чата стёрто');
   },
   'toggle-pause': () => run(async () => {
     const st = await api('/api/pause', { paused: !S.state.settings.paused });

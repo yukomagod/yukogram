@@ -529,6 +529,7 @@ class Engine:
             "migrated": self._migrated_public(),
             "promises": self.promises_summary(),
             "awake": self._awake,
+            "archive_chats": self._archive_chats(),
             "limits": self.limits_public(),
             "learn": {"counts": self._learn_counts(), "has_key": self._abuse_key() != "", "busy": self._learn_busy,
                       "rep": {r["entity"]: r["value"] for r in self.threats.rep_list()}},
@@ -1393,9 +1394,35 @@ class Engine:
 
     # ------------------------------------------------------------------ своя копия переписки
 
+    def _keeps(self, cid: str | None, what: str, kind: str = "") -> bool:
+        """Что делать в этом чате: deleted — сохранять сообщения (удалённые и правки), photos — сохранять фото,
+        notify — уведомлять об удалении. В чате можно «как везде» (общее правило), «да» или «нет»."""
+        s = self.settings
+        cfg = self.chats.get(cid) if cid else {}
+        if what == "notify":
+            v = cfg.get("notify_deleted", "")
+            return v == "on" if v else bool(s["notify_deleted"])
+        if not s["archive_on"]:
+            return False
+        v = cfg.get("keep_deleted", "")
+        keep = v == "on" if v else s["archive_mode"] != "only"
+        if what == "deleted" or not keep:
+            return keep
+        v = cfg.get("keep_photos", "")  # фото хранятся вместе с сообщением — без него не сохраняются
+        return v == "on" if v else bool(s["archive_photos"]) and kind == "private"
+
+    def _archive_chats(self) -> list[dict]:
+        """Чаты, где удалённые, фото или уведомления включены не так, как по общему правилу."""
+        out = []
+        for cid, cfg in self.chats.all().items():
+            vals = {k: cfg.get(k, "") for k in Chats.ARCHIVE_KEYS}
+            if any(vals.values()):
+                out.append({"id": str(cid), "name": cfg.get("name") or str(cid), **vals})
+        return sorted(out, key=lambda r: r["name"].lower())
+
     def _archive(self, cid: str, msgs: list[dict], name: str = "") -> dict:
         """Сохраняет сообщения в свою копию. Возвращает {id: {"edits": [...]}} для изменённых."""
-        if not self.settings["archive_on"] or not msgs:
+        if not msgs or not self._keeps(cid, "deleted"):
             return {}
         try:
             return self.archive.add(cid, msgs, name or self.tg.chat_info(cid)["name"])
@@ -1405,7 +1432,7 @@ class Engine:
 
     def _archive_photo(self, cid: str, kind: str, msg: dict) -> None:
         """Фото из лички сохраняем сразу — чтобы видеть его, даже если сообщение удалят (и исчезающие тоже)."""
-        if not (self.settings["archive_on"] and self.settings["archive_photos"]) or kind != "private":
+        if not self._keeps(cid, "photos", kind):
             return
         if msg.get("media") != "photo" or not msg.get("id"):
             return
@@ -1422,7 +1449,7 @@ class Engine:
 
     async def _on_edited(self, info: dict, msg: dict) -> None:
         cid = info["chat_id"]
-        if not self.settings["archive_on"]:
+        if not self._keeps(cid, "deleted"):
             return
         try:
             change = self.archive.edit(cid, msg, info["name"])
@@ -1444,8 +1471,10 @@ class Engine:
         for r in rows:
             by_chat[r["chat"]].append(_archived_msg(r))
         for cid, msgs in by_chat.items():
+            if not self._keeps(cid, "deleted"):
+                continue  # в этом чате сохранять выключили — удаление не показываем
             self.bus.emit("deleted", chat_id=cid, name=msgs[0].get("chat_name", ""), msgs=msgs)
-            if self.settings["notify_deleted"]:
+            if self._keeps(cid, "notify"):
                 first = msgs[0]
                 who = "Ты" if first.get("out") else (first.get("who") or "Собеседник")
                 text = msg_text(first) or "[сообщение]"
@@ -1464,6 +1493,13 @@ class Engine:
 
     def archive_clear(self) -> None:
         self.archive.clear()
+
+    def archive_clear_chat(self, cid: str) -> dict:
+        """Стереть сохранённое из одного чата (выключение в чате само ничего не стирает)."""
+        n = self.archive.clear_chat(str(cid))
+        name = self.tg.chat_info(str(cid))["name"] if cid else ""
+        self._log("info", str(cid), "Сохранённое из этого чата стёрто", f"{name}: {n}")
+        return {"removed": n}
 
     # ------------------------------------------------------------------ как Premium, только локально
 
@@ -2775,7 +2811,8 @@ class Engine:
         if changes.get("mode") not in (None, "off") and (info.get("kind") == "channel" or not info.get("joined", True)):
             raise UserError("В каналах и в чатах, где ты не участвуешь, Yukogram не отвечает — только показывает")
         cfg = self.chats.set(cid, mode=changes.get("mode"), tone=changes.get("tone"), note=changes.get("note"),
-                             name=info["name"], star=changes.get("star"))
+                             name=info["name"], star=changes.get("star"),
+                             **{k: changes.get(k) for k in Chats.ARCHIVE_KEYS})
         argue = bool(self.tones.get(cfg["tone"]).get("argue"))
         if cfg["mode"] != "auto" or argue:
             why = "авто выключено для этого чата" if cfg["mode"] != "auto" else "включён спор — в споре Yukogram сам не отвечает"

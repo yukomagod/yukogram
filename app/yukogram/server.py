@@ -484,6 +484,9 @@ def create_app(engine: Engine, port: int) -> Starlette:
         engine.archive_clear()
         return {"ok": True}
 
+    async def archive_clear_chat(request, body):
+        return engine.archive_clear_chat(str(body.get("chat", "")))
+
     async def journal(request, body):
         return {"items": engine.journal.list(400)}
 
@@ -675,6 +678,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/archive/search", archive_search),
         r("/api/archive/forget", archive_forget, P),
         r("/api/archive/clear", archive_clear, P),
+        r("/api/archive/clear_chat", archive_clear_chat, P),
         r("/api/changelog", changelog),
         r("/api/demo/incoming", demo_incoming, P),
         r("/api/demo/scenario", demo_scenario, P),

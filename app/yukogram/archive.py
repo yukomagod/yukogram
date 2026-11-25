@@ -238,6 +238,18 @@ class Archive:
             except OSError:
                 pass
 
+    def clear_chat(self, chat: str) -> int:
+        """Стереть всё сохранённое из одного чата (и его фото). Возвращает, сколько сообщений стёрто."""
+        with self._lock:
+            photos = [r[0] for r in self._query("SELECT photo FROM msgs WHERE chat=? AND photo!=''", [str(chat)])]
+            n = self.db.execute("DELETE FROM msgs WHERE chat=?", (str(chat),)).rowcount
+        for name in photos:
+            try:
+                (self.media_dir / name).unlink()
+            except OSError:
+                pass
+        return n
+
     def prune(self, days: int) -> int:
         """Обычные сообщения старше days дней — удаляются (они есть в Telegram). Удалённые и изменённые
         остаются."""
