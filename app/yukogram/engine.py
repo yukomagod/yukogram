@@ -1385,7 +1385,7 @@ class Engine:
 
     def _is_ours(self, cid: str, text: str) -> bool:
         now = time.time()
-        items = [(t, exp) for t, exp in self._ours[cid] if exp > now]
+        items = [e for e in self._ours[cid] if e[1] > now]  # те же записи, не копии: отправка вложений продлевает свои
         for i, (t, _) in enumerate(items):
             if t == text:
                 items.pop(i)
@@ -2940,19 +2940,12 @@ class Engine:
         job_id = uuid.uuid4().hex[:10]
         of = len(flat)
         last = [0.0]
-        mine: list[tuple] = []  # записи «это наше» именно этой отправки: пока она идёт, они не должны устареть
+        mine: list[list] = []  # записи «это наше» именно этой отправки: пока она идёт, они не должны устареть
 
         def keep_ours() -> None:
             exp = time.time() + 60
-            ids = {id(e) for e in mine}
-            kept, out = [], []
-            for e in self._ours[cid]:
-                if id(e) in ids:
-                    e = (e[0], exp)
-                    kept.append(e)
-                out.append(e)
-            self._ours[cid] = out
-            mine[:] = kept
+            for e in mine:
+                e[1] = exp  # те же объекты, что лежат в self._ours: _is_ours их не пересоздаёт
 
         def progress(done: int, total: int, n: int, of_: int) -> None:
             keep_ours()
@@ -2966,9 +2959,9 @@ class Engine:
                 lv = self._live(cid)
                 if lv["job"] and lv["job"]["status"] == "waiting":
                     self._cancel_job(lv["job"], "ты отправил файл")
-                before = len(self._ours[cid])
-                self._remember_ours(cid, [inline] + [""] * (of - 1) + chunks)
-                mine[:] = self._ours[cid][before:]
+                exp = time.time() + 60
+                mine[:] = [[t, exp] for t in [inline] + [""] * (of - 1) + chunks]
+                self._ours[cid].extend(mine)
                 sent = await self.tg.send_media(
                     cid, groups, caption=inline, reply_to=reply_to, mark_read=not self._ghost("read"),
                     typing=self.settings["send_typing"] and not self._ghost("typing"), progress=progress)

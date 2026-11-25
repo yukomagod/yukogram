@@ -461,3 +461,24 @@ class EngineSending(T.EngineCase):
             self.engine.send_files("101", [{"id": a["id"]}], caption="смотри")
             await self.done("101")
             self.assertTrue(self.engine._is_ours("101", "смотри"))
+
+    async def test_own_entries_survive_echo_between_groups(self):
+        off = [0.0]
+        real = time.time
+        orig = self.engine.tg.send_media
+
+        async def slow(cid, groups, *a, progress=None, **k):
+            first = await orig(cid, groups[:1], *a, progress=progress, **k)
+            self.assertTrue(self.engine._is_ours("101", ""))  # эхо первой группы
+            off[0] += 50
+            progress(1, 2, 1, 1)
+            off[0] += 50
+            return first + await orig(cid, groups[1:], *a, progress=progress, **k)
+
+        self.engine.tg.send_media = slow
+        ids = [(await self.up(f"{i}.png", demo.demo_png(), "image/png"))["id"] for i in range(11)]
+        with mock.patch("yukogram.engine.time.time", lambda: real() + off[0]):
+            self.engine.send_files("101", [{"id": i} for i in ids], caption="я" * 2000)
+            await self.done("101")
+            self.assertTrue(self.engine._is_ours("101", ""))  # вторая группа (одно фото)
+            self.assertTrue(self.engine._is_ours("101", "я" * 2000))  # и подпись отдельным текстом
