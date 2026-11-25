@@ -1129,7 +1129,7 @@ function safeHref(url) {
   } catch (e) { return ''; }
 }
 const hostOf = (href) => { try { return new URL(href).hostname; } catch (e) { return ''; } };
-const WARN_ICON = '<i class="mlink-warn" aria-hidden="true">⚠</i>⁠';  // «⚠» не отрывается от текста ссылки
+const WARN_ICON = '<i class="mlink-warn" aria-hidden="true">⚠</i>\u2060';  // «⚠» не отрывается от текста ссылки
 const LINK_LEVELS = new Set(['danger', 'warn', 'info']);
 const linkLevel = (v) => (v && LINK_LEVELS.has(v.level) ? v.level : '');
 const risky = (lv) => lv === 'danger' || lv === 'warn';
@@ -1140,16 +1140,29 @@ function captionIsHost(caption, host) {
   return !!h && (bare === h || bare.startsWith(h + '/'));
 }
 
-// Ссылка в тексте. Опасная — с ⚠ и без настоящего адреса в href: открыть её можно только через предупреждение
+// Ссылку надо проверить ещё раз при щелчке (и настоящий href ей не давать): вердикта нет (сверх лимита, адрес не узнан)
+// или браузер откроет не тот адрес, который проверял Yukogram («\» вместо «/», полноширинные буквы, «。»…)
+function needsCheck(ln, href) {
+  if (S.state?.settings?.protect_links === false) return false;
+  if (ln.checkedHref === href) return false;
+  const v = ln.verdict;
+  if (!v || v.unchecked || (!v.level && !v.host)) return true;
+  const raw = String(ln.url ?? '').trim();
+  const asChecked = /^https?:\/\//i.test(raw) ? raw : 'http://' + raw;  // «голый» адрес Yukogram проверяет как http://
+  return href.replace(/\/$/, '') !== asChecked.replace(/\/$/, '');
+}
+
+// Ссылка в тексте. Опасная — с ⚠; у неё, как и у непроверенной, нет настоящего адреса в href: открыть её можно
+// только через щелчок — с проверкой и предупреждением
 function mlinkHtml(ln, i, shown) {
   const href = safeHref(ln.url);
   if (!href) return esc(shown);
-  const v = ln.verdict || {}, lv = linkLevel(v), bad = risky(lv);
+  const v = ln.verdict || {}, lv = linkLevel(v), bad = risky(lv), hold = bad || needsCheck(ln, href);
   const host = v.host || hostOf(href);
   const hidden = ln.via === 'text';
   const tip = v.why ? sentence(v.why) : hidden && host ? `Ведёт на ${host}` : '';
   const real = hidden && host && !captionIsHost(shown, host) ? `<span class="mlink-host${lv ? ' ' + lv : ''}" title="Куда ведёт ссылка на самом деле">${esc(host)}</span>` : '';
-  return `<a class="mlink${lv ? ' ' + lv : ''}" href="${bad ? '#' : esc(href)}" data-li="${i}" target="_blank" rel="noopener noreferrer"${tip ? ` title="${esc(tip)}"` : ''}>${bad ? WARN_ICON : ''}${esc(shown)}</a>${real}`;
+  return `<a class="mlink${lv ? ' ' + lv : ''}" href="${hold ? '#' : esc(href)}" data-li="${i}" target="_blank" rel="noopener noreferrer"${tip ? ` title="${esc(tip)}"` : ''}>${bad ? WARN_ICON : ''}${esc(shown)}</a>${real}`;
 }
 
 // Текст сообщения: ссылки из m.links по порядку находятся в тексте, каждый кусок между ними экранируется отдельно.
@@ -1186,9 +1199,9 @@ function kbtnHtml(m, b, r, c) {
     const why = b?.url ? 'Это не ссылка на сайт — Yukogram её не открывает' : 'Кнопка отправляет команду боту — из Yukogram её не нажать';
     return `<button class="kbtn cmd" type="button" disabled title="${why}">${esc(text)}</button>`;
   }
-  const v = btnLink(m, r, c)?.verdict || {}, lv = linkLevel(v), bad = risky(lv);
+  const ln = btnLink(m, r, c), v = ln?.verdict || {}, lv = linkLevel(v), bad = risky(lv), hold = bad || !ln || needsCheck(ln, href);
   const tip = (v.why ? sentence(v.why) + ' ' : '') + `Ведёт на ${v.host || hostOf(href)}`;
-  return `<a class="kbtn url${lv ? ' ' + lv : ''}" href="${bad ? '#' : esc(href)}" data-br="${r}" data-bc="${c}" target="_blank" rel="noopener noreferrer" title="${esc(tip)}">${bad ? WARN_ICON : ''}${esc(text)}</a>`;
+  return `<a class="kbtn url${lv ? ' ' + lv : ''}" href="${hold ? '#' : esc(href)}" data-br="${r}" data-bc="${c}" target="_blank" rel="noopener noreferrer" title="${esc(tip)}">${bad ? WARN_ICON : ''}${esc(text)}</a>`;
 }
 function kbdHtml(m) {
   if (!Array.isArray(m.buttons) || !m.buttons.length || m.deleted) return '';
@@ -1202,8 +1215,9 @@ function openExternal(href) {
   window.open(href, '_blank', 'noopener,noreferrer');
 }
 
-// Щелчок по ссылке или кнопке из переписки. Опасная — только через предупреждение. Ссылку без вердикта (не проверена
-// или Yukogram не узнал в ней адрес сайта) сначала проверяет Yukogram — на месте, по адресу, сам сайт не открывается
+// Щелчок по ссылке или кнопке из переписки. Опасная — только через предупреждение. Ссылку без вердикта или такую,
+// которую браузер прочтёт иначе, чем Yukogram, сначала проверяет Yukogram — ровно тот адрес, который откроется,
+// на месте, сам сайт не открывается
 async function openMsgLink(el) {
   const mid = el.closest('[data-mid]')?.dataset.mid;
   const m = S.view?.messages.find((x) => String(x.id) === String(mid));
@@ -1213,11 +1227,12 @@ async function openMsgLink(el) {
   const href = ln ? safeHref(ln.url) : '';
   if (!href) return;
   let v = ln.verdict;
-  if (S.state?.settings?.protect_links !== false && (!v || v.unchecked || (!v.level && !v.host))) {
+  if (needsCheck(ln, href)) {
     try {
       v = await api('/api/protect/link', { url: href, shown: String(ln.text ?? '') });
       ln.verdict = v;
-      if (linkLevel(v) && S.view?.messages.includes(m)) renderMsgs();  // теперь у неё своя пометка
+      ln.checkedHref = href;
+      if (S.view?.messages.includes(m)) renderMsgs();  // пометка и адрес ссылки — по свежему вердикту
     } catch (e) {
       v = { level: 'warn', why: 'не получилось проверить ссылку', host: hostOf(href) };
     }
@@ -1320,6 +1335,17 @@ function loginAlerts(P, all = false) {
 }
 const devName = (d) => [d.device, d.app].filter(Boolean).join(' · ') || 'Устройство';
 const devPlace = (d) => [d.country, d.region].filter(Boolean).join(', ');
+// После выкидывания этого устройства в аккаунте не останется других, кроме Yukogram: код входа придёт только сюда
+function aloneAfterKick(devices, h) {
+  const list = Array.isArray(devices) ? devices : [];
+  return list.some((d) => String(d.hash) === String(h)) && !list.some((d) => !d.current && String(d.hash) !== String(h));
+}
+// Об устройстве была срочная тревога (на нём ввели код и ждут облачный пароль, чужой вход) — «Это я» только с подтверждением
+function urgentDevice(P, h) {
+  if (!P) return false;
+  return (P.devices || []).some((d) => String(d.hash) === String(h) && d.pending)
+    || loginAlerts(P, true).some((a) => String(a.hash) === String(h) && a.kind !== 'device');
+}
 
 // Плашка нового входа — полосой во всю ширину над окном (окно сдвигается вниз, ничего не закрывает)
 let loginBarSize = null;
@@ -4017,6 +4043,11 @@ const ACT = {
   'login-hide': (a) => { S.loginHidden.add(a.dataset.key); renderLoginBar(); if (S.drawer) renderDrawer(); },
   'dev-trust': async (a) => {
     const h = a.dataset.hash, yes = a.dataset.yes === '1';
+    if (yes && urgentDevice(S.protect, h) && !(await ask({
+      level: 'danger', danger: true, ok: 'Да, это я', title: 'Это точно ты?',
+      body: `<p>Об этом устройстве была срочная тревога: на нём ввели код входа в твой аккаунт. Если это не ты — не отмечай, а выкинь его и никому не говори код.</p>
+        <p class="muted">Отметка «Это я» уберёт тревогу, и «Выкинуть все чужие» это устройство не тронет.</p>`,
+    }))) return;
     if (!(await run(() => api('/api/protect/trust', { hash: h, yes })))) return;
     const d = (S.protect?.devices || []).find((x) => String(x.hash) === h);
     if (d) d.trusted = yes;
@@ -4027,18 +4058,23 @@ const ACT = {
   },
   'dev-kick': async (a) => {
     const h = a.dataset.hash;
-    const d = (S.protect?.devices || []).find((x) => String(x.hash) === h);
+    const devices = S.protect?.devices || [];
+    const d = devices.find((x) => String(x.hash) === h);
+    const alone = aloneAfterKick(devices, h);  // других устройств не останется — код входа будет приходить только сюда
     const yes = await ask({
       level: 'danger', danger: true, ok: 'Выкинуть', title: 'Выкинуть устройство из аккаунта?',
-      body: `<p><b>${esc(d ? devName(d) : 'Устройство')}</b>${d && devPlace(d) ? ` <span class="muted">· ${esc(devPlace(d))}</span>` : ''}</p>
-        <p class="muted">На нём сразу выйдет Telegram. Если это был ты — просто войдёшь заново.</p>`,
+      body: `<p><b>${esc(d ? devName(d) : 'Устройство')}</b>${d && devPlace(d) ? ` <span class="muted dv-place">· ${esc(devPlace(d))}</span>` : ''}</p>
+        ${alone ? `<p class="ask-warn">Тогда код для входа на телефоне придёт только сюда.</p>
+        <p class="muted">На нём сразу выйдет Telegram. Войти снова поможет «Показать код входа» в «Защите».</p>`
+        : '<p class="muted">На нём сразу выйдет Telegram. Если это был ты — просто войдёшь заново.</p>'}`,
     });
     if (!yes) return;
     if (!(await run(() => api('/api/protect/kick', { hash: h })))) return;
     if (S.protect) S.protect.devices = (S.protect.devices || []).filter((x) => String(x.hash) !== h);
     renderLoginBar();
     if (S.protOpen) drawProtect();
-    toast('Устройство выкинуто из аккаунта');
+    toast(alone ? 'Устройство выкинуто. Теперь код для входа придёт только сюда — его покажет «Показать код входа» в «Защите»'
+      : 'Устройство выкинуто из аккаунта', '', alone ? 9000 : 0);
     loadProtect();
   },
   'dev-kick-others': async () => {
@@ -4047,12 +4083,13 @@ const ACT = {
     if (!others.length) { toast('Чужих устройств нет'); return; }
     const yes = await ask({
       level: 'danger', danger: true, ok: 'Выкинуть все чужие', title: 'Выкинуть все чужие устройства?',
-      body: `<ul class="ask-list">${others.map((d) => `<li>${esc(devName(d))}${devPlace(d) ? ` <span class="muted">· ${esc(devPlace(d))}</span>` : ''}</li>`).join('')}</ul>
+      body: `<ul class="ask-list">${others.map((d) => `<li>${esc(devName(d))}${devPlace(d) ? ` <span class="muted dv-place">· ${esc(devPlace(d))}</span>` : ''}</li>`).join('')}</ul>
         <p class="muted">Останутся Yukogram на этом компьютере и устройства, отмеченные «Это я».</p>
         ${P.alone_if_kick_others ? '<p class="ask-warn">Тогда код для входа на телефоне придёт только сюда.</p>' : ''}`,
     });
     if (!yes) return;
-    const r = await run(() => api('/api/protect/kick-others', {}));
+    // ровно тот список, который ты подтвердил: появившееся потом Yukogram не тронет
+    const r = await run(() => api('/api/protect/kick-others', { hashes: others.map((d) => String(d.hash)) }));
     if (!r) return;
     let text = r.kicked ? `Выкинуто устройств: ${r.kicked}` : 'Никого не выкинул';
     if (r.failed) text += `, не вышло: ${r.failed}`;

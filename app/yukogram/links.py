@@ -118,10 +118,31 @@ _NUMERIC_HOST = re.compile(r"^(0x[0-9a-f]+|\d+)$")
 _FILEISH_TLD = DOWNLOAD_EXT | {"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "zip", "rar", "7z", "txt", "jpg",
                                "jpeg", "png", "gif", "mp3", "mp4", "csv", "html", "htm"}
 # «Голый» адрес без схемы — Telegram и его делает ссылкой («telegrarn.org/login»): сайт (domain.tld, в том числе
-# кириллица и xn--) или IPv4 в начале, дальше — порт, путь, «?» или «#». Слова, mailto:, tg:// — не адрес
+# кириллица и xn--; точкой браузер считает и «。．｡») или IPv4 в начале, дальше — порт, путь («/» или «\»), «?» или «#».
+# Слова, mailto:, tg:// — не адрес
 _BARE = re.compile(
-    r"(?:(?:[^\W_](?:[\w-]{0,61}[^\W_])?\.)+(?:[^\W\d_]{2,63}|xn--[a-z0-9-]{1,59})|\d{1,3}(?:\.\d{1,3}){3})"
-    r"(?::\d{1,5})?(?:[/?#]\S*)?", re.I)
+    r"(?:(?:[^\W_](?:[\w-]{0,61}[^\W_])?[.。．｡])+(?:[^\W\d_]{2,63}|xn--[a-z0-9-]{1,59})"
+    r"|\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?(?:[/\\?#]\S*)?", re.I)
+# Как браузер читает http(s)-адрес (Python видел бы другой сайт): после схемы любые «/» и «\» — это «//», до «?» и «#»
+# «\» — это «/»; в адресе сайта %xx раскрываются, буквы приводятся (NFKC: полноширинные → обычные), «。．｡» — точки,
+# невидимые символы (мягкий перенос, пробел нулевой ширины…) выбрасываются
+_SCHEME_SLASHES = re.compile(r"(https?):[/\\]*", re.I)
+_DOTS = str.maketrans({"。": ".", "．": ".", "｡": "."})
+_IGNORED = dict.fromkeys([0xAD, 0x34F, 0x1806, 0x180B, 0x180C, 0x180D, 0x200B, 0x2060, 0xFEFF, *range(0xFE00, 0xFE10)])
+
+
+def _browser_url(url: str) -> str:
+    m = _SCHEME_SLASHES.match(url)
+    if not m:
+        return url
+    rest = url[m.end():]
+    cut = min([i for i in (rest.find("?"), rest.find("#")) if i >= 0], default=len(rest))
+    return m.group(1).lower() + "://" + rest[:cut].replace("\\", "/") + rest[cut:]
+
+
+def _browser_host(host: str) -> str:
+    h = unicodedata.normalize("NFKC", urllib.parse.unquote(host or "")).translate(_DOTS).translate(_IGNORED)
+    return h.lower().strip(".")
 
 
 def _decode(host: str) -> str:
@@ -286,14 +307,14 @@ def _has_phish_word(uhost: str) -> bool:
 
 def _shown_host(shown: str) -> str:
     """Если подпись выглядит как адрес сайта — его сайт (без www.), иначе пусто."""
-    s = (shown or "").strip().strip("<>()[]\"'«».,;")
+    s = (shown or "").strip().strip("<>()[]\"'«».,;").replace("\\", "/")
     if not s or re.search(r"\s", s):
         return ""
     has_scheme = bool(re.match(r"^[a-z][a-z0-9+.-]*://", s, re.I))
     if not has_scheme:
         s = "//" + s
     try:
-        host = (urllib.parse.urlsplit(s).hostname or "").lower().strip(".")
+        host = _browser_host(urllib.parse.urlsplit(s).hostname or "")  # подпись читаем так же, как адрес
     except ValueError:
         return ""
     if not has_scheme and host.rsplit(".", 1)[-1] in _FILEISH_TLD:
@@ -359,9 +380,10 @@ def _check(url, shown, db) -> dict:
     bare = _BARE.fullmatch(url) is not None
     if bare:
         url = "http://" + url
+    url = _browser_url(url)  # дальше всё — по тому адресу, который откроет браузер
     try:
         p = urllib.parse.urlsplit(url)
-        host = (p.hostname or "").lower().strip(".")
+        host = _browser_host(p.hostname or "")
     except ValueError:
         return _res()
     if p.scheme.lower() not in ("http", "https") or not host:
@@ -377,8 +399,10 @@ def _check(url, shown, db) -> dict:
         return _res(level, why, rule, uhost, real)
 
     if db is not None:
+        user = p.netloc.rpartition("@")[0]
+        netloc = (user + "@" if "@" in p.netloc else "") + (f"[{real}]" if ":" in real else real) + (f":{port}" if port else "")
         try:
-            fam = _base_hit(url, host, port, db, bare)
+            fam = _base_hit(urllib.parse.urlunsplit((p.scheme.lower(), netloc, p.path, p.query, "")), real, port, db, bare)
         except Exception:  # noqa: BLE001 — база недоступна: проверяем по адресу
             fam = None
         if fam is not None:

@@ -559,7 +559,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         return await engine.device_kick(body.get("hash"))
 
     async def protect_kick_others(request, body):
-        return await engine.device_kick_others()
+        return await engine.device_kick_others(body.get("hashes"))  # ровно то, что ты подтвердил в окне
 
     async def protect_trust(request, body):
         return engine.device_trust(body.get("hash"), bool(body.get("yes")))

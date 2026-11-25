@@ -6,8 +6,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import shutil
+import subprocess
+import tempfile
 import time
 import unittest
+from pathlib import Path
 
 import test_safety as T  # noqa: F401 — пути к app/ и временная папка данных, до импорта yukogram
 
@@ -187,6 +192,23 @@ class LinksTest(unittest.TestCase):
         self.assertEqual(out[0]["verdict"]["level"], "danger")
         r = scam.rules("глянь telegrarn.org/login", out, {"contact": True})
         self.assertEqual((r["level"], r["rules"]), ("strong", ["scam:link"]))
+
+    def test_checks_what_the_browser_opens(self):
+        # браузер понимает адрес не так, как Python: «\» — это «/», полноширинные буквы и «。» — обычные
+        for u in ("https://telegrarn.org\\.t.me/login", "https://ｔｅｌｅｇｒａｒｎ.org/login", "https://telegrarn。org/login"):
+            v = links.check(u)
+            self.assertEqual((v["level"], v["rule"], v["host"], v["real"]),
+                             ("danger", "lookalike", "telegrarn.org", "telegrarn.org"), u)
+        self.assertEqual(links.check("https://evil.site\\@telegram.org")["host"], "evil.site")  # «\» раньше «@»
+        self.assertEqual(links.check("https://telegram.org\\@evil.site")["level"], "")  # откроется telegram.org/@evil.site
+        self.assertEqual(links.check("https://telegr%61rn.org/x")["level"], "danger")  # %xx в сайте браузер раскрывает
+        self.assertEqual(links.check("https://tele\u00adgrarn.org")["level"], "danger")  # мягкий перенос выбрасывает
+        self.assertEqual(links.check("https:\\\\telegrarn.org/x")["level"], "danger")  # «\\» после схемы — это «//»
+        self.assertEqual(links.check("telegrarn。org/login")["level"], "danger")  # и у «голого» адреса
+        self.assertEqual(links.check("https://telegram.org/x", shown="ｔｅｌｅｇｒａｍ.org")["level"], "")  # подпись — тоже
+        db = FakeDB()
+        links.check("https://ＥＶＩＬ.example/pay", db=db)
+        self.assertEqual(db.asked[0][0], ["https://evil.example/pay"], "в базах ищется то, что откроется")
 
     def test_bare_address_is_found_in_bases(self):
         # в базе адрес бывает и с http://, и с https:// — «голый» сверяем в обоих видах
@@ -1482,6 +1504,23 @@ class AccountProtection(T.EngineCase):
         d = await self.engine.devices()
         self.assertEqual([x["hash"] for x in d["devices"]], ["1"])
 
+    async def test_kick_others_kicks_only_what_was_confirmed(self) -> None:
+        """В окне ты подтвердил список — выкидывается ровно он: появившееся потом, «Это я» и текущее не трогаются."""
+        self.add_device("4")
+        self.add_device("5")  # появилось, пока окно было открыто
+        self.engine.device_trust("4", True)  # отметил «Это я», пока окно было открыто
+        res = await self.engine.device_kick_others(["2", "3", "4", "1", "999"])
+        self.assertEqual(self.engine.tg._ended, {"2", "3"})
+        self.assertEqual(res, {"kicked": 2, "failed": 0, "alone": False})  # 4 и 5 остались
+        res = await self.engine.device_kick_others(["5"])
+        self.assertEqual((self.engine.tg._ended, res), ({"2", "3", "5"}, {"kicked": 1, "failed": 0, "alone": False}))
+        self.engine.device_trust("4", False)
+        res = await self.engine.device_kick_others([4])
+        self.assertEqual(res, {"kicked": 1, "failed": 0, "alone": True})
+        for bad in ("3", {"3": 1}, [None], [["3"]]):
+            with self.assertRaises(T.config.UserError):
+                await self.engine.device_kick_others(bad)
+
     async def test_alone_flag_when_kicking_would_leave_only_yukogram(self) -> None:
         self.assertTrue((await self.engine.devices())["alone_if_kick_others"])
 
@@ -1836,6 +1875,13 @@ class AccountProtection(T.EngineCase):
         self.assertEqual(st, 200)
         st, data = await call("POST", "/api/protect/kick-others", {}, token=token)
         self.assertEqual((st, json.loads(data)), (200, {"kicked": 0, "failed": 0, "alone": False}))
+        self.add_device("4")
+        self.add_device("5")
+        st, data = await call("POST", "/api/protect/kick-others", {"hashes": ["4"]}, token=token)
+        self.assertEqual((st, json.loads(data)), (200, {"kicked": 1, "failed": 0, "alone": False}))
+        self.assertNotIn("5", self.engine.tg._ended, "выкинут только подтверждённый")
+        st, _ = await call("POST", "/api/protect/kick-others", {"hashes": "5"}, token=token)
+        self.assertEqual(st, 400)
 
     # ---- раунд исправлений 2 ----
 
@@ -2072,6 +2118,109 @@ class DemoProtectData(T.EngineCase):
         self.assertTrue(any(b["url"] for b in flat) and any(not b["url"] for b in flat), "кнопка-ссылка и кнопка-команда")
         self.assertNotIn("scam", bot)
         self.assertIsNone(self.engine.protect.mark(cid, bot["id"]), "ботов антимошенник не проверяет")
+
+
+def _js_piece(src: str, name: str) -> str:
+    """Одно объявление верхнего уровня из app.js: function … до «}» в начале строки — или однострочное const."""
+    lines = src.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith((f"function {name}(", f"async function {name}(")):
+            end = next(j for j in range(i, len(lines)) if lines[j] == "}")
+            return "\n".join(lines[i:end + 1])
+        if line.startswith(f"const {name} = "):
+            if not re.search(r";\s*(//.*)?$", line):
+                raise AssertionError(f"const {name} в app.js не в одну строку")
+            return line
+    raise AssertionError(f"в app.js нет {name}")
+
+
+class WebLinkHelpers(unittest.TestCase):
+    """Чистые функции окна (app.js) — в node: его разбор адресов тот же, что у браузера. Нет node — пропуск."""
+
+    NAMES = ("esc", "firstUpper", "sentence", "safeHref", "hostOf", "WARN_ICON", "LINK_LEVELS", "linkLevel", "risky",
+             "captionIsHost", "needsCheck", "mlinkHtml", "msgTextHtml", "LOGIN_RANK", "loginAlerts", "aloneAfterKick",
+             "urgentDevice")
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.node = shutil.which("node")
+        if not cls.node:
+            raise unittest.SkipTest("node не установлен — проверка функций окна пропущена")
+        src = (T.ROOT / "app" / "yukogram" / "web" / "app.js").read_text(encoding="utf-8")
+        cls.code = "\n".join(_js_piece(src, n) for n in cls.NAMES)
+
+    def js(self, expr: str):
+        """Значение выражения JS (JSON) после объявлений из app.js; S — минимальное состояние окна."""
+        prog = ("'use strict';\nconst S = {state: {settings: {protect_links: true}}, loginHidden: new Set()};\n"
+                "const BS = String.fromCharCode(92);\n" + self.code + "\nprocess.stdout.write(JSON.stringify(" + expr + "));\n")
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "helpers.js"
+            p.write_text(prog, encoding="utf-8")
+            r = subprocess.run([self.node, str(p)], capture_output=True, encoding="utf-8", timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_link_helpers(self) -> None:
+        got = self.js("""{
+          href: ['telegrarn.org/login', 'https://telegrarn.org' + BS + '.t.me/login', 'https://ｔｅｌｅｇｒａｒｎ.org/login',
+                 'https://telegrarn。org/login', 'javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'mailto:a@b.c',
+                 'tg://resolve?domain=x', '//evil.com', 'java' + String.fromCharCode(10) + 'script:alert(1)',
+                 'https://x.ru/"onmouseover="alert(1)'].map(safeHref),
+          needs: [
+            needsCheck({url: 'https://ok.example/x', verdict: {level: '', host: 'ok.example'}}, 'https://ok.example/x'),
+            needsCheck({url: 'https://ok.example', verdict: {level: '', host: 'ok.example'}}, 'https://ok.example/'),
+            needsCheck({url: 'telegrarn.org/login', verdict: {level: 'danger', host: 'telegrarn.org'}}, 'http://telegrarn.org/login'),
+            needsCheck({url: 'https://telegrarn.org' + BS + '.t.me/login', verdict: {level: '', host: 'x'}},
+                       'https://telegrarn.org/.t.me/login'),
+            needsCheck({url: 'https://ok.example/x'}, 'https://ok.example/x'),
+            needsCheck({url: 'https://ok.example/x', verdict: {level: '', unchecked: true}}, 'https://ok.example/x'),
+            needsCheck({url: 'https://ok.example/x', verdict: {level: '', host: ''}}, 'https://ok.example/x'),
+            needsCheck({url: 'https://telegrarn.org' + BS + 'x', verdict: {level: '', host: 'x'},
+                        checkedHref: 'https://telegrarn.org/x'}, 'https://telegrarn.org/x')],
+          text: msgTextHtml({text: 'a <b> https://ok.example/x и telegrarn.org/login', links: [
+            {url: 'https://ok.example/x', text: 'https://ok.example/x', via: 'url', verdict: {level: '', host: 'ok.example'}},
+            {url: 'telegrarn.org/login', text: 'telegrarn.org/login', via: 'url',
+             verdict: {level: 'danger', host: 'telegrarn.org', why: 'похоже на подделку Telegram'}}]}),
+          plain: msgTextHtml({text: '<i>x</i>', links: []}),
+          nover: msgTextHtml({text: 'см https://ok.example/y', links: [{url: 'https://ok.example/y', text: 'https://ok.example/y', via: 'url'}]}),
+          slash: msgTextHtml({text: 'https://telegrarn.org' + BS + '.t.me/login', links: [{url: 'https://telegrarn.org' + BS + '.t.me/login',
+            text: 'https://telegrarn.org' + BS + '.t.me/login', via: 'url', verdict: {level: '', host: 'telegrarn.org' + BS + '.t.me'}}]}),
+          js: msgTextHtml({text: 'javascript:alert(1)', links: [{url: 'javascript:alert(1)', text: 'javascript:alert(1)', via: 'url',
+            verdict: {level: ''}}]}),
+          inj: msgTextHtml({text: 'жми "><img src=x onerror=alert(1)>', links: [{url: 'https://x.ru/"onmouseover="alert(1)',
+            text: '"><img src=x onerror=alert(1)>', via: 'text', verdict: {level: '', host: 'x.ru'}}]}),
+          hidden: msgTextHtml({text: 'вход: telegram.org', links: [{url: 'https://telegram-verify.help/login', text: 'telegram.org',
+            via: 'text', verdict: {level: 'danger', host: 'telegram-verify.help', why: 'подписано telegram.org'}}]}),
+          cap: [captionIsHost('telegram.org', 'telegram.org'), captionIsHost('https://www.telegram.org/x', 'telegram.org'),
+                captionIsHost('notevil.site', 'evil.site'), captionIsHost('Нажми', 'x.ru')],
+          alone: [aloneAfterKick([{hash: '1', current: true}, {hash: '3'}], '3'),
+                  aloneAfterKick([{hash: '1', current: true}, {hash: '2', trusted: true}, {hash: '3'}], '3'),
+                  aloneAfterKick([{hash: '1', current: true}, {hash: '3'}], '9'), aloneAfterKick(null, '3')],
+          urgent: [urgentDevice({devices: [{hash: '3', pending: true}], alerts: []}, '3'),
+                   urgentDevice({devices: [{hash: '4'}], alerts: [{kind: 'intruder', hash: '4'}]}, '4'),
+                   urgentDevice({devices: [{hash: '5'}], alerts: [{kind: 'device', hash: '5'}]}, '5'), urgentDevice(null, '3')],
+        }""")
+        self.assertEqual(got["href"], ["http://telegrarn.org/login", "https://telegrarn.org/.t.me/login",
+                                       "https://telegrarn.org/login", "https://telegrarn.org/login", "", "", "", "", "", "",
+                                       "https://x.ru/%22onmouseover=%22alert(1)"])
+        self.assertEqual(got["needs"], [False, False, False, True, True, True, True, False])
+        t = got["text"]
+        self.assertTrue(t.startswith("a &lt;b&gt; <a class=\"mlink\" href=\"https://ok.example/x\""), t)
+        self.assertIn('<a class="mlink danger" href="#" data-li="1"', t)
+        self.assertIn("⚠", t)
+        self.assertNotIn("<b>", t)
+        self.assertEqual(got["plain"], "&lt;i&gt;x&lt;/i&gt;")
+        self.assertIn('href="#" data-li="0"', got["nover"], "ссылка без вердикта — только через проверку при щелчке")
+        self.assertIn('href="#" data-li="0"', got["slash"], "браузер откроет не то, что проверено, — тоже")
+        self.assertNotIn("<a", got["js"])
+        self.assertIn("javascript:alert(1)", got["js"])
+        self.assertNotIn("<img", got["inj"])
+        self.assertNotIn('onmouseover="', got["inj"])
+        self.assertIn('class="mlink-host danger"', got["hidden"])
+        self.assertIn("telegram-verify.help", got["hidden"])
+        self.assertEqual(got["cap"], [True, True, False, False])
+        self.assertEqual(got["alone"], [True, False, False, False])
+        self.assertEqual(got["urgent"], [True, True, False, False])
 
 
 class ProtectHelpers(unittest.TestCase):
