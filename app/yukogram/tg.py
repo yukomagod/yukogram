@@ -373,6 +373,9 @@ class TG:
         # Папки Telegram (кеш на 5 минут) и «заблокирован ли» (чат → (время, ответ)) — тоже у каждого аккаунта свои
         self._folders_cache: tuple[float, list[dict]] | None = None
         self._blocked: dict[str, tuple[float, bool]] = {}
+        # Контакты: что знаем о людях за этот запуск (id → запись; None — «не контакт») и чьё это (id аккаунта)
+        self._contacts_known: dict[str, dict | None] = {}
+        self._contacts_owner = ""
 
     # ---- состояние ----
 
@@ -1973,6 +1976,141 @@ class TG:
                 log.warning("Не получилось позвать участников в новую группу: %s", type(e).__name__)
         return {"id": cid, "name": title, "kind": kind, "missing": missing}
 
+    # ---- контакты ----
+
+    def _mine(self) -> None:
+        """Вошёл другой аккаунт — чужие ответы про контакты забываем."""
+        me = str((self.me or {}).get("id") or "")
+        if me != self._contacts_owner:
+            self._contacts_owner = me
+            self._contacts_known.clear()
+
+    async def _ask(self, req, what: str):
+        """Как _act, но известные отказы профиля и контактов Telegram — по-русски (PROFILE_ERRORS)."""
+        from telethon import errors
+        try:
+            return await self._act(req, what)
+        except UserError as e:
+            cause = e.__cause__
+            if isinstance(cause, errors.RPCError) and not isinstance(e, FloodWait):
+                code = self._rpc_code(cause)
+                if code in PROFILE_ERRORS:
+                    raise UserError(PROFILE_ERRORS[code]) from cause
+            raise
+
+    async def _contact_peer(self, uid: str):
+        self._require()
+        self._mine()
+        cid = person_id(uid, (self.me or {}).get("id"))
+        return await self._peer(cid)
+
+    def _know_contact(self, item: dict, u=None) -> None:
+        """Человек теперь (или уже) в контактах: помним и пишем ему можно, даже если переписки не было."""
+        from telethon import utils
+        cid = item["id"]
+        self._contacts_known[cid] = item
+        c = self._chats.get(cid)
+        if c is not None:
+            c.update(name=item["name"], contact=True, joined=True, can_post=True)
+        elif u is not None:
+            self._chats[cid] = {"name": item["name"], "kind": "private", "entity": utils.get_input_peer(u),
+                                "can_post": True, "joined": True, "username": item["username"], "contact": True}
+
+    async def contacts(self) -> list[dict]:
+        """Контакты аккаунта (без порядка); каждый попадает в _chats — ему сразу можно писать."""
+        from telethon import functions
+        self._require()
+        self._mine()
+        r = await self._ask(functions.contacts.GetContactsRequest(hash=0), "показал контакты")
+        users = {u.id: u for u in getattr(r, "users", None) or []}
+        out = []
+        for c in getattr(r, "contacts", None) or []:
+            u = users.get(c.user_id)
+            if u is None or getattr(u, "deleted", False) or getattr(u, "bot", False) \
+                    or getattr(u, "is_self", False) or u.id == SERVICE_CHAT:
+                continue
+            item = contact_dict(u, c.mutual)
+            self._know_contact(item, u)
+            out.append(item)
+        return out
+
+    async def import_contact(self, phone: str, first: str, last: str) -> dict | None:
+        """Добавить по номеру. None — такого номера в Telegram нет."""
+        from telethon import functions, types
+        self._require()
+        self._mine()
+        client_id = random.randrange(1, 2 ** 62)
+        r = await self._ask(functions.contacts.ImportContactsRequest([types.InputPhoneContact(
+            client_id=client_id, phone=str(phone).strip(), first_name=first, last_name=last)]), "добавил контакт")
+        if client_id in (getattr(r, "retry_contacts", None) or []):
+            raise UserError("Telegram сейчас не дал добавить этот номер — попробуй позже")
+        got = next((i for i in getattr(r, "imported", None) or [] if i.client_id == client_id), None)
+        u = next((x for x in getattr(r, "users", None) or [] if got is not None and x.id == got.user_id), None)
+        if u is None:
+            return None
+        item = contact_dict(u)
+        self._know_contact(item, u)
+        self._set_flags(item["id"], contact=True)
+        return item
+
+    def _known_phone(self, cid: str) -> str:
+        return ((self._contacts_known.get(cid) or {}).get("phone") or "").lstrip("+")
+
+    async def save_contact(self, uid: str, first: str, last: str) -> dict:
+        """Сохранить человека в контакты (или переименовать контакт); свой номер ему не открываем."""
+        from telethon import functions, utils
+        peer = await self._contact_peer(uid)
+        cid = str(int(str(uid).strip()))
+        phone = self._known_phone(cid)
+        r = await self._ask(functions.contacts.AddContactRequest(
+            id=utils.get_input_user(peer), first_name=first, last_name=last, phone=phone,
+            add_phone_privacy_exception=False), "сохранил контакт")
+        u = next((x for x in getattr(r, "users", None) or [] if str(x.id) == cid), None)
+        item = contact_dict(u) if u is not None else contact_item(cid, first, last, phone=phone)
+        self._know_contact(item, u)
+        self._set_flags(cid, contact=True, name=item["name"])
+        return item
+
+    async def delete_contact(self, uid: str) -> dict:
+        """Убрать из контактов; переписка остаётся. Отдаёт имя, которое теперь видно в чатах."""
+        from telethon import functions, utils
+        peer = await self._contact_peer(uid)
+        cid = str(int(str(uid).strip()))
+        r = await self._ask(functions.contacts.DeleteContactsRequest(id=[utils.get_input_user(peer)]),
+                            "удалил контакт")
+        u = next((x for x in getattr(r, "users", None) or [] if str(x.id) == cid), None)
+        name = _name(u) or self.chat_info(cid)["name"]
+        self._contacts_known[cid] = None
+        self._set_flags(cid, contact=False, name=name)
+        return {"id": cid, "name": name}
+
+    async def is_contact(self, uid: str, known: bool | None = None) -> bool:
+        """В контактах ли человек. Не вышло узнать — «нет»: меню всё равно откроется."""
+        from telethon import errors, functions, utils
+        self._require()
+        try:
+            cid = person_id(uid, (self.me or {}).get("id"))
+        except UserError:
+            return False
+        self._mine()
+        if cid in self._contacts_known:
+            return self._contacts_known[cid] is not None
+        if known is not None:
+            return bool(known)
+        c = self._chats.get(cid)
+        if c is not None and "contact" in c:
+            return bool(c["contact"])
+        try:
+            peer = await self._peer(cid)
+            r = await self._guard(self.client(functions.users.GetUsersRequest(id=[utils.get_input_user(peer)])))
+            u = next((x for x in r or [] if str(getattr(x, "id", "")) == cid), None)
+        except (errors.RPCError, UserError, ValueError, TypeError) as e:
+            log.warning("Не получилось узнать, в контактах ли человек: %s", type(e).__name__)
+            return False
+        item = contact_dict(u) if u is not None and getattr(u, "contact", False) else None
+        self._contacts_known[cid] = item
+        return item is not None
+
 SERVICE_CHAT_TEXT = "Со служебным чатом Telegram Yukogram ничего не делает"
 MUTE_FOREVER = 2 ** 31 - 1  # «без звука навсегда» в Telegram: mute_until на границе 32-битного времени
 
@@ -2019,3 +2157,87 @@ def folder_rule(f) -> dict | None:
             "contacts": flag("contacts"), "non_contacts": flag("non_contacts"), "groups": flag("groups"),
             "broadcasts": flag("broadcasts"), "bots": flag("bots"), "exclude_muted": flag("exclude_muted"),
             "exclude_read": flag("exclude_read"), "exclude_archived": flag("exclude_archived")}
+
+
+def seen_from(kind: str, ts: int = 0) -> tuple[str, bool, int]:
+    """Когда человек был в сети: (текст, в сети ли, время для порядка в списке)."""
+    now = int(time.time())
+    if kind == "online":
+        return "в сети", True, now
+    if kind == "offline" and ts:
+        t = dt.datetime.fromtimestamp(ts)
+        when = f"сегодня в {t:%H:%M}" if t.date() == dt.datetime.now().date() else f"{t:%d.%m} в {t:%H:%M}"
+        return f"был(а) {when}", False, int(ts)
+    if kind == "recently":
+        return "был(а) недавно", False, now - 3 * 86400
+    if kind == "week":
+        return "был(а) на этой неделе", False, now - 7 * 86400
+    if kind == "month":
+        return "был(а) в этом месяце", False, now - 30 * 86400
+    return "был(а) давно", False, 0
+
+
+def seen_info(status) -> tuple[str, bool, int]:
+    """Статус Telethon -> seen_from."""
+    name = type(status).__name__ if status is not None else ""
+    if name == "UserStatusOnline":
+        return seen_from("online")
+    if name == "UserStatusOffline":
+        return seen_from("offline", _ts(getattr(status, "was_online", None)))
+    return seen_from({"UserStatusRecently": "recently", "UserStatusLastWeek": "week",
+                      "UserStatusLastMonth": "month"}.get(name, ""))
+
+
+def contact_item(uid, first: str, last: str = "", username: str = "", phone: str = "",
+                 seen: tuple = ("", False, 0), mutual: bool = False) -> dict:
+    """Контакт в нашем виде (так его видят и интерфейс, и демо)."""
+    first, last = (first or "").strip(), (last or "").strip()
+    digits = re.sub(r"\D", "", phone or "")
+    return {"id": str(uid), "name": " ".join(x for x in (first, last) if x) or "Без имени", "first_name": first,
+            "last_name": last, "username": username or "", "phone": "+" + digits if digits else "",
+            "status": seen[0], "online": bool(seen[1]), "seen": int(seen[2]), "mutual": bool(mutual)}
+
+
+def contact_dict(u, mutual: bool | None = None) -> dict:
+    """User Telethon -> contact_item; mutual — из списка контактов, нет — флаг самого User."""
+    return contact_item(u.id, getattr(u, "first_name", None) or "", getattr(u, "last_name", None) or "",
+                        getattr(u, "username", None) or "", getattr(u, "phone", None) or "",
+                        seen_info(getattr(u, "status", None)),
+                        bool(getattr(u, "mutual_contact", False)) if mutual is None else bool(mutual))
+
+
+def person_id(uid, me_id=None) -> str:
+    """Номер человека (не группы, не служебного чата, не тебя) или UserError."""
+    s = str(uid or "").strip()
+    if not re.fullmatch(r"[0-9]{1,19}", s) or int(s) == 0:
+        raise UserError("В контакты можно добавить только человека")
+    n = int(s)
+    if n == SERVICE_CHAT:
+        raise UserError(SERVICE_CHAT_TEXT)
+    if me_id is not None and n == int(me_id):
+        raise UserError("Это ты сам — себя в контакты не добавляют")
+    return str(n)
+
+
+# Ошибки Telegram при правке профиля, контактов и конфиденциальности — по-русски (код ошибки → текст)
+PROFILE_ERRORS = {
+    "USERNAME_OCCUPIED": "Это имя пользователя уже занято",
+    "USERNAME_INVALID": "Telegram не принимает такое имя пользователя — попробуй другое",
+    "USERNAME_PURCHASE_AVAILABLE": "Это имя продаётся на Fragment — его можно только купить",
+    "USERNAME_NOT_MODIFIED": "Это и так твоё имя пользователя",
+    "FIRSTNAME_INVALID": "Telegram не принял имя — напиши его буквами",
+    "ABOUT_TOO_LONG": "Telegram говорит, что «О себе» слишком длинное — сократи",
+    "PHOTO_CROP_SIZE_SMALL": "Фото слишком маленькое — выбери побольше",
+    "PHOTO_EXT_INVALID": "Telegram не принял эту картинку — попробуй другую",
+    "IMAGE_PROCESS_FAILED": "Telegram не принял эту картинку — попробуй другую",
+    "PHOTO_INVALID_DIMENSIONS": "Telegram не принял эту картинку — попробуй другую",
+    "PHOTO_FILE_MISSING": "Telegram не принял эту картинку — попробуй другую",
+    "CONTACT_NAME_EMPTY": "Напиши имя",
+    "CONTACT_ID_INVALID": "Telegram не нашёл этого человека",
+    "USER_ID_INVALID": "Telegram не нашёл этого человека",
+    "PHONE_NUMBER_INVALID": "Telegram не принял номер — проверь, что он с кодом страны",
+    "PRIVACY_TOO_LONG": "Слишком много исключений — поменяй это в Telegram на телефоне",
+    "PRIVACY_KEY_INVALID": "Telegram не принял эту настройку",
+    "PRIVACY_VALUE_INVALID": "Telegram не принял эту настройку",
+    "PREMIUM_ACCOUNT_REQUIRED": "Это можно только с Telegram Premium",
+}

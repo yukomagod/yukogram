@@ -808,6 +808,112 @@ class DemoTG:
         # «Макс» не даёт звать себя в группы — как у людей с закрытыми настройками приглашений
         return {"id": cid, "name": title, "kind": kind, "missing": [m for m in members or [] if str(m) == "102"]}
 
+    # ---- контакты ----
+
+    @property
+    def _dc(self) -> dict[str, dict]:
+        """Контакты демо (id → запись). own — как человек назван в чатах без контакта; кому чата нет — заводим пустой."""
+        d = self.__dict__.get("_demo_contacts")
+        if d is None:
+            d = self.__dict__["_demo_contacts"] = {}
+            for cid, rec in _DEMO_CONTACTS.items():
+                rec = dict(rec)
+                full = " ".join(x for x in (rec["first"], rec["last"]) if x)
+                if cid in self._chats:
+                    rec["own"] = self._chats[cid]["name"]
+                else:
+                    rec["own"] = full
+                    self._chats[cid] = _chat(full, "private", [])
+                self._set_cf(cid, contact=True)
+                d[cid] = rec
+        return d
+
+    @property
+    def contact_calls(self) -> list[tuple]:
+        """Вызовы действий с контактами: ("import", номер, имя, фамилия), ("save", id, имя, фамилия), ("delete", id)."""
+        return self.__dict__.setdefault("_contact_calls", [])
+
+    def _demo_guard(self, call: tuple | None = None, calls: list | None = None) -> None:
+        """Telegram подключён и не «флуд-вейт» (один раз, как в send); потом вызов попадает в журнал вызовов."""
+        from .config import UserError
+        from .tg import FloodWait
+        if not self.ready():
+            raise UserError("Сначала подключи Telegram в настройках")
+        if CHAOS["flood_wait"]:
+            seconds, CHAOS["flood_wait"] = CHAOS["flood_wait"], 0
+            raise FloodWait(seconds)
+        if call is not None and calls is not None:
+            calls.append(call)
+
+    def _contact_view(self, cid: str) -> dict:
+        from .tg import contact_item
+        r = self._dc[cid]
+        return contact_item(cid, r["first"], r["last"], r["username"], r["phone"], _demo_seen(r["seen"]), r["mutual"])
+
+    def _contact_chat(self, cid: str, name: str) -> None:
+        """Чат человека зовётся так, как он записан в контактах, и ему можно писать."""
+        c = self._chats.get(cid)
+        if c is None:
+            self._chats[cid] = _chat(name, "private", [])
+        else:
+            c["name"], c["hidden"] = name, False
+
+    async def contacts(self) -> list[dict]:
+        self._demo_guard()
+        return [self._contact_view(cid) for cid in self._dc]
+
+    async def import_contact(self, phone: str, first: str, last: str) -> dict | None:
+        self._demo_guard(("import", phone, first, last), self.contact_calls)
+        num = "+" + re.sub(r"\D", "", phone or "")
+        cid, own = _DEMO_PHONEBOOK.get(num) or next(
+            ((k, "") for k, r in self._dc.items() if r["phone"] == num), (None, ""))
+        if cid is None:
+            return None
+        full = " ".join(x for x in (first.strip(), last.strip()) if x) or own
+        if cid in self._dc:
+            self._dc[cid].update(first=first.strip(), last=last.strip())
+        else:
+            self._dc[cid] = {"first": first.strip(), "last": last.strip(), "phone": num, "username": "",
+                             "seen": "recently", "mutual": False, "own": own}
+        self._contact_chat(cid, full)
+        self._set_cf(cid, contact=True)
+        return self._contact_view(cid)
+
+    async def save_contact(self, uid: str, first: str, last: str) -> dict:
+        from .config import UserError
+        from .tg import person_id
+        if not self.ready():
+            raise UserError("Сначала подключи Telegram в настройках")
+        cid = person_id(uid, (self.me or {}).get("id"))
+        self._demo_guard(("save", uid, first, last), self.contact_calls)
+        c = self._chats.get(cid)
+        if cid not in self._dc:
+            if c is None:
+                raise UserError("Не нашёл этого человека в Telegram")
+            self._dc[cid] = {"first": "", "last": "", "phone": "", "username": "", "seen": "recently",
+                             "mutual": False, "own": c["name"]}
+        self._dc[cid].update(first=first.strip(), last=last.strip())
+        self._contact_chat(cid, " ".join(x for x in (first.strip(), last.strip()) if x) or "Без имени")
+        self._set_cf(cid, contact=True)
+        return self._contact_view(cid)
+
+    async def delete_contact(self, uid: str) -> dict:
+        from .config import UserError
+        from .tg import person_id
+        if not self.ready():
+            raise UserError("Сначала подключи Telegram в настройках")
+        cid = person_id(uid, (self.me or {}).get("id"))
+        self._demo_guard(("delete", uid), self.contact_calls)
+        rec = self._dc.pop(cid, None)
+        c = self._chats.get(cid)
+        if rec is not None and c is not None:
+            c["name"] = rec["own"]
+        self._set_cf(cid, contact=False)
+        return {"id": cid, "name": c["name"] if c else str(cid)}
+
+    async def is_contact(self, uid: str, known: bool | None = None) -> bool:
+        return str(uid) in self._dc
+
 
 
 # Демо-стикеры и гифки: id из одних цифр, как у настоящих документов Telegram
@@ -850,6 +956,28 @@ _DEMO_FOLDERS = [
      "contacts": True, "non_contacts": True, "groups": True, "broadcasts": True, "bots": False,
      "exclude_muted": False, "exclude_read": True, "exclude_archived": True},
 ]
+
+
+# Демо-контакты: люди из демо-чатов и двое без переписки (seen — «online», минут назад или вид из tg.seen_from)
+_DEMO_CONTACTS = {
+    "101": {"first": "Аня", "last": "", "phone": "+972500000101", "username": "", "seen": "online", "mutual": True},
+    "102": {"first": "Макс", "last": "", "phone": "+972500000102", "username": "max_dota", "seen": 13, "mutual": True},
+    "103": {"first": "Мама", "last": "", "phone": "+972500000103", "username": "", "seen": 600, "mutual": True},
+    "301": {"first": "Лена", "last": "Смирнова", "phone": "+972500000301", "username": "lena_s", "seen": 180,
+            "mutual": True},
+    "302": {"first": "Катя", "last": "", "phone": "+972500000302", "username": "", "seen": "week", "mutual": False},
+}
+# Есть в «Telegram», но не в контактах: номер → (id, как человек назвал себя сам)
+_DEMO_PHONEBOOK = {"+972500000401": ("401", "Серёжа Волков"), "+972500000402": ("402", "Вика")}
+
+
+def _demo_seen(seen) -> tuple[str, bool, int]:
+    from .tg import seen_from
+    if seen == "online":
+        return seen_from("online")
+    if isinstance(seen, (int, float)):
+        return seen_from("offline", int(_NOW - seen * 60))
+    return seen_from(str(seen))
 
 
 _VARIANTS = [
