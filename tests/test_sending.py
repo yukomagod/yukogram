@@ -9,7 +9,9 @@ import os
 import shutil
 import struct
 import tempfile
+import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import test_safety as T  # noqa: F401 — пути к app/ и временная папка данных, до импорта yukogram
@@ -317,7 +319,7 @@ class EngineSending(T.EngineCase):
         self.assertEqual([[i["kind"] for i in g] for g in call["groups"]], [["photo", "photo"], ["file"]])
         self.assertEqual(call["caption"], "смотри")
         self.assertTrue(all(self.engine.uploads.get(x["id"]) is None for x in (a, b, c)))
-        self.assertEqual(self.journal("you_sent")[-1]["text"].split(chr(10))[0], "[фото] смотри")
+        self.assertEqual(self.journal("you_sent")[-1]["text"], "[фото] смотри" + chr(10) + "[фото]" + chr(10) + "[файл] Отчёт.pdf")
 
     async def test_without_compress_all_files(self):
         a = await self.up("a.png", demo.demo_png(), "image/png")
@@ -394,3 +396,68 @@ class EngineSending(T.EngineCase):
         self.assertEqual(await self.engine.thumb(sid), first)
         self.assertIsNone(await self.engine.thumb("../../x"))
         self.assertTrue((await self.engine.gifs())["items"])
+
+    async def test_sticker_goes_while_files_are_sending(self):
+        a = await self.up("a.pdf", b"x", "application/pdf")
+        self.engine.send_files("101", [{"id": a["id"]}])
+        panel = await self.engine.stickers()
+        m = await self.engine.send_doc("101", panel["recent"][0]["id"])
+        self.assertEqual(m["media"], "sticker")
+        self.assertTrue((await self.done("101"))["ok"])
+
+    async def test_emoji_caption_counts_utf16(self):
+        a = await self.up("a.png", demo.demo_png(), "image/png")
+        self.engine.send_files("101", [{"id": a["id"]}], caption="😀" * 1024)
+        await self.done("101")
+        self.assertEqual(self.engine.tg.sent_media[-1]["caption"], "")
+        self.assertEqual(self.outs("101")[-1]["text"], "😀" * 1024)
+
+    async def test_long_caption_in_parts(self):
+        caption = " ".join(["слово"] * 1500)  # 8999 знаков
+        a = await self.up("a.pdf", b"x", "application/pdf")
+        self.engine.send_files("101", [{"id": a["id"]}], caption=caption)
+        self.assertTrue((await self.done("101"))["ok"])
+        texts = [m["text"] for m in self.outs("101")[-3:]]
+        self.assertTrue(all(0 < len(t) <= 4096 for t in texts))
+        self.assertEqual(" ".join(texts), caption)
+        self.assertEqual(self.outs("101")[-4]["media"], "file")
+
+    async def test_caption_failure_after_files_is_not_a_failure(self):
+        orig = self.engine.tg.send_media
+
+        async def media_then_flood(*a, **k):
+            res = await orig(*a, **k)
+            demo.CHAOS["flood_wait"] = 30  # текст подписи упрётся в ожидание
+            return res
+
+        self.engine.tg.send_media = media_then_flood
+        a = await self.up("a.pdf", b"x", "application/pdf")
+        self.engine.send_files("101", [{"id": a["id"]}], caption="я" * 2000)
+        task = self.engine._send_jobs["101"]["task"]
+        await task
+        await asyncio.sleep(0)
+        events = self.drain()
+        ev = [e for e in events if e.get("type") == "upload_done"][-1]
+        self.assertTrue(ev["ok"])
+        self.assertEqual(ev["sent"], 1)
+        self.assertTrue(ev["error"].startswith("Файлы ушли, а подпись — нет"))
+        self.assertTrue([e for e in events if e.get("type") == "message"])
+        self.assertTrue(self.journal("you_sent"))
+
+    async def test_own_entries_survive_long_upload(self):
+        off = [0.0]
+        real = time.time
+        orig = self.engine.tg.send_media
+
+        async def slow(*a, progress=None, **k):
+            off[0] += 50
+            progress(1, 2, 1, 1)  # идёт загрузка: записи «это наше» продлеваются
+            off[0] += 50
+            return await orig(*a, progress=progress, **k)
+
+        self.engine.tg.send_media = slow
+        a = await self.up("a.pdf", b"x", "application/pdf")
+        with mock.patch("yukogram.engine.time.time", lambda: real() + off[0]):
+            self.engine.send_files("101", [{"id": a["id"]}], caption="смотри")
+            await self.done("101")
+            self.assertTrue(self.engine._is_ours("101", "смотри"))

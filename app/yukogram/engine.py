@@ -2822,10 +2822,13 @@ class Engine:
             return 0
         return v if 0 <= v < 1e9 else 0
 
-    def _check_can_send(self, cid: str) -> None:
+    def _check_can_post(self, cid: str) -> None:
         info = self.tg.chat_info(cid)
         if info.get("can_post") is False or not info.get("joined", True):
             raise UserError("В этот чат нельзя писать")
+
+    def _check_can_send(self, cid: str) -> None:
+        self._check_can_post(cid)
         if cid in self._send_jobs:
             raise UserError("Подожди: предыдущие файлы ещё отправляются")
 
@@ -2888,27 +2891,71 @@ class Engine:
             s = int(round(it.get("dur") or 0))
             tag = f"[голосовое {s // 60}:{s % 60:02d}]"
         elif kind == "audio":
-            tag = f"[аудио {it['name']}]"
+            tag = f"[аудио] {it['name']}"
         else:
-            tag = f"[файл {it['name']}]"
+            tag = f"[файл] {it['name']}"
         return f"{tag} {caption}".rstrip()
+
+    @staticmethod
+    def _u16(text: str) -> int:
+        """Длина в единицах UTF-16 — так Telegram считает знаки (эмодзи за пределами BMP — две)."""
+        return len(text.encode("utf-16-le")) // 2
+
+    @classmethod
+    def _split_caption(cls, text: str, limit: int = 4096) -> list[str]:
+        """Текст кусками не длиннее limit (в единицах UTF-16); режем по переводу строки, потом по пробелу."""
+        out = []
+        text = text.strip()
+        while text:
+            if cls._u16(text) <= limit:
+                out.append(text)
+                break
+            units = cut = 0
+            for cut, ch in enumerate(text):
+                units += 2 if ord(ch) > 0xFFFF else 1
+                if units > limit:
+                    break
+            head = text[:cut]
+            at = max(head.rfind("\n"), -1)
+            if at <= 0:
+                at = head.rfind(" ")
+            if at > 0:
+                cut = at
+            part = text[:cut].strip()
+            if part:
+                out.append(part)
+            text = text[cut:].strip()
+        return out
 
     def _start_send(self, cid: str, rows: list[dict], uids: list[str], caption: str, compress: bool,
                     reply_to: int | None) -> dict:
         self._check_can_send(cid)  # голосовое ждало переупаковки — чат мог занять другая отправка
         premium = bool((self.tg.me or {}).get("premium"))
-        separate = bool(caption) and len(caption) > outbox.caption_limit(premium)
+        separate = bool(caption) and self._u16(caption) > outbox.caption_limit(premium)
+        chunks = self._split_caption(caption) if separate else []
         groups = outbox.plan_groups(rows, compress)
         flat = [it for g in groups for it in g]
         inline = "" if separate else caption
         lines = [self._media_line(it, inline if i == 0 else "") for i, it in enumerate(flat)]
-        if separate:
-            lines.append(caption)
         job_id = uuid.uuid4().hex[:10]
         of = len(flat)
         last = [0.0]
+        mine: list[tuple] = []  # записи «это наше» именно этой отправки: пока она идёт, они не должны устареть
+
+        def keep_ours() -> None:
+            exp = time.time() + 60
+            ids = {id(e) for e in mine}
+            kept, out = [], []
+            for e in self._ours[cid]:
+                if id(e) in ids:
+                    e = (e[0], exp)
+                    kept.append(e)
+                out.append(e)
+            self._ours[cid] = out
+            mine[:] = kept
 
         def progress(done: int, total: int, n: int, of_: int) -> None:
+            keep_ours()
             now = time.monotonic()
             if now - last[0] >= 0.25 or done >= total:
                 last[0] = now
@@ -2919,20 +2966,38 @@ class Engine:
                 lv = self._live(cid)
                 if lv["job"] and lv["job"]["status"] == "waiting":
                     self._cancel_job(lv["job"], "ты отправил файл")
-                self._remember_ours(cid, [inline] + [""] * (of - 1) + ([caption] if separate else []))
+                before = len(self._ours[cid])
+                self._remember_ours(cid, [inline] + [""] * (of - 1) + chunks)
+                mine[:] = self._ours[cid][before:]
                 sent = await self.tg.send_media(
                     cid, groups, caption=inline, reply_to=reply_to, mark_read=not self._ghost("read"),
                     typing=self.settings["send_typing"] and not self._ghost("typing"), progress=progress)
-                if separate:
-                    sent = sent + await self.tg.send(cid, [caption], typing=False, mark_read=False)
+                problem, said = "", 0
+                for chunk in chunks:  # длинная подпись — отдельными сообщениями; файлы к этому времени уже ушли
+                    keep_ours()
+                    try:
+                        sent = sent + await self.tg.send(cid, [chunk], typing=False, mark_read=False)
+                        said += 1
+                    except FloodWait as e:
+                        self._flood(e)
+                        problem = f"Telegram просит подождать {e.seconds} сек"
+                        break
+                    except UserError as e:
+                        problem = str(e)
+                        break
+                    except Exception as e:
+                        log.exception("Не получилось отправить подпись")
+                        problem = str(e)
+                        break
                 name = self.tg.chat_info(cid)["name"]
                 for m in sent:
                     self.bus.emit("message", chat_id=cid, name=name, msg=m)
                 self._after_send()
                 lv.update(suggest=None, waiting=None, error=None)
                 self._emit_live(cid)
-                self._log("you_sent", cid, "\n".join(lines), "через Yukogram")
-                return {"ok": True, "error": "", "sent": len(sent)}
+                self._log("you_sent", cid, chr(10).join(lines + chunks[:said]), "через Yukogram")
+                err = f"Файлы ушли, а подпись — нет: {problem}" if problem else ""
+                return {"ok": True, "error": err, "sent": len(sent)}
             except FloodWait as e:
                 self._flood(e)
                 return {"ok": False, "error": f"Telegram просит подождать {e.seconds} сек — попробуй позже",
@@ -3015,7 +3080,7 @@ class Engine:
     async def send_doc(self, cid: str, doc_id: str, reply_to: int | None = None) -> dict:
         """Стикер или гифка из панели — сразу в чат."""
         cid = str(cid)
-        self._check_can_send(cid)
+        self._check_can_post(cid)
         lv = self._live(cid)
         if lv["job"] and lv["job"]["status"] == "waiting":
             self._cancel_job(lv["job"], "ты отправил стикер")
