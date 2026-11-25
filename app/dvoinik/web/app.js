@@ -63,6 +63,8 @@ const ICON = {
   digest: '<svg viewBox="0 0 24 24"><rect x="4" y="4.5" width="16" height="16" rx="3"/><path d="M8 2.5v4M16 2.5v4M4 9.5h16M8.5 14l2 2 4-4.5"/></svg>',
   alarm: '<svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.5"/><path d="M12 9v4.2l2.6 1.6M4.5 4.5l-2 2M19.5 4.5l2 2"/></svg>',
   download: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14"/></svg>',
+  lock: '<svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>',
+  zoom: '<svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>',
   star: '<svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>',
   camera: '<svg viewBox="0 0 24 24"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.8l1.5-2h4.4l1.5 2h1.8A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.5"/></svg>',
   clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
@@ -310,6 +312,9 @@ function applyTheme() {
   st.setProperty('--wall-color', s.ui_wall_color || '#c8d7c2');
   st.setProperty('--wall-img', s.ui_wall === 'image' ? `url("/api/ui/wall?token=${enc(TOKEN || '')}&v=${S.wallV}")` : 'none');
   root.classList.toggle('compact', !!s.ui_compact);
+  const zoom = (s.ui_scale || 100) / 100;
+  root.style.setProperty('--zoom', zoom);
+  document.body.style.zoom = zoom === 1 ? '' : zoom;
   root.classList.toggle('streamer', !!s.streamer);
   $('#app')?.classList.toggle('with-rail', s.ui_rail !== false);
 }
@@ -347,12 +352,13 @@ function route() {
 }
 
 // Страницу перерисовали без перехода (нажал переключатель, тему, цвет, пришло событие) — остаёмся на том же месте
+const scrollBox = (name) => (name === 'settings' ? $('#sm-body') : $('#main > .page'));
 function scrollBefore(name) {
-  const old = S.renderedPage === name && !S.fresh ? $('#main > .page') : null;
+  const old = S.renderedPage === name && !S.fresh ? scrollBox(name) : null;
   return old ? old.scrollTop : null;
 }
 function scrollAfter(name, top) {
-  const page = $('#main > .page');
+  const page = scrollBox(name);
   const kept = top !== null && !!page;
   if (kept) {
     page.scrollTop = top;
@@ -476,10 +482,25 @@ function renderNav() {
 
 function renderMain() {
   S.editing = null;
-  if (needsLogin()) { renderNav(); renderLogin(); return; }
+  if (needsLogin()) { $('#setmodal')?.remove(); renderNav(); renderLogin(); return; }
   S.loginShown = false;
   $('#app')?.classList.remove('login-mode');
   if (S.drawer) { S.drawer = false; renderDrawer(); }
+  if (S.page === 'settings') {  // окно поверх: под ним остаётся то, что было (или чаты)
+    if (!S.behind || !$('#main').firstElementChild) {
+      S.page = 'chats';
+      renderChatsPage();
+      S.page = 'settings';
+      S.behind = 'chats';
+      S.behindHash = '#chats';
+    }
+    renderNav();
+    renderSettings();
+    return;
+  }
+  $('#setmodal')?.remove();
+  S.behind = S.page;
+  S.behindHash = location.hash || '#chats';
   renderNav();
   switch (S.page) {
     case 'sandbox': return renderSandbox();
@@ -1450,7 +1471,7 @@ function transferHtml() {
   </section>`;
 }
 
-const AUTOSTART = [['off', 'Не запускать'], ['tray', 'У часов, без окна'], ['window', 'С окном']];
+const AUTOSTART = [['window', 'С окном, как приложение'], ['tray', 'У часов, без окна'], ['off', 'Не запускать']];
 function autostartHtml() {
   const a = S.state.autostart || {};
   if (!a.available) return field('autostart', 'Запускать вместе с Windows', `<span class="muted">${esc(a.reason || 'Недоступно')}</span>`);
@@ -1458,7 +1479,8 @@ function autostartHtml() {
   const help = a.mode === 'tray' ? 'Когда ты входишь в Windows, Двойник тихо запускается у часов и сразу отвечает. Окно — по щелчку на значке.'
     : a.mode === 'window' ? 'Когда ты входишь в Windows, Двойник запускается и сразу открывает окно.'
       : 'Сейчас Двойник запускается, только когда ты сам открываешь Dvoinik.exe.';
-  return field('autostart', 'Запускать вместе с Windows', seg, help + (a.other ? ' Сейчас автозапуск указывает на другую копию Двойника — выбери режим ещё раз, чтобы запускалась эта.' : ''));
+  return field('autostart', 'Запускать вместе с Windows', seg, help + (a.other ? ' Сейчас автозапуск указывает на другую копию Двойника — выбери режим ещё раз, чтобы запускалась эта.' : ''))
+    + field('shortcuts', 'Ярлыки «Двойник»', '<button class="btn small" data-act="make-shortcuts">На рабочий стол и в «Пуск»</button>', 'Открывать Двойника как обычное приложение — с окном. Окно можно закрыть: Двойник продолжит отвечать из трея.');
 }
 
 const dataDirHtml = () => `<div class="datadir"><span class="lbl">Папка с данными</span><code>${esc(S.state.data_dir || '')}</code><button class="btn small" data-act="data-open">Открыть</button></div>`;
@@ -2107,10 +2129,7 @@ const area = (key, rows = 4) => `<textarea class="inp" id="f-${key}" data-set="$
 function renderSettings() {
   const st = S.state, s = st.settings, prov = s.llm_provider;
   const top = scrollBefore('settings');
-  $('#main').innerHTML = `<div class="page"><div class="page-in">
-    <h1 class="ptitle">Настройки</h1>
-    <p class="psub">Ключи, переписки и стиль хранятся только на этом компьютере, в папке с данными Двойника (она внизу страницы). Наружу переписка уходит только в выбранный ИИ — чтобы он написал ответ.</p>
-
+  const sections = `
     <section class="sec" id="sec-ai"><h2>ИИ</h2><div id="ai-block"></div></section>
 
     <section class="sec" id="sec-telegram"><h2>Telegram</h2><div id="tg-block"></div></section>
@@ -2197,6 +2216,7 @@ function renderSettings() {
       ${field('ui_avatars', 'Фото профилей', sw('ui_avatars'), 'Двойник скачивает маленькие фото из Telegram раз в несколько дней и хранит у себя.')}
       ${field('ui_compact', 'Плотный список чатов', sw('ui_compact'))}
       ${field('ui_seconds', 'Время с секундами', sw('ui_seconds'))}
+      ${field('ui_scale', 'Масштаб интерфейса', `<div class="pair"><input type="range" class="range" id="ui-scale" min="80" max="160" step="5" value="${s.ui_scale || 100}"><span class="suffix" id="ui-scale-v">${s.ui_scale || 100}%</span></div>`, 'Всё окно крупнее или мельче — как «Масштаб» в Telegram.')}
       ${field('ui_media', 'Картинки в чате', sw('ui_media'), 'Фото, стикеры и обложки видео, гифок и кружков — прямо в переписке, как в Telegram. Если выключить — пометки вроде «[стикер 😂]».')}
     </section>
 
@@ -2238,11 +2258,86 @@ function renderSettings() {
       <p class="help">Здесь стиль, настройки, вход в Telegram и журналы. Новые версии Двойника берут данные отсюда сами. Удалить Двойника полностью — удалить папку программы и эту папку. Ключи в настройках зашифрованы — на другом компьютере они не прочитаются.</p>
       ${field('backup_dir', 'Ещё одна папка для копии стиля', txt('backup_dir', 'например, C:\\Users\\…\\OneDrive\\Двойник'), 'Раз в сутки Двойник сохраняет копию стиля в папку backups внутри папки с данными, а если указать здесь папку — ещё и туда (OneDrive, флешка). В копии нет ключей и входа в Telegram. При обновлении версии сам делает полную копию данных.')}
       <div class="actions"><button class="btn danger" data-act="app-quit">${S.ask === 'quit' ? 'Точно выключить?' : 'Выключить Двойника'}</button></div>
-    </section>
-  </div></div>`;
+    </section>`;
+  openSettingsModal(sections, top);
+}
+
+// Окно настроек — как в Telegram: поверх чатов, вверху профиль, ниже разделы; раздел открывается тут же
+const SET_GROUPS = [
+  ['premium', 'Как Premium — локально', 'star', ['premium']],
+  ['telegram', 'Telegram', 'user', ['telegram']],
+  ['ai', 'ИИ — Claude', 'spark', ['ai']],
+  ['notify', 'Уведомления и звуки', 'bell', ['notify', 'view']],
+  ['suggest', 'Подсказки', 'chat', ['suggest']],
+  ['auto', 'Авто-ответы', 'modes', ['auto', 'typing']],
+  ['promises', 'Обещания, сводка, стиль', 'digest', ['promises']],
+  ['archive', 'Удалённые и изменённые', 'trash', ['archive']],
+  ['look', 'Оформление', 'moon', ['look']],
+  ['privacy', 'Журнал и приватность', 'lock', ['privacy']],
+  ['money', 'Расходы на ИИ', 'chart', ['money']],
+  ['app', 'Программа', 'gear', ['app']],
+];
+const settingsGroup = (sub) => SET_GROUPS.find((g) => g[0] === sub || g[3].includes(sub)) || null;
+
+function settingsValue(id) {
+  const st = S.state, s = st.settings;
+  switch (id) {
+    case 'premium': return s.ghost ? 'призрак включён' : '';
+    case 'telegram': return st.tg.state === 'ready' ? 'подключён' : st.demo ? 'демо' : 'не подключён';
+    case 'ai': return st.ai.provider === 'claude_code' ? 'по подписке' : st.ai.provider === 'openai' ? 'свой сервис' : 'ключ API';
+    case 'notify': return { smart: 'только важные', all: 'обо всех', off: 'выключены' }[s.msg_notify] || '';
+    case 'auto': return s.paused ? 'на паузе' : '';
+    case 'look': return { system: 'как в системе', light: 'светлая', dark: 'тёмная', night: 'ночная' }[s.theme] || '';
+    case 'app': return st.version;
+    default: return '';
+  }
+}
+
+function settingsMenuHtml() {
+  const st = S.state, s = st.settings, me = st.tg.me || {};
+  const item = ([id, title, ic]) => `<a class="sm-item" href="#settings/${id}">${ICON[ic] || ''}<span>${esc(title)}</span><em>${esc(settingsValue(id))}</em></a>`;
+  const scale = s.ui_scale || 100;
+  return `<div class="sm-profile">
+      ${st.demo ? LOGO : avatar(me.name || 'Я', me.id)}
+      <div class="smp-text"><b>${esc(st.demo ? 'Демо-режим' : (me.name || 'Telegram не подключён'))}${me.premium ? ' <span class="prem" title="Telegram Premium">★</span>' : ''}</b>
+        ${me.id ? `<span>${esc(String(me.id))}</span>` : ''}
+        ${me.username ? `<span class="muted">@${esc(me.username)}</span>` : ''}</div>
+    </div>
+    <div class="sm-group">${item(SET_GROUPS[0])}</div>
+    <div class="sm-group">${SET_GROUPS.slice(1, 9).map(item).join('')}</div>
+    <div class="sm-group">
+      <label class="sm-item sm-toggle">${ICON.zoom}<span>Масштаб интерфейса</span><span class="sw"><input type="checkbox" data-act="scale-toggle" ${scale !== 100 ? 'checked' : ''}><span></span></span></label>
+      ${scale !== 100 ? `<div class="sm-scale"><input type="range" class="range" id="ui-scale" min="80" max="160" step="5" value="${scale}"><b id="ui-scale-v">${scale}%</b></div>` : ''}
+    </div>
+    <div class="sm-group">${SET_GROUPS.slice(9).map(item).join('')}</div>
+    <div class="sm-group">
+      <a class="sm-item" href="#style">${ICON.style}<span>Мой стиль</span><em></em></a>
+      <a class="sm-item" href="#modes">${ICON.modes}<span>Режимы ответа</span><em></em></a>
+      <a class="sm-item" href="#help">${ICON.help}<span>Справка и что нового</span><em>${st.settings.seen_version !== st.version ? 'новое' : ''}</em></a>
+    </div>
+    <p class="sm-note">Ключи, переписки и стиль хранятся только на этом компьютере. Наружу переписка уходит только в выбранный ИИ — чтобы он написал ответ.</p>`;
+}
+
+function openSettingsModal(sections, top) {
+  let m = $('#setmodal');
+  if (!m) {
+    m = document.createElement('div');
+    m.id = 'setmodal';
+    m.className = 'setmodal';
+    document.body.appendChild(m);
+  }
+  const g = S.sub ? settingsGroup(S.sub) : null;
+  m.innerHTML = `<div class="sm-back" data-act="settings-close"></div>
+    <div class="sm-panel" role="dialog" aria-label="Настройки">
+      <header class="sm-head">${g ? `<button class="iconbtn" data-act="settings-home" aria-label="Назад">${ICON.back}</button>` : ''}
+        <b>${esc(g ? g[1] : 'Настройки')}</b><span class="spacer"></span>
+        <button class="iconbtn" data-act="settings-close" aria-label="Закрыть">${ICON.close}</button></header>
+      <div class="sm-body" id="sm-body">${g ? `<div class="sm-sections ${g[3].length === 1 ? 'one' : ''}">${sections}</div>` : settingsMenuHtml()}</div>
+    </div>`;
+  if (g) $$('#sm-body .sec').forEach((sec) => { sec.hidden = !g[3].includes(sec.id.replace('sec-', '')); });
   renderAiBlock();
   renderTgBlock();
-  if (!scrollAfter('settings', top) && S.sub) document.getElementById('sec-' + S.sub)?.scrollIntoView({ block: 'start' });
+  if (!scrollAfter('settings', top) && g && S.sub !== g[0]) document.getElementById('sec-' + S.sub)?.scrollIntoView({ block: 'start' });
 }
 
 function renderAiBlock() {
@@ -2772,6 +2867,13 @@ const ACT = {
   },
   'backup-style': (a) => { location.href = a.href; toast('Сохраняю стиль в файл — он появится в папке «Загрузки»'); },
   'open-browser': () => { if (window.dvOpen) window.dvOpen(location.origin + '/'); },
+  'settings-close': () => { location.hash = S.behindHash && S.behindHash !== '#settings' ? S.behindHash : '#chats'; },
+  'settings-home': () => { location.hash = '#settings'; },
+  'scale-toggle': (a) => { saveSetting('ui_scale', a.checked ? 125 : 100, true); },
+  'make-shortcuts': () => run(async () => {
+    const r = await api('/api/shortcuts', {});
+    toast(r.paths.length ? `Готово: ярлыки «Двойник» на рабочем столе и в меню «Пуск»` : 'Ярлыки не создались', r.paths.length ? '' : 'err', 6000);
+  }),
   'set-autostart': (a) => run(async () => {
     const r = await api('/api/autostart', { mode: a.dataset.v });
     S.state.autostart = { available: r.available, reason: r.reason, mode: r.mode, other: r.other };
@@ -2845,6 +2947,7 @@ document.addEventListener('change', (e) => {
   if (t.dataset.set) { saveSetting(t.dataset.set, t.type === 'checkbox' ? t.checked : t.value); return; }
   if (t.id === 'tone-sel') { setChatField('tone', t.value); return; }
   if (t.id === 'wall-file') { uploadWall(t.files && t.files[0]); t.value = ''; return; }
+  if (t.id === 'ui-scale') { saveSetting('ui_scale', Number(t.value), true); return; }
   if (t.id === 'chat-note') { setChatField('note', t.value); return; }
   if (t.id === 'reply-to') { S.replyTo[S.cur] = t.value; return; }
   if (t.id === 'demo-chaos') {
@@ -2884,6 +2987,11 @@ document.addEventListener('change', (e) => {
 
 document.addEventListener('input', (e) => {
   const t = e.target;
+  if (t.id === 'ui-scale') {
+    const v = $('#ui-scale-v');
+    if (v) v.textContent = t.value + '%';
+    return;
+  }
   if (t.dataset.live) {
     document.documentElement.style.setProperty(t.dataset.live, t.value + 'px');
     const v = document.getElementById('v-' + t.dataset.set);
@@ -2911,6 +3019,7 @@ document.addEventListener('keydown', (e) => {
     if (t.id === 'tg-pass') { ACT['tg-password'](); return; }
     if (t.classList?.contains('citem')) { ACT['open-chat'](t); return; }
   }
+  if (e.key === 'Escape' && S.page === 'settings' && !S.editing) { ACT['settings-close'](); return; }
   if (e.key === 'Escape' && S.editing) { S.editing = null; renderDouble(); }
 });
 

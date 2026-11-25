@@ -315,6 +315,19 @@ class Engine:
             log.warning("Не получилось прочитать автозапуск: %s", e)
         self._emit_state()
 
+    async def make_shortcuts(self) -> dict:
+        """Ярлыки «Двойник» на рабочем столе и в «Пуске» — запуск с окном, как у обычного приложения."""
+        if self.demo:
+            raise UserError("В демо-режиме ярлыки не создаются")
+        try:
+            paths = await asyncio.to_thread(autostart.make_shortcuts)
+        except RuntimeError as e:
+            raise UserError(f"Ярлыки не создались: {e}")
+        except (OSError, subprocess.SubprocessError) as e:
+            raise UserError(f"Ярлыки не создались: {e}")
+        self._log("info", "", "Созданы ярлыки «Двойник»", "\n".join(paths))
+        return {"paths": paths}
+
     async def set_autostart(self, mode: str) -> dict:
         if self.demo:
             raise UserError("В демо-режиме автозапуск не настраивается")

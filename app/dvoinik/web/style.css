@@ -855,3 +855,39 @@ input[type="color"] { width: 44px; height: 30px; border: 1px solid var(--line); 
 .legend .l2 { background: color-mix(in srgb, var(--double) 30%, var(--panel-2)); }
 .emo { font-size: 20px; letter-spacing: 2px; }
 @media (max-width: 900px) { .stats-grid { grid-template-columns: 1fr; } .st-list { max-height: 260px; position: static; } }
+
+/* 1.23 — настройки окном, как в Telegram; масштаб интерфейса */
+.app { height: calc(100vh / var(--zoom, 1)); }
+.setmodal { position: fixed; inset: 0; z-index: 35; display: grid; place-items: center; }
+.sm-back { position: absolute; inset: 0; background: rgba(0, 0, 0, .45); animation: fade .15s ease-out; }
+.sm-panel { position: relative; width: min(620px, calc(100vw - 32px)); height: min(calc(100vh / var(--zoom, 1) - 48px), 860px); background: var(--panel); border-radius: 14px; box-shadow: 0 12px 48px rgba(0, 0, 0, .35); display: flex; flex-direction: column; overflow: hidden; animation: rise .18s ease-out; }
+.sm-head { display: flex; align-items: center; gap: 6px; padding: 12px 10px 10px 22px; min-height: 58px; }
+.sm-head:has(> .iconbtn:first-child) { padding-left: 8px; }
+.sm-head b { font-size: 19px; font-weight: 600; }
+.sm-body { flex: 1; overflow-y: auto; padding-bottom: 14px; }
+.sm-profile { display: flex; align-items: center; gap: 18px; padding: 8px 24px 20px; }
+.sm-profile .ava, .sm-profile .logo { width: 96px; height: 96px; font-size: 34px; flex: none; }
+.smp-text { display: grid; gap: 3px; min-width: 0; }
+.smp-text b { font-size: 21px; font-weight: 600; }
+.smp-text .prem { color: #8e5cf7; }
+.smp-text span { font-size: 15px; }
+.sm-group { border-top: 8px solid var(--bg); padding: 6px 0; }
+.sm-item { display: flex; align-items: center; gap: 22px; padding: 12px 24px; color: var(--ink); font-size: 15.5px; cursor: pointer; }
+.sm-item:hover { background: var(--panel-2); text-decoration: none; }
+.sm-item > svg { width: 24px; height: 24px; flex: none; fill: none; stroke: var(--ink-2); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.sm-item > span:first-of-type { flex: 1; min-width: 0; }
+.sm-item em { font-style: normal; color: var(--double); font-size: 14.5px; }
+.sm-toggle .sw { margin-left: auto; }
+.sm-scale { display: flex; align-items: center; gap: 14px; padding: 2px 24px 10px 70px; }
+.sm-scale .range { flex: 1; width: auto; }
+.sm-scale b { color: var(--double); font-weight: 500; min-width: 48px; text-align: right; }
+.sm-note { color: var(--muted); font-size: 12.5px; padding: 6px 24px 0; margin: 0; }
+.sm-sections { padding: 0 22px 10px; }
+.sm-sections .sec { border-top: 0; margin-top: 0; padding-top: 4px; }
+.sm-sections.one .sec > h2 { display: none; }
+.sm-sections .row { grid-template-columns: minmax(0, 190px) minmax(0, 1fr); gap: 14px; }
+.sm-sections .look-preview { margin-top: 0; }
+@media (max-width: 760px) {
+  .sm-panel { width: 100vw; height: calc(100vh / var(--zoom, 1)); border-radius: 0; }
+  .sm-sections .row { grid-template-columns: 1fr; }
+}

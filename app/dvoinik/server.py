@@ -331,6 +331,9 @@ def create_app(engine: Engine, port: int) -> Starlette:
             raise UserError("Файл пустой")
         return await engine.restore(data)
 
+    async def shortcuts_make(request, body):
+        return await engine.make_shortcuts()
+
     async def autostart_set(request, body):
         return await engine.set_autostart(str(body.get("mode", "")))
 
@@ -565,6 +568,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/restore", restore, P),
         r("/api/data/open", data_open, P),
         r("/api/autostart", autostart_set, P),
+        r("/api/shortcuts", shortcuts_make, P),
         r("/api/migrated/ack", migrated_ack, P),
         r("/api/tones", tones_list),
         r("/api/tones/save", tones_save, P),

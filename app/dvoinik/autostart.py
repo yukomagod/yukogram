@@ -114,6 +114,40 @@ def _remove_old_shortcuts() -> list[str]:
     return removed
 
 
+# WScript.Shell сохраняет ярлык через кодировку Windows для старых программ (часто западную, 1252), и
+# кириллица в имени файла превращается в «???». Поэтому сохраняем под латинским именем и переименовываем.
+SHORTCUT_PS = (
+    "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+    "$sh=New-Object -ComObject WScript.Shell;"
+    "foreach($dir in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs'))){"
+    "if(-not $dir){continue};"
+    "$tmp=Join-Path $dir 'Dvoinik-new.lnk';$p=Join-Path $dir ($env:DV_NAME+'.lnk');"
+    "$l=$sh.CreateShortcut($tmp);"
+    "$l.TargetPath=$env:DV_EXE;$l.Arguments='';$l.WorkingDirectory=$env:DV_DIR;"
+    "$l.IconLocation=$env:DV_EXE+',0';$l.Description=$env:DV_DESC;$l.Save();"
+    "Move-Item -LiteralPath $tmp -Destination $p -Force;$p}"
+)
+
+
+def make_shortcuts() -> list[str]:
+    """Ярлыки «Двойник» на рабочем столе и в меню «Пуск» — запуск как обычного приложения, с окном.
+    Возвращает пути созданных ярлыков."""
+    import subprocess
+    ok, reason = available()
+    if not ok:
+        raise RuntimeError(reason)
+    exe = exe_path()
+    env = dict(os.environ, DV_EXE=exe, DV_DIR=os.path.dirname(exe), DV_NAME="Двойник",
+               DV_DESC="Dvoinik")  # описание — латиницей: по той же причине кириллица в нём стала бы «???»
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", SHORTCUT_PS],
+                       capture_output=True, timeout=60, env=env, creationflags=flags)
+    out = r.stdout.decode("utf-8", "replace")
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr.decode("utf-8", "replace").strip() or out.strip())[:300] or "не получилось")
+    return [line.strip() for line in out.splitlines() if line.strip().lower().endswith(".lnk")]
+
+
 def set_mode(mode: str) -> dict:
     if mode not in MODES:
         raise ValueError("неизвестный режим автозапуска")
