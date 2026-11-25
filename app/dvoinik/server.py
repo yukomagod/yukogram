@@ -460,7 +460,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
             raise UserError("Только в демо-режиме")
         media = str(body.get("media") or "")
         await engine.tg.simulate(str(body.get("chat_id")), str(body.get("text") or ("" if media else "привет")),
-                                 media=media if media in ("photo", "voice", "video") else "")
+                                 media=media if media in ("photo", "voice", "video", "sticker") else "")
         return {"ok": True}
 
     async def demo_scenario(request, body):

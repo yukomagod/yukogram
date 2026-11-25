@@ -68,6 +68,34 @@ def _image_mime(m) -> str:
     return mime if mime in IMAGE_MIMES and not getattr(m, "sticker", None) else ""
 
 
+def image_mime(data: bytes) -> str:
+    """Тип картинки по первым байтам (Telegram не всегда говорит, в каком виде отдал превью)."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return ""
+
+
+def _still_thumb(doc):
+    """Самая крупная обычная картинка-превью документа (не контур и не видео) — или None."""
+    from telethon import types
+    best = None
+    for t in getattr(doc, "thumbs", None) or []:
+        if isinstance(t, (types.PhotoSize, types.PhotoCachedSize)):
+            area = (getattr(t, "w", 0) or 0) * (getattr(t, "h", 0) or 0)
+            if best is None or area > best[0]:
+                best = (area, t)
+    return best[1] if best else None
+
+
+STICKER_MAX_BYTES = 1_000_000  # обычный стикер (webp) скачиваем целиком, если не больше этого
+
+
 def _duration(m) -> int:
     try:
         return int(getattr(m.file, "duration", 0) or 0) if m.file else 0
@@ -661,8 +689,45 @@ class TG:
     async def photo_bytes(self, chat_id: str, msg_id: int) -> tuple[str, bytes] | None:
         """Фото из сообщения — (mime, байты) в размере не больше PHOTO_MAX_SIDE, или None, если фото нет."""
         _, m = await self._message(chat_id, msg_id)
+        return await self._photo_of(m) if m is not None else None
+
+    async def sticker_bytes(self, chat_id: str, msg_id: int) -> tuple[str, bytes] | None:
+        """Стикер картинкой: обычный — сам файл (webp), анимированный и видео — его превью от Telegram."""
+        _, m = await self._message(chat_id, msg_id)
+        return await self._sticker_of(m) if m is not None else None
+
+    async def preview_bytes(self, chat_id: str, msg_id: int) -> tuple[str, bytes] | None:
+        """Картинка для окна чата: фото, стикер или обложка видео, гифки, кружка, файла — что есть."""
+        _, m = await self._message(chat_id, msg_id)
         if m is None:
             return None
+        if getattr(m, "photo", None) or _image_mime(m):
+            return await self._photo_of(m)
+        if getattr(m, "sticker", None):
+            return await self._sticker_of(m)
+        doc = getattr(m, "document", None)
+        thumb = _still_thumb(doc) if doc is not None else None
+        if thumb is None:
+            return None
+        data = await self._guard(self.client.download_media(m, bytes, thumb=thumb))
+        data = bytes(data) if data else b""
+        mime = image_mime(data)
+        return (mime, data) if mime and len(data) <= IMAGE_MAX_BYTES else None
+
+    async def _sticker_of(self, m) -> tuple[str, bytes] | None:
+        if not getattr(m, "sticker", None):
+            return None
+        doc = m.document
+        data = b""
+        if (getattr(doc, "mime_type", "") or "").lower() == "image/webp" and (doc.size or 0) <= STICKER_MAX_BYTES:
+            data = bytes(await self._guard(self.client.download_media(m, bytes)) or b"")
+        if not image_mime(data):
+            thumb = _still_thumb(doc)
+            data = bytes(await self._guard(self.client.download_media(m, bytes, thumb=thumb)) or b"") if thumb else b""
+        mime = image_mime(data)
+        return (mime, data) if mime and len(data) <= IMAGE_MAX_BYTES else None
+
+    async def _photo_of(self, m) -> tuple[str, bytes] | None:
         if getattr(m, "photo", None):
             size = _pick_size(m.photo)
             # размер передаём буквой ("x", "y"…): объект PhotoSizeProgressive Telethon молча не скачает

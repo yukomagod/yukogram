@@ -246,6 +246,51 @@ class AutoReplySafety(EngineCase):
         self.assertEqual(self.engine.live[cid]["job"]["chat_id"], cid)
 
 
+class StickersSeen(EngineCase):
+    """Стикеры: Claude видит саму картинку, окно показывает стикеры и обложки."""
+
+    async def test_ai_sees_sticker_picture(self) -> None:
+        self.set_chat(mode="auto")
+        await self.engine.tg.simulate(self.CHAT, "", media="sticker")
+        self.assertTrue(await until(lambda: self.fake.calls == 1))
+        labels = [im["label"] for im in self.fake.images[0]]
+        self.assertTrue(any(lbl.startswith("Стикер №1") for lbl in labels), labels)
+        self.assertIn("[стикер №1", self.fake.users[0])
+
+    async def test_stickers_can_be_switched_off(self) -> None:
+        self.engine.settings.update({"see_stickers": False})
+        self.set_chat(mode="auto")
+        await self.engine.tg.simulate(self.CHAT, "", media="sticker")
+        self.assertTrue(await until(lambda: self.fake.calls == 1))
+        self.assertFalse([im for im in self.fake.images[0] if im["label"].startswith("Стикер")])
+
+    async def test_window_shows_sticker_and_video_cover(self) -> None:
+        for kind in ("sticker", "video"):
+            await self.engine.tg.simulate(self.CHAT, "", media=kind)
+            got = await self.engine.media_photo(self.CHAT, self.engine.tg._next)
+            self.assertEqual(got[0], "image/png", kind)
+
+    def test_sticker_preview_picks_real_picture(self) -> None:
+        """У анимированного стикера среди превью есть контур (SVG) и размытая миниатюра — берём картинку."""
+        from telethon import types
+        doc = types.Document(id=1, access_hash=1, file_reference=b"", date=None, mime_type="application/x-tgsticker",
+                             size=30000, dc_id=1, attributes=[], thumbs=[
+                                 types.PhotoPathSize(type="j", bytes=b"\x01"),
+                                 types.PhotoStrippedSize(type="i", bytes=b"\x01\x02"),
+                                 types.PhotoSize(type="s", w=64, h=64, size=900),
+                                 types.PhotoSize(type="m", w=128, h=128, size=3000)])
+        t = tg._still_thumb(doc)
+        self.assertEqual((t.type, t.w), ("m", 128))
+        empty = types.Document(id=1, access_hash=1, file_reference=b"", date=None, mime_type="video/webm", size=1,
+                               dc_id=1, attributes=[], thumbs=[types.PhotoPathSize(type="j", bytes=b"\x01")])
+        self.assertIsNone(tg._still_thumb(empty))
+
+    def test_image_type_by_bytes(self) -> None:
+        self.assertEqual(tg.image_mime(b"RIFF\x00\x00\x00\x00WEBPVP8 "), "image/webp")
+        self.assertEqual(tg.image_mime(b"\xff\xd8\xff\xe0"), "image/jpeg")
+        self.assertEqual(tg.image_mime(b"\x1aE\xdf\xa3 webm"), "")  # видео-превью — не картинка
+
+
 class PromisesDigestExport(EngineCase):
     """Обещания и напоминания, сводка за день, дообучение стиля, выгрузка чатов."""
 

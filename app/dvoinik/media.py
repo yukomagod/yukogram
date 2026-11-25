@@ -27,6 +27,8 @@ from .config import UserError, data_path, load_json, save_json
 log = logging.getLogger("dvoinik")
 
 MAX_PHOTOS = 4            # фото в одном запросе к ИИ
+MAX_STICKERS = 2          # стикеров в одном запросе к ИИ
+PREVIEW_CACHE = 80        # картинок для окна чата в памяти
 MAX_VOICES = 3            # голосовых, которые расшифровываются для одного ответа
 MAX_VOICE_SEC = 300       # голосовые длиннее не расшифровываем
 FRESH = 48 * 3600         # вложения старше — не смотрим
@@ -64,6 +66,8 @@ class Media:
         self.on_need_local = on_need_local
         self._photos: OrderedDict[tuple, tuple[str, str]] = OrderedDict()  # (чат, id) → (mime, base64)
         self._videos: OrderedDict[tuple, tuple] = OrderedDict()  # (чат, id) → (кадры, пояснение, речь)
+        self._stickers: OrderedDict[tuple, tuple[str, str]] = OrderedDict()  # (чат, id) → (mime, base64)
+        self._previews: OrderedDict[tuple, tuple[str, bytes] | None] = OrderedDict()  # для окна чата
         self.file = data_path("voice.json")
         data = load_json(self.file, {})
         self._voice: dict[str, dict] = data if isinstance(data, dict) else {}
@@ -206,6 +210,35 @@ class Media:
         item = await self._photo(cid, mid)
         return (item[0], base64.b64decode(item[1])) if item else None
 
+    async def preview_raw(self, cid: str, mid) -> tuple[str, bytes] | None:
+        """Картинка для окна чата: фото, стикер, обложка видео/гифки/кружка (None — показать нечего)."""
+        key = (str(cid), int(mid))
+        if key in self._photos:
+            item = self._photos[key]
+            return item[0], base64.b64decode(item[1])
+        if key in self._previews:
+            self._previews.move_to_end(key)
+            return self._previews[key]
+        got = await self.tg.preview_bytes(cid, mid)
+        self._previews[key] = got
+        while len(self._previews) > PREVIEW_CACHE:
+            self._previews.popitem(last=False)
+        return got
+
+    async def _sticker(self, cid: str, mid) -> tuple[str, str] | None:
+        key = (str(cid), int(mid))
+        if key in self._stickers:
+            self._stickers.move_to_end(key)
+            return self._stickers[key]
+        got = await self.tg.sticker_bytes(cid, mid)
+        if not got:
+            return None
+        item = (got[0], base64.b64encode(got[1]).decode("ascii"))
+        self._stickers[key] = item
+        while len(self._stickers) > PHOTO_CACHE:
+            self._stickers.popitem(last=False)
+        return item
+
     # ---- для ответа ----
 
     async def prepare(self, cid: str, history: list[dict], target: dict | None = None) -> dict:
@@ -252,6 +285,26 @@ class Media:
                 label = f"Фото №{n} — прислал(а) {who} в {stamp}" + (f", подпись: «{caption[:200]}»" if caption else "")
                 out["images"].append({"mime": item[0], "data": item[1], "label": neutral(label)})
                 out["photos"] += 1
+        if self.settings["see_stickers"]:
+            stickers = [m for m in fresh if m.get("media") == "sticker"][-MAX_STICKERS:]
+            for m in stickers:
+                try:
+                    item = await self._sticker(cid, m["id"])
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # стикер не скачался — остаётся эмодзи
+                    log.warning("Не получилось скачать стикер для ИИ: %s", e)
+                    continue
+                if not item:
+                    continue
+                n = sum(1 for x in history if x.get("sticker_no")) + 1
+                m["sticker_no"] = n
+                who = m.get("who") or "собеседник"
+                stamp = time.strftime("%H:%M", time.localtime(m.get("t") or now))
+                emo = f" (к нему привязан эмодзи {m['emoji']})" if m.get("emoji") else ""
+                label = f"Стикер №{n} — прислал(а) {who} в {stamp}{emo}"
+                out["images"].append({"mime": item[0], "data": item[1], "label": neutral(label)})
+                out["stickers"] = out.get("stickers", 0) + 1
         if self.settings["see_videos"]:
             vids = [m for m in fresh if m.get("media") in VIDEO_KINDS][-MAX_VIDEOS:]
             for k, m in enumerate(vids, 1):

@@ -77,6 +77,9 @@ def msg_text(m: dict) -> str:
         return f"[{name}{_dur(m.get('dur'))}] {body} {text}".strip()
     if kind == "photo" and m.get("photo_no"):
         return f"[фото №{m['photo_no']} — приложено к запросу] {text}".strip()
+    if kind == "sticker" and m.get("sticker_no"):
+        emo = f" {m['emoji']}" if m.get("emoji") else ""
+        return f"[стикер №{m['sticker_no']}{emo} — картинка приложена к запросу] {text}".strip()
     return f"{media_label(kind, m.get('emoji', ''))} {text}".strip()
 
 

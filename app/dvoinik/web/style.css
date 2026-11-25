@@ -790,3 +790,19 @@ input[type="color"] { width: 44px; height: 30px; border: 1px solid var(--line); 
 .wlist .citem { margin: 0; }
 .inp.time { width: 110px; }
 .sec h2 .muted { font-weight: 400; }
+
+/* 1.19 — стикеры и обложки видео прямо в чате */
+.b.sticker { background: none !important; box-shadow: none; padding: 0; }
+.b.sticker .t { float: none; display: inline-flex; margin: 2px 4px 0; padding: 1px 7px; border-radius: 10px; background: rgba(0, 0, 0, .3); color: #fff; }
+.b .stk { display: block; width: 150px; max-width: 100%; height: auto; max-height: 160px; object-fit: contain; }
+.b.sticker .media { display: none; }
+.b.sticker:not(:has(img)) { background: var(--bub-in) !important; padding: 6px 11px 7px; }
+.b.sticker:not(:has(img)) .media { display: inline; }
+.vbox { position: relative; display: block; width: min(280px, 100%); margin: 2px 0 6px; border-radius: 10px; overflow: hidden; background: var(--panel-2); }
+.vbox img { display: block; width: 100%; max-height: 300px; object-fit: cover; }
+.vbox i { position: absolute; left: 8px; bottom: 8px; padding: 2px 8px; border-radius: 10px; background: rgba(0, 0, 0, .5); color: #fff; font-style: normal; font-size: 12px; }
+.vbox.round { width: 200px; height: 200px; border-radius: 50%; }
+.vbox.round img { height: 100%; max-height: none; }
+.vbox:not(:has(img)) { display: none; }
+.b:has(.vbox img) > .media { display: none; }
+.b:has(> img.ph) > .media { display: none; }

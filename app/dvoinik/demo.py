@@ -269,6 +269,16 @@ class DemoTG:
         m = next((x for x in self._chats[str(cid)]["msgs"] if x["id"] == int(msg_id)), None)
         return ("image/png", demo_png()) if m and m.get("media") == "photo" else None
 
+    async def sticker_bytes(self, cid: str, msg_id: int) -> tuple[str, bytes] | None:
+        m = next((x for x in self._chats[str(cid)]["msgs"] if x["id"] == int(msg_id)), None)
+        return ("image/png", demo_png()) if m and m.get("media") == "sticker" else None
+
+    async def preview_bytes(self, cid: str, msg_id: int) -> tuple[str, bytes] | None:
+        m = next((x for x in self._chats[str(cid)]["msgs"] if x["id"] == int(msg_id)), None)
+        if not m or m.get("media") not in ("photo", "sticker", "video", "gif", "videonote"):
+            return None
+        return "image/png", demo_png()
+
     async def video_file(self, cid: str, msg_id: int, folder, max_bytes: int) -> str | None:
         return None  # в демо роликов нет — Двойник смотрит обложку
 

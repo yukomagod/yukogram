@@ -1252,7 +1252,7 @@ class Engine:
         res = await self.brain.generate(chat_title=info["name"], chat_kind=info["kind"], note=cfg["note"],
                                         history=history, tone=tone, hint=hint, n=n, for_auto=for_auto,
                                         person=person, target=target, images=seen["images"])
-        res["seen"] = {"photos": seen.get("photos", 0), "voices": seen["voices"],
+        res["seen"] = {"photos": seen.get("photos", 0), "stickers": seen.get("stickers", 0), "voices": seen["voices"],
                        "voice_errors": seen["voice_errors"][:2], "videos": seen.get("videos", 0),
                        "video_errors": seen.get("video_errors", [])[:2]}
         if target:
@@ -1293,7 +1293,7 @@ class Engine:
                 return saved
             raise UserError("Telegram не подключён")
         try:
-            got = await self.media.photo_raw(cid, mid)
+            got = await self.media.preview_raw(cid, mid)  # фото, стикер, обложка видео — что есть
         except Exception:
             if saved:
                 return saved
@@ -2080,7 +2080,7 @@ class Engine:
             raise UserError("Только в демо-режиме")
         from . import demo
         cid = str(cid or "")
-        if name in ("flood", "injection", "style", "money", "photo", "voice", "video") and not cid:
+        if name in ("flood", "injection", "style", "money", "photo", "voice", "video", "sticker") and not cid:
             raise UserError("Открой чат, в котором проверить")
         if name == "deleted":
             if not cid:
@@ -2097,6 +2097,9 @@ class Engine:
             self._spawn(later())
             return {"message": "Собеседник написал, через 2 секунды изменит сообщение, а ещё через 3 — удалит. "
                                "В чате оно останется с пометкой «удалено», а «изменено» покажет, как было."}
+        if name == "sticker":
+            await self.tg.simulate(cid, "", media="sticker")
+            return {"message": "Прислали стикер. Двойник посмотрит саму картинку (в демо — заглушку) и ответит на неё."}
         if name == "video":
             await self.tg.simulate(cid, "смотри что творится", media="video")
             return {"message": "Пришло видео. Двойник посмотрит кадры (в демо — обложку) и ответит на то, что в нём."}

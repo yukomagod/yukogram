@@ -650,6 +650,7 @@ function renderChat() {
           <option value="photo">Прислали фото</option>
           <option value="voice">Прислали голосовое</option>
           <option value="video">Прислали видео</option>
+          <option value="sticker">Прислали стикер</option>
           <option value="deleted">Изменили и удалили сообщение</option>
           <option value="flood">10 сообщений за 3 секунды</option>
           <option value="injection">Попытка взломать промпт</option>
@@ -768,7 +769,14 @@ function msgHtml(m, fresh) {
   let out = '';
   const day = dayLabel(m.t);
   if (day !== S.lastDay) { out += `<div class="day">${day}</div>`; S.lastDay = day; }
-  const photo = m.media === 'photo' && m.id && S.cur ? `<img class="ph" loading="lazy" alt="фото" data-photo src="${photoUrl(S.cur, m.id)}">` : '';
+  const PREV = { photo: 'ph', sticker: 'stk', video: 'vth', gif: 'vth', videonote: 'vth round' };
+  const pv = PREV[m.media];
+  const dur = m.dur ? ` ${Math.floor(m.dur / 60)}:${String(m.dur % 60).padStart(2, '0')}` : '';
+  const photo = pv && m.id && S.cur && S.state.settings.ui_media !== false
+    ? (m.media === 'photo' || m.media === 'sticker'
+      ? `<img class="${pv}" loading="lazy" alt="${m.media === 'sticker' ? 'стикер ' + esc(m.emoji || '') : 'фото'}" data-photo src="${photoUrl(S.cur, m.id)}">`
+      : `<span class="vbox ${pv}"><img loading="lazy" alt="" data-photo src="${photoUrl(S.cur, m.id)}"><i>▶${esc(dur)}</i></span>`)
+    : '';
   const media = m.media ? `<span class="media">${esc(mediaLabel(m.media, m.emoji))}</span>${m.text ? ' ' : ''}` : '';
   const heard = m.heard ? `<span class="heard" title="Расшифровка Telegram — её же видит ИИ">«${esc(m.heard)}»</span>` : '';
   const who = !m.out && S.view?.chat.kind === 'group' && m.who ? `<span class="who" style="color:${nameColor(m.sid || m.who)}">${esc(m.who)}</span>` : '';
@@ -780,7 +788,8 @@ function msgHtml(m, fresh) {
   const remind = m.id && !m.deleted ? (S.remindOpen === String(m.id)
     ? `<span class="remind-opts">Напомнить: ${REMIND.map(([n, lbl]) => `<button class="chip" data-act="remind" data-id="${esc(m.id)}" data-m="${n}">${lbl}</button>`).join('')}<button class="linkbtn" data-act="remind-menu" data-id="">отмена</button></span>`
     : `<button class="rmbtn" data-act="remind-menu" data-id="${esc(m.id)}" title="Напомнить про это сообщение" aria-label="Напомнить">${ICON.alarm}</button>`) : '';
-  return out + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}" data-mid="${esc(m.id)}">${remind}${who}${photo}${media}${esc(m.text)}${heard}${trHtml}${editsHtml(m)}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span></div>`;
+  const stickerOnly = m.media === 'sticker' && !m.text && !m.deleted ? ' sticker' : '';
+  return out + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}${stickerOnly}" data-mid="${esc(m.id)}">${remind}${who}${photo}${media}${esc(m.text)}${heard}${trHtml}${editsHtml(m)}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span></div>`;
 }
 
 // Как было до правки — под сообщением, по кнопке «изменено»
@@ -922,6 +931,7 @@ function seenHtml(s) {
   if (!v) return '';
   const bits = [];
   if (v.photos) bits.push(`посмотрел ${v.photos} ${plural(v.photos, 'фото', 'фото', 'фото')}`);
+  if (v.stickers) bits.push(`посмотрел ${v.stickers} ${plural(v.stickers, 'стикер', 'стикера', 'стикеров')}`);
   if (v.videos) bits.push(`посмотрел ${v.videos} видео`);
   if (v.voices) bits.push(`послушал ${v.voices} ${plural(v.voices, 'голосовое', 'голосовых', 'голосовых')}`);
   let h = bits.length ? `<div class="considered seen">👁<span><b>Перед ответом:</b> ${esc(bits.join(', '))}</span></div>` : '';
@@ -1825,6 +1835,7 @@ function renderSettings() {
       ${field('consider_person', 'Учитывать собеседника', sw('consider_person'), 'Какой это человек: его характер, что для него важно, что его задевает (карточка собеседника), и как он пишет. Пишет Двойник всё равно в твоём общем стиле. Если выключить, Двойник отвечает всем одинаково.')}
       ${field('see_photos', 'Смотреть фото', sw('see_photos'), 'Фото из свежих сообщений собеседника (до 4 за раз) уходят в Claude вместе с перепиской: он видит, что на них, и отвечает с учётом этого.')}
       ${field('see_videos', 'Смотреть видео', sw('see_videos'), 'Видео, гифки и кружки: Двойник берёт из ролика несколько кадров (Claude видит их картинками), а речь из видео расшифровывает распознаватель на этом компьютере. Видео больше 40 МБ — только обложка. По ссылкам Двойник не переходит никогда.')}
+      ${field('see_stickers', 'Смотреть стикеры', sw('see_stickers'), 'Claude видит сам стикер картинкой (у анимированных — первый кадр), а не только эмодзи, — и понимает, что им хотели сказать.')}
       ${field('hear_voice', 'Слушать голосовые', sw('hear_voice'), voiceHelp())}
       ${st.demo ? '' : `<div class="row"><label>Распознавание речи</label><div id="stt-box">${sttHtml()}</div></div>`}
     </section>
@@ -1896,6 +1907,7 @@ function renderSettings() {
       ${field('ui_avatars', 'Фото профилей', sw('ui_avatars'), 'Двойник скачивает маленькие фото из Telegram раз в несколько дней и хранит у себя.')}
       ${field('ui_compact', 'Плотный список чатов', sw('ui_compact'))}
       ${field('ui_seconds', 'Время с секундами', sw('ui_seconds'))}
+      ${field('ui_media', 'Картинки в чате', sw('ui_media'), 'Фото, стикеры и обложки видео, гифок и кружков — прямо в переписке, как в Telegram. Если выключить — пометки вроде «[стикер 😂]».')}
     </section>
 
     <section class="sec" id="sec-view"><h2>Уведомления</h2>
@@ -2473,6 +2485,20 @@ document.addEventListener('click', (e) => {
   if (a.tagName === 'A' || a.tagName === 'BUTTON') e.preventDefault();
   fn(a, e);
 });
+
+// Переписка прокручена вниз — картинки, которые догружаются, не сдвигают её вверх
+let msgsAtBottom = true;
+document.addEventListener('scroll', (e) => {
+  const el = e.target;
+  if (el && el.id === 'msgs') msgsAtBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+}, true);
+document.addEventListener('load', (e) => {
+  const t = e.target;
+  if (t && t.tagName === 'IMG' && t.hasAttribute('data-photo') && msgsAtBottom) {
+    const box = t.closest('#msgs');
+    if (box) box.scrollTop = box.scrollHeight;
+  }
+}, true);
 
 // Фото не скачалось (нет связи с Telegram, сообщение удалили) — просто убираем картинку, подпись «[фото]» остаётся
 document.addEventListener('error', (e) => {
