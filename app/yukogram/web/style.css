@@ -1719,3 +1719,27 @@ body.send-dragging::after { content: "Отпусти — отправлю в э�
 .priv-row .seg { flex-wrap: wrap; max-width: 100%; justify-self: start; }
 .priv-row .help { margin-top: 0; }
 .priv-exc { color: var(--amber); }
+
+/* ---- действия с сообщениями ---- */
+.mmbtn { display: none; position: absolute; top: -10px; right: 20px; width: 26px; height: 26px; border-radius: 50%; border: 0; background: var(--panel); box-shadow: var(--shadow); color: var(--muted); cursor: pointer; padding: 0; place-items: center; z-index: 2; }
+.b.out .mmbtn { left: 20px; right: auto; }
+.b:hover .mmbtn, .mmbtn:focus-visible { display: grid; }
+.mmbtn:hover { color: var(--double); }
+.mmbtn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.msgs.shotmode .mmbtn, .msgs.pickmode .mmbtn, .msgs.pickmode .rmbtn { display: none !important; }
+.mquote { display: block; width: 100%; box-sizing: border-box; border: 0; border-left: 3px solid var(--double); border-radius: 6px; background: color-mix(in srgb, var(--double) 10%, transparent); padding: 3px 8px; margin: 2px 0 4px; font: inherit; font-size: 13px; text-align: left; color: inherit; cursor: pointer; }
+.mquote b { display: block; color: var(--double); font-weight: 600; }
+.mquote span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mquote em { color: var(--muted); font-style: normal; }
+.b.out .mquote { border-left-color: currentColor; background: color-mix(in srgb, #fff 18%, transparent); }
+.b.out .mquote b { color: inherit; }
+.mfwd { display: block; font-size: 12.5px; color: var(--double); margin-bottom: 2px; }
+.mfwd svg { width: 14px; height: 14px; vertical-align: -2px; margin-right: 3px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.b.out .mfwd { color: inherit; }
+.qbar { flex-wrap: nowrap; align-items: center; }
+.qbar > svg { width: 18px; height: 18px; flex: none; color: var(--double); fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.qbar .qb-body { display: flex; flex-direction: column; flex: 1; min-width: 0; background: none; border: 0; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.qbar .qb-body b { color: var(--double); }
+.qbar .qb-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:root.streamer .qbar .qb-text { filter: blur(6px); transition: filter .15s; }
+:root.streamer .qbar:hover .qb-text { filter: none; }
