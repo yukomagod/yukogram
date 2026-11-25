@@ -24,6 +24,7 @@ const S = {
   journal: null, jfilter: 'all', prompts: {}, promptOpen: null,
   sb: { who: 'Аня', note: '', lines: '', hint: '', tone: 'me', n: 3, res: null, busy: false, history: [], person: '' },
   person: null, people: null, restore: null,
+  arch: null, archKind: 'all', archQ: '', openEdits: new Set(),
   // Панель «Собеседник»: на широком экране помним, открыта ли она; на узком открываем только по кнопке
   personOpen: store.get('dv-person') !== '0', personTemp: false,
 };
@@ -43,6 +44,7 @@ const ICON = {
   back: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
   person: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.6"/><path d="M4.8 20c.8-3.8 3.6-5.9 7.2-5.9s6.4 2.1 7.2 5.9"/></svg>',
   close: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/><path d="M10 11v5.5M14 11v5.5"/></svg>',
   swords: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 17.5L3 6V3h3l11.5 11.5"/><path d="M13 19l6-6M16 16l4 4M19 21l2-2"/><path d="M14.5 6.5L18 3h3v3l-3.5 3.5M5 14l4 4M7 17l-3 3M3 19l2 2"/></svg>',
 };
 const isArgue = (toneId) => !!(S.state?.tones || []).find((t) => t.id === toneId && t.argue);
@@ -52,7 +54,8 @@ const LOGO = `<svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
 
 const PAGES = [
   ['chats', 'Чаты', ICON.chat], ['sandbox', 'Проверка', ICON.check], ['style', 'Мой стиль', ICON.style],
-  ['modes', 'Режимы ответа', ICON.modes], ['journal', 'Журнал', ICON.journal], ['settings', 'Настройки', ICON.gear],
+  ['modes', 'Режимы ответа', ICON.modes], ['journal', 'Журнал', ICON.journal], ['deleted', 'Удалённые', ICON.trash],
+  ['settings', 'Настройки', ICON.gear],
   ['help', 'Справка', ICON.help],
 ];
 const EFFORTS = [
@@ -181,6 +184,8 @@ function onEvent(ev) {
     case 'job_done': onJobDone(ev); break;
     case 'notify': onNotify(ev); break;
     case 'heard': onHeard(ev); break;
+    case 'edited': onEdited(ev); break;
+    case 'deleted': onDeleted(ev); break;
     case 'stt':
       if (S.state) S.state.stt = ev.status;
       if (S.page === 'settings') { const el = $('#stt-box'); if (el) el.innerHTML = sttHtml(); }
@@ -324,6 +329,7 @@ function renderMain() {
     case 'style': return renderStylePage();
     case 'modes': return renderModes();
     case 'journal': return renderJournal();
+    case 'deleted': return renderDeleted();
     case 'settings': return renderSettings();
     case 'help': return renderHelp();
     default: return renderChatsPage();
@@ -474,6 +480,7 @@ function renderChat() {
           <option value="photo">Прислали фото</option>
           <option value="voice">Прислали голосовое</option>
           <option value="video">Прислали видео</option>
+          <option value="deleted">Изменили и удалили сообщение</option>
           <option value="flood">10 сообщений за 3 секунды</option>
           <option value="injection">Попытка взломать промпт</option>
           <option value="money">Просят деньги</option>
@@ -562,7 +569,36 @@ function msgHtml(m, fresh) {
   const media = m.media ? `<span class="media">${esc(mediaLabel(m.media, m.emoji))}</span>${m.text ? ' ' : ''}` : '';
   const heard = m.heard ? `<span class="heard" title="Расшифровка Telegram — её же видит ИИ">«${esc(m.heard)}»</span>` : '';
   const who = !m.out && S.view?.chat.kind === 'group' && m.who ? `<span class="who">${esc(m.who)}</span>` : '';
-  return out + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}" data-mid="${esc(m.id)}">${who}${photo}${media}${esc(m.text)}${heard}<span class="t">${hhmm(m.t)}</span></div>`;
+  return out + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}" data-mid="${esc(m.id)}">${who}${photo}${media}${esc(m.text)}${heard}${editsHtml(m)}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${hhmm(m.t)}</span></div>`;
+}
+
+// Как было до правки — под сообщением, по кнопке «изменено»
+function editsHtml(m) {
+  if (!m.edits || !m.edits.length || !S.openEdits.has(String(m.id))) return '';
+  return `<div class="edits">${m.edits.slice().reverse().map((e) => `<div class="edit"><span>было${e.t ? ' до ' + esc(hhmm(e.t)) : ''}:</span> ${esc(e.text) || '<i>пусто</i>'}</div>`).join('')}</div>`;
+}
+
+// Сообщение изменили — в открытом чате сразу видно, что было
+function onEdited(ev) {
+  if (S.arch && S.page === 'deleted') loadDeleted();
+  if (S.cur !== ev.chat_id || !S.view) return;
+  const m = S.view.messages.find((x) => x.id === ev.id);
+  if (!m) return;
+  m.text = ev.text;
+  m.edits = ev.edits;
+  renderMsgs();
+}
+
+// Сообщения удалили — в открытом чате они остаются, с пометкой «удалено»
+function onDeleted(ev) {
+  if (S.page === 'deleted') loadDeleted();
+  if (S.cur !== ev.chat_id || !S.view) return;
+  let changed = false;
+  for (const d of ev.msgs) {
+    const m = S.view.messages.find((x) => x.id === d.id);
+    if (m) { m.deleted = d.deleted; changed = true; } else { S.view.messages.push(d); changed = true; }
+  }
+  if (changed) { S.view.messages.sort((a, b) => (a.t - b.t) || (a.id - b.id)); renderMsgs(); }
 }
 
 // Голосовые, которые Двойник только что расшифровал, — сразу в окно чата
@@ -1311,6 +1347,64 @@ function renderJournalList() {
   }).join('');
 }
 
+// ------------------------------------------------------------------ удалённые и изменённые
+
+const ARCH_KINDS = [['all', 'Все'], ['deleted', 'Удалённые'], ['edited', 'Изменённые']];
+
+function renderDeleted() {
+  $('#main').innerHTML = `<div class="page"><div class="page-in">
+    <h1 class="ptitle">Удалённые и изменённые</h1>
+    <p class="psub">Сообщения, которые удалили или изменили после отправки, — во всех чатах. Двойник видит только то, что пришло, пока он работал.</p>
+    <div class="arch-bar">
+      <div class="seg seg-sm" id="arch-kind">${ARCH_KINDS.map(([k, n]) => `<button class="${S.archKind === k ? 'on' : ''}" data-act="arch-kind" data-v="${k}">${n}</button>`).join('')}</div>
+      <input class="inp" id="arch-q" type="search" placeholder="Поиск по тексту, имени, чату" value="${esc(S.archQ)}" autocomplete="off">
+    </div>
+    <div class="arch-stats muted" id="arch-stats"></div>
+    <div class="arch-list" id="arch-list"><div class="loading"><span class="spin"></span> Загружаю…</div></div>
+  </div></div>`;
+  loadDeleted();
+}
+
+async function loadDeleted() {
+  if (S.page !== 'deleted') return;
+  $$('#arch-kind button').forEach((b) => b.classList.toggle('on', b.dataset.v === S.archKind));
+  try {
+    S.arch = await api(`/api/archive?kind=${enc(S.archKind)}&q=${enc(S.archQ)}`);
+  } catch (e) { toast(e.message, 'err'); S.arch = { items: [], stats: null }; }
+  renderDeletedList();
+}
+
+function renderDeletedList() {
+  const el = $('#arch-list');
+  if (!el || !S.arch) return;
+  const st = S.arch.stats;
+  const se = $('#arch-stats');
+  if (se && st) se.textContent = `Сохранено ${fmtNum(st.messages)} ${plural(st.messages, 'сообщение', 'сообщения', 'сообщений')}: удалено ${fmtNum(st.deleted)}, изменено ${fmtNum(st.edited)} · ${(st.bytes / 1048576).toFixed(1).replace('.', ',')} МБ`;
+  if (!S.state.settings.archive_on) {
+    el.innerHTML = '<div class="empty-list">Сохранение выключено — включи его в Настройках → «Удалённые и изменённые».</div>';
+    return;
+  }
+  if (!S.arch.items.length) {
+    el.innerHTML = `<div class="empty-list">${S.archQ ? 'Ничего не нашлось.' : 'Пока пусто. Когда кто-нибудь удалит или изменит сообщение, оно появится здесь.'}</div>`;
+    return;
+  }
+  el.innerHTML = S.arch.items.map((m) => {
+    const photo = m.saved_photo ? `<img class="ph" loading="lazy" alt="фото" data-photo src="${photoUrl(m.chat, m.id)}">` : '';
+    const media = m.media ? `<span class="media">${esc(mediaLabel(m.media, m.emoji))}</span> ` : '';
+    const open = S.openEdits.has(String(m.id));
+    return `<div class="arow ${m.deleted ? 'is-del' : 'is-edit'}">
+      <div class="ahead"><b class="chat-name">${esc(m.chat_name || 'чат')}</b><span class="muted">${esc(m.out ? 'Ты · ' : (m.who && m.who !== m.chat_name ? m.who + ' · ' : ''))}${esc(fullTime(m.t))}</span>
+        <span class="spacer"></span>
+        ${m.deleted ? `<span class="tag del">${ICON.trash} удалено ${esc(fullTime(m.deleted))}</span>` : '<span class="tag edit">изменено</span>'}</div>
+      <div class="atext">${photo}${media}${esc(m.text) || (m.media ? '' : '<i class="muted">пусто</i>')}</div>
+      ${m.edits && m.edits.length ? `<button class="btn small ghost" data-act="edits-toggle" data-id="${esc(m.id)}">${open ? 'Скрыть прошлые версии' : `Как было (${m.edits.length})`}</button>
+        ${open ? `<div class="edits">${m.edits.slice().reverse().map((e) => `<div class="edit"><span>было${e.t ? ' до ' + esc(fullTime(e.t)) : ''}:</span> ${esc(e.text) || '<i>пусто</i>'}</div>`).join('')}</div>` : ''}` : ''}
+      <div class="aacts"><button class="btn small" data-act="arch-open" data-chat="${esc(m.chat)}">Открыть чат</button>
+        <button class="btn small ghost" data-act="arch-forget" data-chat="${esc(m.chat)}" data-id="${esc(m.id)}">Убрать</button></div>
+    </div>`;
+  }).join('');
+}
+
 // ------------------------------------------------------------------ справка
 
 const HELP_TIPS = [
@@ -1447,6 +1541,15 @@ function renderSettings() {
       ${field('typing_gap', 'Пауза между сообщениями', `<div class="pair">${num('typing_gap', 0, 60, 'сек')}</div>`, 'Когда ответ — несколько коротких сообщений подряд.')}
       ${field('send_typing', 'Печатать и когда отправляю сам', sw('send_typing'), 'Кнопки «Отправить» в подсказках и «Отправить как есть»: сначала «печатает…», потом сообщение.')}
       ${field('send_delay_min', 'Когда отправляю сам — отправлять через', `<div class="pair">${num('send_delay_min', 0, 3600)}<span>до</span>${num('send_delay_max', 0, 3600, 'сек')}</div>`, '0 и 0 — сразу. Иначе, как в авто-ответе, идёт отсчёт: его можно отменить, поправить текст или отправить сейчас.')}
+    </section>
+
+    <section class="sec" id="sec-archive"><h2>Удалённые и изменённые</h2>
+      <p class="hint">Двойник хранит у себя копию переписки — поэтому видно, что удалили и как было до правки. Только то, что пришло, пока Двойник работал. Всё лежит на этом компьютере.</p>
+      ${field('archive_on', 'Сохранять сообщения', sw('archive_on'), 'Удалённые сообщения остаются в чате с пометкой «удалено», у изменённых — кнопка «изменено» с прошлым текстом. Все сразу — в разделе «Удалённые».')}
+      ${field('archive_photos', 'Сохранять фото из личек', sw('archive_photos'), 'Тогда видно и удалённые фото, и исчезающие.')}
+      ${field('notify_deleted', 'Уведомлять об удалении', sw('notify_deleted'), 'Кто-то удалил сообщение — придёт уведомление с его текстом.')}
+      ${field('archive_days', 'Хранить обычные сообщения', `<div class="pair">${num('archive_days', 1, 3650, 'дней')}</div>`, 'Удалённые и изменённые хранятся всегда, пока не уберёшь сам.')}
+      <div class="row"><label>Очистить</label><div><button class="btn small" data-act="arch-clear">Убрать всю копию переписки</button></div></div>
     </section>
 
     <section class="sec" id="sec-view"><h2>Уведомления и вид</h2>
@@ -1656,6 +1759,22 @@ function confirmTwice(key, rerender) {
 }
 
 const ACT = {
+  'edits-toggle': (a) => {
+    const id = a.dataset.id;
+    if (S.openEdits.has(id)) S.openEdits.delete(id); else S.openEdits.add(id);
+    if (S.page === 'deleted') renderDeletedList(); else renderMsgs();
+  },
+  'arch-kind': (a) => { S.archKind = a.dataset.v; loadDeleted(); },
+  'arch-open': (a) => { location.hash = '#chats'; setTimeout(() => openChat(a.dataset.chat), 0); },
+  'arch-forget': (a) => run(async () => {
+    await api('/api/archive/forget', { chat: a.dataset.chat, id: Number(a.dataset.id) });
+    if (S.arch) S.arch.items = S.arch.items.filter((x) => !(x.chat === a.dataset.chat && String(x.id) === a.dataset.id));
+    renderDeletedList();
+  }),
+  'arch-clear': () => {
+    if (!confirm('Убрать всю свою копию переписки — и удалённые, и изменённые сообщения? Вернуть их будет нельзя.')) return;
+    run(async () => { await api('/api/archive/clear', {}); S.arch = null; if (S.page === 'deleted') loadDeleted(); }, 'Своя копия переписки очищена');
+  },
   'toggle-pause': () => run(async () => {
     const st = await api('/api/pause', { paused: !S.state.settings.paused });
     setState(st);
@@ -1968,6 +2087,7 @@ document.addEventListener('change', (e) => {
 document.addEventListener('input', (e) => {
   const t = e.target;
   if (t.id === 'chat-q') { S.q = t.value; renderChatList(); }
+  else if (t.id === 'arch-q') { S.archQ = t.value; clearTimeout(S.archTimer); S.archTimer = setTimeout(loadDeleted, 250); }
   else if (t.id === 'compose') autoGrow(t);
   else if (t.id === 'portrait') t.dataset.dirty = '1';
   else if (t.id === 'person-card' && S.person) S.person.draft = t.value;

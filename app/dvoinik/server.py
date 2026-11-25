@@ -309,6 +309,25 @@ def create_app(engine: Engine, port: int) -> Starlette:
     async def sandbox(request, body):
         return await engine.sandbox(body)
 
+    async def archive_list(request, body):
+        q = request.query_params
+        return engine.archive_list(q.get("kind") or "all", q.get("q") or "", q.get("chat") or "")
+
+    async def archive_search(request, body):
+        q = request.query_params
+        return engine.archive_search(q.get("q") or "", q.get("chat") or "")
+
+    async def archive_forget(request, body):
+        try:
+            engine.archive_forget(str(body.get("chat") or ""), int(body.get("id")))
+        except (TypeError, ValueError):
+            raise UserError("Не понял, какое сообщение убрать")
+        return {"ok": True}
+
+    async def archive_clear(request, body):
+        engine.archive_clear()
+        return {"ok": True}
+
     async def journal(request, body):
         return {"items": engine.journal.list(400)}
 
@@ -409,6 +428,10 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/tones/reset", tones_reset, P),
         r("/api/sandbox", sandbox, P),
         r("/api/journal", journal),
+        r("/api/archive", archive_list),
+        r("/api/archive/search", archive_search),
+        r("/api/archive/forget", archive_forget, P),
+        r("/api/archive/clear", archive_clear, P),
         r("/api/changelog", changelog),
         r("/api/demo/incoming", demo_incoming, P),
         r("/api/demo/scenario", demo_scenario, P),

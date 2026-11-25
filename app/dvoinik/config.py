@@ -167,6 +167,11 @@ DEFAULTS: dict = {
     "notify": True,
     "sound": True,
     "theme": "system",          # system | light | dark
+    # Своя копия переписки: удалённые и изменённые сообщения
+    "archive_on": True,         # сохранять сообщения, чтобы видеть удалённые и как было до правки
+    "archive_photos": True,     # сохранять фото из личек (и исчезающие)
+    "archive_days": 90,         # сколько дней хранить обычные сообщения (удалённые и изменённые — всегда)
+    "notify_deleted": False,    # уведомлять, когда кто-то удалил сообщение
 }
 
 SECRET_KEYS = ("anthropic_key", "openai_key", "tg_api_hash")
@@ -186,6 +191,7 @@ LIMITS = {
     "send_delay_max": (0, 3600),
     "daily_max_calls": (0, 100000),
     "journal_days": (1, 3650),
+    "archive_days": (1, 3650),
 }
 
 # Предельная длина текстовых настроек

@@ -303,6 +303,22 @@ class DemoTG:
         await self.on_message({"chat_id": str(cid), "name": c["name"], "kind": c["kind"], "mentioned": True,
                                "reply_to_me": False}, dict(m))
 
+    async def simulate_edit(self, cid: str, msg_id: int, text: str) -> None:
+        """Демо: собеседник изменил сообщение."""
+        c = self._chats[str(cid)]
+        m = next(x for x in c["msgs"] if x["id"] == int(msg_id))
+        m["text"] = text
+        m["edit_t"] = int(time.time())
+        if getattr(self, "on_edited", None):
+            await self.on_edited({"chat_id": str(cid), "name": c["name"], "kind": c["kind"]}, dict(m))
+
+    async def simulate_delete(self, cid: str, ids: list[int], tell_chat: bool = False) -> None:
+        """Демо: сообщения удалили. Как в настоящем Telegram, для лички чат не сообщается."""
+        c = self._chats[str(cid)]
+        c["msgs"] = [x for x in c["msgs"] if x["id"] not in set(ids)]
+        if getattr(self, "on_deleted", None):
+            await self.on_deleted(str(cid) if tell_chat else None, list(ids))
+
 
 _VARIANTS = [
     {"label": "Согласиться", "messages": ["го", "во сколько?"],

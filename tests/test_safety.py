@@ -246,6 +246,73 @@ class AutoReplySafety(EngineCase):
         self.assertEqual(self.engine.live[cid]["job"]["chat_id"], cid)
 
 
+class DeletedAndEdited(EngineCase):
+    """Своя копия переписки: удалённые и изменённые сообщения видно."""
+
+    async def test_edit_then_delete_stays_visible(self) -> None:
+        await self.incoming("короче я вчера видел твою бывшую")
+        mid = self.engine.tg._next
+        await self.engine.tg.simulate_edit(self.CHAT, mid, "короче я вчера видел кое-кого")
+        await self.engine.tg.simulate_delete(self.CHAT, [mid])  # как в личке: чат Telegram не называет
+        events = [e for e in self.drain() if e["type"] in ("edited", "deleted")]
+        self.assertEqual([e["type"] for e in events], ["edited", "deleted"])
+        view = await self.engine.chat_view(self.CHAT)
+        m = next(x for x in view["messages"] if x["id"] == mid)
+        self.assertTrue(m["deleted"])
+        self.assertEqual(m["text"], "короче я вчера видел кое-кого")
+        self.assertEqual(m["edits"][0]["text"], "короче я вчера видел твою бывшую")
+        items = self.engine.archive_list("deleted")["items"]
+        self.assertEqual([x["id"] for x in items], [mid])
+        self.assertEqual(self.engine.archive_search("бывшую")["items"][0]["id"], mid)
+
+    async def test_deleted_photo_still_shows(self) -> None:
+        await self.engine.tg.simulate(self.CHAT, "глянь", media="photo")
+        mid = self.engine.tg._next
+        self.assertTrue(await until(lambda: (self.engine.archive.get(self.CHAT, mid) or {}).get("photo")))
+        await self.engine.tg.simulate_delete(self.CHAT, [mid])
+        got = await self.engine.media_photo(self.CHAT, mid)
+        self.assertEqual(got[0], "image/png")
+
+    async def test_ids_in_supergroups_do_not_mix(self) -> None:
+        a = self.engine.archive
+        a.add("-1001", [{"id": 7, "t": 1, "text": "в супергруппе"}])
+        a.add("555", [{"id": 7, "t": 1, "text": "в личке"}])
+        self.assertEqual([r["chat"] for r in a.delete(None, [7])], ["555"])  # без чата — только лички и группы
+        self.assertEqual([r["chat"] for r in a.delete("-1001", [7])], ["-1001"])
+
+    async def test_edit_seen_later_in_history_counts(self) -> None:
+        a = self.engine.archive
+        a.add("555", [{"id": 1, "t": 1, "text": "привет"}])
+        res = a.add("555", [{"id": 1, "t": 1, "text": "привет!!"}])  # поправили, пока Двойник был выключен
+        self.assertEqual(res[1]["edits"][0]["text"], "привет")
+        self.assertEqual(a.add("555", [{"id": 1, "t": 1, "text": "привет!!"}])[1]["edits"][0]["text"], "привет")
+
+    async def test_prune_keeps_deleted_and_edited(self) -> None:
+        a = self.engine.archive
+        old = int(time.time()) - 400 * 86400
+        a.add("555", [{"id": 1, "t": old, "text": "обычное"}, {"id": 2, "t": old, "text": "удалят"},
+                      {"id": 3, "t": old, "text": "поправят"}])
+        a.delete(None, [2])
+        a.add("555", [{"id": 3, "t": old, "text": "поправили"}])
+        self.assertEqual(a.prune(90), 1)
+        self.assertIsNone(a.get("555", 1))
+        self.assertIsNotNone(a.get("555", 2))
+        self.assertIsNotNone(a.get("555", 3))
+
+    async def test_switched_off_saves_nothing(self) -> None:
+        self.engine.settings.update({"archive_on": False})
+        await self.incoming("секрет")
+        self.assertIsNone(self.engine.archive.get(self.CHAT, self.engine.tg._next))
+
+    async def test_notify_on_delete_when_asked(self) -> None:
+        self.engine.settings.update({"notify_deleted": True})
+        await self.incoming("упс")
+        self.drain()
+        await self.engine.tg.simulate_delete(self.CHAT, [self.engine.tg._next])
+        notes = [e for e in self.drain() if e["type"] == "notify"]
+        self.assertIn("упс", notes[0]["body"])
+
+
 class WaitWhileTyping(EngineCase):
     """Пауза «допишет ли собеседник»: по «печатает…», а не всегда целиком."""
 

@@ -90,6 +90,11 @@ def msg_dict(m, who: str = "") -> dict:
     }
     if kind in ("voice", "videonote", "audio", "video"):
         d["dur"] = _duration(m)
+    ttl = getattr(getattr(m, "media", None), "ttl_seconds", None)
+    if ttl:
+        d["ttl"] = int(ttl)  # исчезающее фото или видео
+    if getattr(m, "edit_date", None):
+        d["edit_t"] = int(m.edit_date.timestamp())
     return d
 
 
@@ -234,6 +239,8 @@ class TG:
         self.on_message = on_message
         self.on_status = on_status
         self.on_typing = None  # (chat_id, печатает ли) — собеседник печатает / записывает голосовое
+        self.on_edited = None  # (info, msg) — сообщение изменили
+        self.on_deleted = None  # (chat_id или None, [id]) — сообщения удалили
         self.client = None
         self.state = "no_creds"
         self.error = ""
@@ -436,6 +443,8 @@ class TG:
         self.client.add_event_handler(self._on_transcribed, events.Raw(types.UpdateTranscribedAudio))
         self.client.add_event_handler(self._on_typing, events.Raw((types.UpdateUserTyping, types.UpdateChatUserTyping,
                                                                    types.UpdateChannelUserTyping)))
+        self.client.add_event_handler(self._on_edit, events.MessageEdited())
+        self.client.add_event_handler(self._on_delete, events.MessageDeleted())
         self._retry_n = 0
         try:
             await self.dialogs(force=True)
@@ -716,6 +725,55 @@ class TG:
             return None
         data = await self._guard(self.client.download_media(m, bytes, thumb=-1))
         return bytes(data) if data and len(data) <= IMAGE_MAX_BYTES else None
+
+    async def _event_msg(self, event) -> tuple[dict, dict] | None:
+        """(сведения о чате, сообщение) из события Telegram — или None, если чат Двойнику не интересен."""
+        if event.is_channel and not event.is_group:
+            return None
+        if event.chat_id == SERVICE_CHAT:
+            return None
+        m = event.message
+        if getattr(m, "action", None) is not None:
+            return None
+        chat_id = str(event.chat_id)
+        info = self._chats.get(chat_id)
+        if info is None:
+            chat = await event.get_chat()
+            if chat is None or getattr(chat, "bot", False) or getattr(chat, "is_self", False):
+                return None
+            info = {"name": _name(chat) or "Без имени", "kind": "private" if event.is_private else "group",
+                    "entity": await event.get_input_chat()}
+            self._chats[chat_id] = info
+        who = ""
+        if not event.out:
+            sender = await event.get_sender()
+            if getattr(sender, "bot", False):
+                return None
+            who = _name(sender) or info["name"]
+        return {"chat_id": chat_id, "name": info["name"], "kind": info["kind"]}, msg_dict(m, who)
+
+    async def _on_edit(self, event) -> None:
+        """Сообщение изменили (Telegram присылает это и когда меняются только реакции — тогда текст тот же)."""
+        if self.on_edited is None:
+            return
+        try:
+            got = await self._event_msg(event)
+            if got:
+                await self.on_edited(*got)
+        except Exception as e:
+            if auth_dead(e):
+                await self._session_dead(e)
+                return
+            log.exception("Ошибка при обработке изменённого сообщения")
+
+    async def _on_delete(self, event) -> None:
+        if self.on_deleted is None:
+            return
+        try:
+            chat = str(event.chat_id) if getattr(event, "chat_id", None) else None
+            await self.on_deleted(chat, list(event.deleted_ids or []))
+        except Exception:
+            log.exception("Ошибка при обработке удалённых сообщений")
 
     async def _on_typing(self, update) -> None:
         """Собеседник печатает (или записывает голосовое, кружок, выбирает фото) — или перестал."""

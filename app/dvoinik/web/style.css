@@ -451,3 +451,28 @@ details.how p { color: var(--muted); font-size: 13px; }
 .b .ph { display: block; max-width: min(260px, 100%); max-height: 260px; border-radius: 10px; margin: 2px 0 6px; object-fit: cover; background: var(--panel-2); }
 .b .heard { display: block; margin-top: 4px; font-style: italic; color: var(--ink-2); }
 .considered.seen span b { font-weight: 600; }
+
+/* Удалённые и изменённые сообщения */
+.b.del { background: var(--red-soft); border-color: var(--red-soft); border-style: dashed; border-color: var(--red); opacity: .92; }
+.b .delmark { display: inline-flex; align-items: center; gap: 3px; color: var(--red); font-weight: 600; }
+.b .delmark svg, .tag svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.b .editmark { background: none; border: 0; padding: 0; font: inherit; color: var(--muted); text-decoration: underline dotted; cursor: pointer; }
+.b .editmark:hover { color: var(--ink); }
+.edits { margin-top: 6px; padding: 6px 8px; border-left: 3px solid var(--amber); background: var(--amber-soft); border-radius: 6px; font-size: 13px; white-space: pre-wrap; }
+.edits .edit + .edit { margin-top: 4px; }
+.edits .edit span { color: var(--muted); }
+.arch-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.arch-bar .inp { flex: 1 1 220px; min-width: 0; }
+.arch-stats { font-size: 13px; margin-bottom: 12px; }
+.arch-list { display: flex; flex-direction: column; gap: 10px; }
+.arow { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; }
+.arow.is-del { border-left: 3px solid var(--red); }
+.arow.is-edit { border-left: 3px solid var(--amber); }
+.arow .ahead { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 13px; }
+.arow .atext { white-space: pre-wrap; overflow-wrap: anywhere; }
+.arow .atext .ph { display: block; max-width: 260px; border-radius: 8px; margin-bottom: 6px; }
+.arow .aacts { display: flex; gap: 8px; }
+.tag { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 2px 8px; border-radius: 99px; }
+.tag.del { background: var(--red-soft); color: var(--red); }
+.tag.edit { background: var(--amber-soft); color: var(--amber); }
+.arow > .btn { align-self: flex-start; }

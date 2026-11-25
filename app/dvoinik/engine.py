@@ -14,6 +14,7 @@ import uuid
 from collections import OrderedDict, defaultdict, deque
 
 from . import __version__, autostart, backup, claude_code, exports, llm, migrate, stt
+from .archive import Archive
 from .brain import Brain, query_from, sandbox_history
 from .config import DATA_DIR, Chats, Journal, Settings, Tones, Usage, UserError
 from .media import Media
@@ -44,6 +45,17 @@ def _person_used(person: dict | None) -> bool:
 def escalation_words(setting: str) -> list[str]:
     """Стоп-слова из настройки: через запятую или с новой строки."""
     return [w.strip().lower() for w in re.split(r"[,\n;]+", setting or "") if len(w.strip()) >= 2]
+
+
+def _archived_msg(r: dict) -> dict:
+    """Сообщение из своей копии — в том же виде, что из Telegram (плюс deleted, edits, чат)."""
+    m = {k: r.get(k) for k in ("id", "out", "t", "who", "sid", "text", "media", "emoji", "fwd", "deleted", "edits")}
+    m.update(chat=r["chat"], chat_name=r.get("chat_name") or "", saved_photo=bool(r.get("photo")))
+    if r.get("dur"):
+        m["dur"] = r["dur"]
+    if r.get("ttl"):
+        m["ttl"] = r["ttl"]
+    return m
 
 
 def escalation_hit(text: str, setting: str) -> str:
@@ -120,6 +132,10 @@ class Engine:
             from .tg import TG
             self.tg = TG(self.settings, self._on_message, self._on_tg_status)
         self.tg.on_typing = self._on_typing
+        self.tg.on_edited = self._on_edited
+        self.tg.on_deleted = self._on_deleted
+        # Своя копия переписки — чтобы видеть удалённые и изменённые сообщения
+        self.archive = Archive()
         # Распознавание голосовых на этом компьютере — когда Telegram сам не расшифровывает (нет Premium)
         self.stt = stt.Local()
         self._stt_task: asyncio.Task | None = None
@@ -183,6 +199,12 @@ class Engine:
                 self._log("error", "", "Не получилось сохранить ежедневную копию стиля", str(e))
             except Exception:
                 log.exception("Ежедневная копия стиля")
+            try:
+                n = await asyncio.to_thread(self.archive.prune, self.settings["archive_days"])
+                if n:
+                    log.info("Из своей копии переписки убрал %d старых сообщений (удалённые и изменённые остались)", n)
+            except Exception:
+                log.exception("Уборка своей копии переписки")
             await asyncio.sleep(DAILY_BACKUP_EVERY)
 
     # ------------------------------------------------------------------ автозапуск
@@ -297,6 +319,7 @@ class Engine:
             t.cancel()
         await asyncio.to_thread(claude_code.drop_warm)
         await self.tg.stop()
+        self.archive.close()
 
     def _spawn(self, coro) -> asyncio.Task:
         task = asyncio.create_task(coro)
@@ -477,8 +500,84 @@ class Engine:
         exp = time.time() + 60
         self._ours[cid].extend((t, exp) for t in texts)
 
+    # ------------------------------------------------------------------ своя копия переписки
+
+    def _archive(self, cid: str, msgs: list[dict], name: str = "") -> dict:
+        """Сохраняет сообщения в свою копию. Возвращает {id: {"edits": [...]}} для изменённых."""
+        if not self.settings["archive_on"] or not msgs:
+            return {}
+        try:
+            return self.archive.add(cid, msgs, name or self.tg.chat_info(cid)["name"])
+        except Exception:
+            log.exception("Не получилось сохранить сообщения в свою копию")
+            return {}
+
+    def _archive_photo(self, cid: str, kind: str, msg: dict) -> None:
+        """Фото из лички сохраняем сразу — чтобы видеть его, даже если сообщение удалят (и исчезающие тоже)."""
+        if not (self.settings["archive_on"] and self.settings["archive_photos"]) or kind != "private":
+            return
+        if msg.get("media") != "photo" or not msg.get("id"):
+            return
+
+        async def go() -> None:
+            try:
+                got = await self.tg.photo_bytes(cid, msg["id"])
+                if got:
+                    await asyncio.to_thread(self.archive.set_photo, cid, msg["id"], got[0], got[1])
+            except Exception as e:
+                log.info("Фото для своей копии не сохранилось: %s", e)
+
+        self._spawn(go())
+
+    async def _on_edited(self, info: dict, msg: dict) -> None:
+        cid = info["chat_id"]
+        if not self.settings["archive_on"]:
+            return
+        try:
+            change = self.archive.edit(cid, msg, info["name"])
+        except Exception:
+            log.exception("Не получилось сохранить правку сообщения")
+            return
+        if change:
+            self.bus.emit("edited", chat_id=cid, **change)
+
+    async def _on_deleted(self, chat: str | None, ids: list[int]) -> None:
+        if not self.settings["archive_on"]:
+            return
+        try:
+            rows = self.archive.delete(chat, ids)
+        except Exception:
+            log.exception("Не получилось отметить удалённые сообщения")
+            return
+        by_chat: dict[str, list[dict]] = defaultdict(list)
+        for r in rows:
+            by_chat[r["chat"]].append(_archived_msg(r))
+        for cid, msgs in by_chat.items():
+            self.bus.emit("deleted", chat_id=cid, name=msgs[0].get("chat_name", ""), msgs=msgs)
+            if self.settings["notify_deleted"]:
+                first = msgs[0]
+                who = "Ты" if first.get("out") else (first.get("who") or "Собеседник")
+                text = msg_text(first) or "[сообщение]"
+                more = f" (и ещё {len(msgs) - 1})" if len(msgs) > 1 else ""
+                self.bus.emit("notify", chat_id=cid, title=f"{first.get('chat_name') or 'Чат'}: удалено сообщение",
+                              body=f"{who}: {text[:120]}{more}", level="info")
+
+    def archive_list(self, kind: str = "all", q: str = "", chat: str = "") -> dict:
+        return {"items": [_archived_msg(r) for r in self.archive.recent(kind, q, chat)], "stats": self.archive.stats()}
+
+    def archive_search(self, q: str, chat: str = "") -> dict:
+        return {"items": [_archived_msg(r) for r in self.archive.search(q, chat)]}
+
+    def archive_forget(self, cid: str, mid: int) -> None:
+        self.archive.forget(cid, mid)
+
+    def archive_clear(self) -> None:
+        self.archive.clear()
+
     async def _on_message(self, info: dict, msg: dict) -> None:
         cid = info["chat_id"]
+        self._archive(cid, [msg], info["name"])
+        self._archive_photo(cid, info["kind"], msg)
         self.bus.emit("message", chat_id=cid, name=info["name"], kind=info["kind"], msg=msg)
         cfg = self.chats.get(cid)
         if msg["out"]:
@@ -766,6 +865,7 @@ class Engine:
             return None  # в споре — только варианты, сам Двойник не отвечает
         limit = max(self.settings["history_len"], 60) if argue else self.settings["history_len"]
         history = [m for m in await self.tg.history(cid, limit) if m.get("text") or m.get("media")]
+        self._archive(cid, history)
         if not history:
             raise UserError("В этом чате пока нет сообщений")
         if for_auto and history[-1]["out"]:
@@ -813,10 +913,44 @@ class Engine:
             return {"images": [], "photos": 0, "voices": 0, "voice_errors": [], "videos": 0, "video_errors": []}
 
     async def media_photo(self, cid: str, mid: int) -> tuple[str, bytes] | None:
-        """Фото для окна чата."""
+        """Фото для окна чата. Сообщение удалили — показываем сохранённое в своей копии."""
+        saved = await asyncio.to_thread(self.archive.photo, cid, mid)
+        if saved:
+            row = self.archive.get(cid, mid)
+            if row and row["deleted"]:
+                return saved
         if not self.tg.ready():
+            if saved:
+                return saved
             raise UserError("Telegram не подключён")
-        return await self.media.photo_raw(cid, mid)
+        try:
+            got = await self.media.photo_raw(cid, mid)
+        except Exception:
+            if saved:
+                return saved
+            raise
+        return got or saved
+
+    def _with_archive(self, cid: str, history: list[dict]) -> list[dict]:
+        """Переписка из Telegram + своя копия: удалённые сообщения на своих местах, у изменённых — что было."""
+        edits = self._archive(cid, history)
+        for m in history:
+            e = edits.get(m.get("id"))
+            if e and e["edits"]:
+                m["edits"] = e["edits"]
+        if not self.settings["archive_on"]:
+            return history
+        since = history[0]["t"] if len(history) >= 50 else 0
+        try:
+            gone = [_archived_msg(r) for r in self.archive.deleted_in(cid, since)]
+        except Exception:
+            log.exception("Не получилось достать удалённые сообщения")
+            return history
+        have = {m.get("id") for m in history}
+        gone = [m for m in gone if m["id"] not in have]
+        if not gone:
+            return history
+        return sorted(history + gone, key=lambda m: (m.get("t") or 0, m.get("id") or 0))
 
     def _keep_prompt(self, res: dict) -> None:
         """Запоминает, что ушло в ИИ для этого ответа, — для «Что видел ИИ» в интерфейсе."""
@@ -1146,6 +1280,7 @@ class Engine:
     async def chat_view(self, cid: str) -> dict:
         history = await self.tg.history(cid, 50)
         self.media.attach_known(cid, history)  # что Двойник уже расшифровал — видно и в окне чата
+        history = self._with_archive(cid, history)
         cfg = self.chats.get(cid)
         info = self.tg.chat_info(cid)
         return {"chat": {"id": cid, **info, **{k: cfg[k] for k in ("mode", "tone", "note")}},
@@ -1571,6 +1706,21 @@ class Engine:
         cid = str(cid or "")
         if name in ("flood", "injection", "style", "money", "photo", "voice", "video") and not cid:
             raise UserError("Открой чат, в котором проверить")
+        if name == "deleted":
+            if not cid:
+                raise UserError("Открой чат, в котором проверить")
+            await self.tg.simulate(cid, "короче я вчера видел твою бывшую")
+            mid = self.tg._next
+
+            async def later() -> None:
+                await asyncio.sleep(2)
+                await self.tg.simulate_edit(cid, mid, "короче я вчера видел кое-кого")
+                await asyncio.sleep(3)
+                await self.tg.simulate_delete(cid, [mid])
+
+            self._spawn(later())
+            return {"message": "Собеседник написал, через 2 секунды изменит сообщение, а ещё через 3 — удалит. "
+                               "В чате оно останется с пометкой «удалено», а «изменено» покажет, как было."}
         if name == "video":
             await self.tg.simulate(cid, "смотри что творится", media="video")
             return {"message": "Пришло видео. Двойник посмотрит кадры (в демо — обложку) и ответит на то, что в нём."}
