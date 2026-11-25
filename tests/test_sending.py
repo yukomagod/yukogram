@@ -231,3 +231,59 @@ class TgMedia(T.EngineCase):
         self.assertEqual(m["media"], "sticker")
         self.assertTrue(await t.saved_gifs())
         self.assertEqual([x["chat"] for x in t.sent_media], ["101", "101"])
+
+    def _fake_tg(self, action_error=None):
+        """Настоящий TG.send_media с поддельным клиентом Telethon."""
+        from telethon import types
+        calls = []
+
+        class Action:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                if action_error:
+                    raise action_error
+
+        class Client:
+            async def send_read_acknowledge(self, peer):
+                pass
+
+            async def upload_file(self, path, **k):
+                return types.InputFile(id=1, parts=1, name=path, md5_checksum="")
+
+            def action(self, peer, act):
+                return Action()
+
+            async def send_file(self, peer, media, **k):
+                calls.append((media, k))
+                mk = lambda i: type("M", (), {"id": i, "date": None, "out": True, "raw_text": "", "media": None})()
+                return [mk(1), mk(2)] if isinstance(media, list) else mk(1)
+
+        t = tg.TG.__new__(tg.TG)
+        t.client, t.state = Client(), "ready"
+        t.ready = lambda: True
+
+        async def peer(c):
+            return "p"
+        t._peer = peer
+        return t, calls
+
+    async def test_caption_goes_as_typed(self):
+        t, calls = self._fake_tg()
+        cap = "отчёт __init__.py и **важно**"
+        one = {"path": "a.jpg", "name": "a.jpg", "kind": "photo", "size": 1}
+        await t.send_media("1", [[one]], caption=cap)
+        await t.send_media("1", [[one, dict(one)]], caption=cap)
+        for media, k in calls:
+            self.assertIsNone(k["parse_mode"])
+        self.assertEqual(calls[0][1]["caption"], cap)
+        self.assertEqual(calls[1][1]["caption"], [cap, ""])
+
+    async def test_action_error_does_not_break_send(self):
+        from telethon import errors
+        t, calls = self._fake_tg(action_error=errors.FloodWaitError(request=None, capture=3))
+        sent = await t.send_media("1", [[{"path": "a.jpg", "name": "a.jpg", "kind": "photo", "size": 1}]],
+                                  typing=True)
+        self.assertEqual([m["id"] for m in sent], [1])
+        self.assertEqual(len(calls), 1)

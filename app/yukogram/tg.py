@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime as dt
 import logging
 import platform
@@ -1404,11 +1405,28 @@ class TG:
             raise UserError(f"Telegram не отправил файл: {e}") from e
         raise e
 
+    @contextlib.asynccontextmanager
+    async def _best_effort_action(self, peer, act):
+        """«Отправляет файл…» в чате — лишь украшение: его ошибки (и вход, и выход) отправку не ломают."""
+        cm = self.client.action(peer, act)
+        try:
+            await cm.__aenter__()
+        except Exception as e:
+            log.info("«Отправляет файл…» не показалось: %s", e)
+            cm = None
+        try:
+            yield
+        finally:
+            if cm is not None:
+                try:
+                    await asyncio.wait_for(cm.__aexit__(None, None, None), 5)
+                except Exception as e:  # в том числе TimeoutError; отмену (CancelledError) не глотаем
+                    log.info("«Отправляет файл…» не закрылось: %s", e)
+
     async def send_media(self, chat_id: str, groups: list[list[dict]], caption: str = "", reply_to: int | None = None,
                          mark_read: bool = True, typing: bool = False, progress=None) -> list[dict]:
         """Отправляет файлы: каждая группа — одно сообщение или альбом. Подпись и ответ — только у первой группы.
         progress(done, total, n, of): отправлено байт из общего размера, номер файла (с 1) из скольких."""
-        import contextlib
         from telethon import errors
         self._require()
         peer = await self._peer(chat_id)
@@ -1428,7 +1446,7 @@ class TG:
                 continue
             act = {"photo": "photo", "video": "video", "audio": "audio", "voice": "audio"}.get(
                 group[0].get("kind"), "document")
-            scope = self.client.action(peer, act) if typing else contextlib.nullcontext()
+            scope = self._best_effort_action(peer, act) if typing else contextlib.nullcontext()
             try:
                 async with scope:
                     ups = []  # (элемент, загруженный файл, загруженная обложка)
@@ -1455,9 +1473,10 @@ class TG:
                     async def push(files):
                         media = [input_media(it, f, th) for it, f, th in files]
                         if len(media) == 1:
-                            return await self.client.send_file(peer, media[0], caption=cap, reply_to=rep)
+                            return await self.client.send_file(peer, media[0], caption=cap, reply_to=rep,
+                                                           parse_mode=None)
                         return await self.client.send_file(peer, media, caption=[cap] + [""] * (len(media) - 1),
-                                                           reply_to=rep)
+                                                           reply_to=rep, parse_mode=None)
                     try:
                         r = await push(ups)
                     except photo_errors:  # Telegram не принял картинку как фото — отправим файлами
