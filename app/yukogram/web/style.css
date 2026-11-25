@@ -1452,3 +1452,7 @@ body.send-dragging::after { content: "Отпусти — отправлю в э�
 .cpin { display: inline-grid; place-items: center; }
 .cpin svg { width: 15px; height: 15px; fill: none; stroke: var(--muted); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .rail .rail-btn .femo { font-size: 26px; line-height: 26px; height: 26px; display: block; }
+
+/* узкое окно: колонка списка не растёт под полоску вкладок, полоска листается вбок */
+.chats > .clist { min-width: 0; }
+.clist .ftabs { min-width: 0; max-width: 100%; }
