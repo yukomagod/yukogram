@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import struct
@@ -287,3 +288,109 @@ class TgMedia(T.EngineCase):
                                   typing=True)
         self.assertEqual([m["id"] for m in sent], [1])
         self.assertEqual(len(calls), 1)
+
+
+class EngineSending(T.EngineCase):
+    async def up(self, name, data, mime):
+        async def chunks():
+            yield data
+        return await self.engine.upload_save("101", chunks(), name, mime)
+
+    async def done(self, cid):
+        task = self.engine._send_jobs[cid]["task"]
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        await asyncio.sleep(0)
+        return [e for e in self.drain() if e.get("type") == "upload_done"][-1]
+
+    async def test_album_caption_and_cleanup(self):
+        a = await self.up("a.png", demo.demo_png(), "image/png")
+        b = await self.up("b.jpg", demo.demo_png(), "image/jpeg")
+        c = await self.up("Отчёт.pdf", b"%PDF-1.4 demo", "application/pdf")
+        r = self.engine.send_files("101", [{"id": a["id"]}, {"id": b["id"]}, {"id": c["id"]}], caption="смотри")
+        self.assertEqual(r["of"], 3)
+        ev = await self.done("101")
+        self.assertTrue(ev["ok"])
+        call = self.engine.tg.sent_media[-1]
+        self.assertEqual([[i["kind"] for i in g] for g in call["groups"]], [["photo", "photo"], ["file"]])
+        self.assertEqual(call["caption"], "смотри")
+        self.assertTrue(all(self.engine.uploads.get(x["id"]) is None for x in (a, b, c)))
+        self.assertEqual(self.journal("you_sent")[-1]["text"].split(chr(10))[0], "[фото] смотри")
+
+    async def test_without_compress_all_files(self):
+        a = await self.up("a.png", demo.demo_png(), "image/png")
+        self.engine.send_files("101", [{"id": a["id"]}], compress=False)
+        await self.done("101")
+        self.assertEqual(self.engine.tg.sent_media[-1]["groups"][0][0]["kind"], "file")
+
+    async def test_caption_limit(self):
+        for n, separate in ((1024, False), (1025, True)):
+            a = await self.up("a.png", demo.demo_png(), "image/png")
+            self.engine.send_files("101", [{"id": a["id"]}], caption="я" * n)
+            await self.done("101")
+            call = self.engine.tg.sent_media[-1]
+            self.assertEqual(call["caption"], "" if separate else "я" * n)
+            self.assertEqual(self.outs("101")[-1]["text"], "я" * n)  # подпись у фото или отдельное сообщение после
+
+    async def test_one_job_per_chat_and_cancel(self):
+        ids = [(await self.up(f"{i}.pdf", b"x" * 10, "application/pdf"))["id"] for i in range(5)]
+        self.engine.send_files("101", [{"id": i} for i in ids])
+        with self.assertRaises(UserError):
+            self.engine.send_files("101", [{"id": ids[0]}])
+        self.assertTrue(self.engine.send_cancel("101"))
+        ev = await self.done("101")
+        self.assertTrue(ev["cancelled"])
+        self.assertTrue(all(self.engine.uploads.get(i) is None for i in ids))
+        self.assertNotIn("101", self.engine._send_jobs)
+        self.assertFalse(self.engine.send_cancel("101"))
+
+    async def test_flood_wait_error_and_recovery(self):
+        demo.CHAOS["flood_wait"] = 30
+        a = await self.up("a.pdf", b"x", "application/pdf")
+        self.engine.send_files("101", [{"id": a["id"]}])
+        ev = await self.done("101")
+        self.assertFalse(ev["ok"])
+        self.assertIn("подожд", ev["error"].lower())
+        self.assertIsNone(self.engine.uploads.get(a["id"]))
+        b = await self.up("b.pdf", b"x", "application/pdf")
+        self.engine.send_files("101", [{"id": b["id"]}])                  # чат снова принимает файлы
+        self.assertTrue((await self.done("101"))["ok"])
+
+    async def test_unknown_upload_and_eleven(self):
+        with self.assertRaises(UserError):
+            self.engine.send_files("101", [{"id": "0123456789abcdef"}])
+        ids = [(await self.up(f"{i}.png", demo.demo_png(), "image/png"))["id"] for i in range(11)]
+        self.engine.send_files("101", [{"id": i} for i in ids])
+        await self.done("101")
+        self.assertEqual([len(g) for g in self.engine.tg.sent_media[-1]["groups"]], [10, 1])
+
+    async def test_voice_remux_and_ghost(self):
+        self.engine.settings.update({"ghost": True, "ghost_read": True})
+        rec = await self.up("voice.webm", _webm([bytes([0xF8, 0])] * 100, head=voice.opus_head()), "audio/webm")
+        self.engine.tg.sent_media.clear()
+        await self.engine.send_voice("102", rec["id"], [0.1, 0.9] * 40, dur=2.0)
+        await self.done("102")
+        call = self.engine.tg.sent_media[-1]
+        item = call["groups"][0][0]
+        self.assertEqual((item["kind"], item["mime"]), ("voice", "audio/ogg"))
+        self.assertEqual(len(item["wave"]), 100)
+        self.assertAlmostEqual(item["dur"], 2.0, places=2)
+        self.assertFalse(call["mark_read"])
+        mid = self.outs("102")[-1]["id"]
+        self.assertEqual((await self.engine.media_voice("102", mid))[:4], b"OggS")
+        short = await self.up("voice.webm", _webm([bytes([0xF8, 0])] * 10, head=voice.opus_head()), "audio/webm")
+        with self.assertRaises(UserError):
+            await self.engine.send_voice("102", short["id"], [0.5], dur=0.2)
+
+    async def test_sticker_panel_send_and_thumb_cache(self):
+        panel = await self.engine.stickers()
+        sid = panel["recent"][0]["id"]
+        m = await self.engine.send_doc("101", sid)
+        self.assertEqual(m["media"], "sticker")
+        first = await self.engine.thumb(sid)
+        self.assertTrue(list((T.DATA / "cache" / "thumbs").glob(f"{sid}.*")))
+        self.assertEqual(await self.engine.thumb(sid), first)
+        self.assertIsNone(await self.engine.thumb("../../x"))
+        self.assertTrue((await self.engine.gifs())["items"])

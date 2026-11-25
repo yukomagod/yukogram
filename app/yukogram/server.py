@@ -202,6 +202,65 @@ def create_app(engine: Engine, port: int) -> Starlette:
                           react_to=(int(body["react_to"]) if str(body.get("react_to") or "").strip().isdigit() else None))
         return {"live": engine.live_public(cid(request))}
 
+    def reply_to_of(body: dict) -> int | None:
+        return int(body["reply_to"]) if str(body.get("reply_to") or "").strip().isdigit() else None
+
+    async def chat_upload(request, body):
+        name = urllib.parse.unquote(request.headers.get("x-filename", "") or "файл")
+        mime = request.headers.get("x-mime") or request.headers.get("content-type", "")
+        return await engine.upload_save(cid(request), request.stream(), name, mime)
+
+    async def chat_send_files(request, body):
+        items = body.get("items")
+        return engine.send_files(cid(request), items if isinstance(items, list) else [],
+                                 caption=str(body.get("caption") or ""), compress=body.get("compress") is not False,
+                                 reply_to=reply_to_of(body))
+
+    async def chat_send_voice(request, body):
+        levels = body.get("levels")
+        return await engine.send_voice(cid(request), str(body.get("id") or ""),
+                                       levels if isinstance(levels, list) else [], dur=body.get("dur") or 0,
+                                       reply_to=reply_to_of(body))
+
+    async def chat_send_cancel(request, body):
+        return {"ok": engine.send_cancel(cid(request))}
+
+    async def chat_send_doc(request, body):
+        return await engine.send_doc(cid(request), str(body.get("doc") or ""), reply_to=reply_to_of(body))
+
+    async def stickers_get(request, body):
+        return await engine.stickers()
+
+    async def sticker_set_get(request, body):
+        return await engine.sticker_set(request.path_params["sid"])
+
+    async def gifs_get(request, body):
+        return await engine.gifs()
+
+    async def thumb_get(request: Request):
+        if not allowed(request):
+            return Response(status_code=403)
+        try:
+            got = await engine.thumb(request.path_params["doc"])
+        except Exception:
+            log.exception("Не получилось показать превью")
+            return Response(status_code=404)
+        if not got:
+            return Response(status_code=404)
+        return Response(got[1], media_type=got[0], headers={"Cache-Control": "private, max-age=86400"})
+
+    async def voice_get(request: Request):
+        if not allowed(request):
+            return Response(status_code=403)
+        try:
+            data = await engine.media_voice(request.path_params["cid"], int(request.path_params["mid"]))
+        except Exception:
+            log.exception("Не получилось достать голосовое")
+            return Response(status_code=404)
+        if not data:
+            return Response(status_code=404)
+        return Response(data, media_type="audio/ogg", headers={"Cache-Control": "private, max-age=3600"})
+
     async def chat_dismiss(request, body):
         engine.dismiss(cid(request))
         return {"ok": True}
@@ -620,6 +679,16 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/chats/{cid}/config", chat_config, P),
         r("/api/chats/{cid}/suggest", chat_suggest, P),
         r("/api/chats/{cid}/send", chat_send, P),
+        r("/api/chats/{cid}/upload", chat_upload, P),
+        r("/api/chats/{cid}/send_files", chat_send_files, P),
+        r("/api/chats/{cid}/send_voice", chat_send_voice, P),
+        r("/api/chats/{cid}/send_cancel", chat_send_cancel, P),
+        r("/api/chats/{cid}/send_doc", chat_send_doc, P),
+        r("/api/stickers", stickers_get),
+        r("/api/stickers/{sid}", sticker_set_get),
+        r("/api/gifs", gifs_get),
+        Route("/api/thumb/{doc}", thumb_get),
+        Route("/api/voice/{cid}/{mid:int}", voice_get),
         r("/api/chats/{cid}/dismiss", chat_dismiss, P),
         r("/api/chats/{cid}/read", chat_read, P),
         r("/api/chats/{cid}/translate", chat_translate, P),
