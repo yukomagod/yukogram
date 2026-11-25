@@ -202,9 +202,21 @@ class ScamTest(unittest.TestCase):
 
     def test_source_code_is_not_login_code(self):
         for t in ("скинь код проекта, гляну баг", "скинь код", "покажи код", "код программы не компилируется",
-                  "залил код на гитхаб", "send me the code of the project", "can you share the code", "скинь код из гитхаба"):
+                  "залил код на гитхаб", "send me the code of the project", "can you share the code", "скинь код из гитхаба", "пришёл код с ревью", "пришел код от Васи на ревью"):
             for ctx in ({"contact": True}, {"contact": False, "first": True}):
                 self.assertNotIn("code", scam.rules(t, [], ctx)["kinds"], t)
+
+    def test_innocent_relative_and_money(self):
+        for t in ("это папка с фото", "это тетрадь по химии", "это дедлайн в пятницу",
+                  "скинь 2 кадра", "скинь 5 книг", "скинь 3 килограмма", "до зарплаты осталось 3 дня",
+                  "кинь 10 минут на разговор"):
+            r = scam.rules(t, [], {"contact": False})
+            self.assertEqual(r["level"], "", t)
+        r = scam.rules("пришёл код, продиктуй", [], {})
+        self.assertIn("code", r["kinds"])
+        for t, kind in (("привет, это мама", "relative"), ("привет, это тётя Лена, новый номер", "relative"),
+                        ("скинь 500 руб на карту", "money"), ("скинь 500р", "money"), ("займи до зарплаты", "money")):
+            self.assertIn(kind, scam.rules(t, [], {"contact": True})["kinds"], t)
 
     def test_danger_link_is_strong(self):
         r = scam.rules("глянь", [L("https://x.y", "danger")], {"contact": True})
@@ -302,6 +314,7 @@ class ScamTest(unittest.TestCase):
     def test_llm_scam_budget(self):
         for lvl in llm.EFFORTS:
             self.assertIn(lvl, llm._BUDGET["scam"])
+            self.assertGreaterEqual(llm._BUDGET["scam"][lvl][0], 1500)
         S = {"effort": "high", "profile_effort": "max"}
         self.assertEqual(llm.pick_effort(S, "scam"), "low")
         self.assertEqual(llm.pick_effort(S, "scam", "medium"), "medium")
