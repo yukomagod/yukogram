@@ -1953,6 +1953,67 @@ class AccountProtection(T.EngineCase):
         self.assertEqual(len(calls), 2)
 
 
+class DemoProtectData(T.EngineCase):
+    """Демо показывает «Защиту» без настоящего Telegram и без ИИ: разводы, опасные ссылки, кнопки ботов, устройства."""
+
+    async def test_demo_has_protect_data(self) -> None:
+        from yukogram import demo
+        llm.FAKE = demo.fake_llm  # заглушка самого демо, а не тестовая: проверки на развод — заготовленные ответы
+        asked: list[str] = []
+        real = llm.complete
+
+        async def spy(settings, system, user, purpose="reply", *a, **kw):
+            asked.append(purpose)
+            return await real(settings, system, user, purpose, *a, **kw)
+        llm.complete = spy
+        self.addCleanup(setattr, llm, "complete", real)
+        await self.engine.start()
+
+        o = await self.engine.protect_overview()
+        self.assertEqual(len(o["devices"]), 3)
+        self.assertEqual([d["hash"] for d in o["devices"] if d["pending"]], ["3"])
+        self.assertFalse(o["password"], "в демо облачного пароля нет — видна плашка, как его включить")
+        self.assertTrue(await T.until(lambda: any(a["kind"] == "pending" for a in self.engine.protect.alerts(50))),
+                        "в демо устройства сверяются сразу — плашка «чужой вход» видна без ожидания")
+        self.assertEqual((await self.engine.login_code())["code"], "12345")
+
+        def marks() -> list[dict]:
+            out = []
+            for cid, c in self.engine.tg._chats.items():
+                for m in c["msgs"]:
+                    mk = self.engine.protect.mark(cid, m["id"])
+                    if mk and (mk.get("ai") or mk.get("ai_skipped")):
+                        out.append({**mk, "cid": cid, "mid": m["id"]})
+            return out
+        self.assertTrue(await T.until(lambda: len(marks()) >= 5), "подставные разводы в демо-чатах проверены")
+        got = marks()
+        warns = [m for m in got if m["show"] == "warn"]
+        self.assertTrue(warns and all(m["ai"] == "yes" for m in warns), got)
+        self.assertIn("code", [m["kind"] for m in warns], "«скинь код из смс» от незнакомца")
+        self.assertIn("vote", [m["kind"] for m in warns], "голосование с подделкой ссылки")
+        self.assertIn("support", [m["kind"] for m in warns], "фальшивая поддержка Telegram")
+        self.assertTrue([m for m in got if m["show"] == "quiet" and m["ai"] == "no"], "друг просит в долг — тихая пометка")
+        self.assertNotIn("scam", asked, "в демо проверки на развод — без Claude")
+
+        shown = []
+        for c in await self.engine.chats_list():
+            if c["kind"] in ("private", "group"):
+                shown += [(c["id"], m) for m in (await self.engine.chat_view(c["id"]))["messages"]]
+        danger = [m for _, m in shown if m.get("scam", {}).get("show") == "warn"
+                  and any((x.get("verdict") or {}).get("level") == "danger" for x in m.get("links") or [])]
+        self.assertTrue(danger, "сообщение с плашкой развода и опасной ссылкой, когда чат открыт")
+        hidden = [x for _, m in shown for x in m.get("links") or [] if x.get("via") == "text"]
+        self.assertTrue(any(x["text"] == "telegram.org" and x["verdict"]["rule"] == "shown" for x in hidden),
+                        "скрытая ссылка: подписано telegram.org, ведёт на другой сайт")
+        bots = [(cid, m) for cid, m in shown if m.get("buttons")]
+        self.assertTrue(bots, "сообщение бота с кнопками в группе")
+        cid, bot = bots[0]
+        flat = [b for row in bot["buttons"] for b in row]
+        self.assertTrue(any(b["url"] for b in flat) and any(not b["url"] for b in flat), "кнопка-ссылка и кнопка-команда")
+        self.assertNotIn("scam", bot)
+        self.assertIsNone(self.engine.protect.mark(cid, bot["id"]), "ботов антимошенник не проверяет")
+
+
 class ProtectHelpers(unittest.TestCase):
     def test_msg_ref_needs_chat_and_message(self):
         from yukogram import server

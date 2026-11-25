@@ -421,6 +421,20 @@ class Engine:
         self._spawn(self._reminders())
         self._spawn(self._learn_loop())
         self._spawn(self._devices_loop())
+        if self.demo:
+            self._spawn(self._demo_protect())
+
+    async def _demo_protect(self) -> None:
+        """Демо «Защиты»: устройства сверяются сразу, а не через полминуты, а подставные разводы в выдуманных чатах
+        проверяются так, будто пришли, пока Yukogram работал. Уже проверенное (прошлый запуск демо) не проверяется."""
+        await asyncio.sleep(0)  # tg.start() уже выполнился: демо-Telegram «готов» сразу
+        await self._devices_round()
+        for info, msg in self.tg.demo_incoming():
+            try:
+                self._protect_message(info, msg)
+            except Exception:
+                log.exception("Демо: проверка сообщения")
+            await asyncio.sleep(0)  # запуск не ждёт, пока проверятся все выдуманные чаты
 
     async def _daily_backups(self) -> None:
         """Раз в сутки — копия стиля (без ключей и входа в Telegram) в data/backups и, если задана, в свою папку."""
@@ -2547,6 +2561,9 @@ class Engine:
 
     async def _scam_ask(self, text: str, prev: list[str], ctx: dict, r: dict) -> tuple[dict | None, str]:
         """Вердикт Claude ({"scam", "kind", "why"}, '') — или (None, почему его нет)."""
+        if self.demo and llm.FAKE is demo.fake_llm:
+            # демо со своей заглушкой ИИ: заготовленный ответ, настоящий Claude не зовём (тесты ставят свою заглушку)
+            return demo.scam_answer(text, ctx, r), ""
         try:
             out, usage, model, _ = await llm.complete(self.settings, scam.SYSTEM, scam.ask_text(text, prev, ctx, r),
                                                       purpose="scam")

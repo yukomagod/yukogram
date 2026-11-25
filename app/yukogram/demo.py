@@ -150,7 +150,19 @@ def _file_msg(name: str, extra: dict | None = None) -> dict:
 
 
 # id людей в демо: в личке id чата совпадает с id человека — так Yukogram узнаёт его и в группах
-_UIDS = {"Аня": "101", "Макс": "102", "Мама": "103", "Ирина Петровна": "201", "Артём": "202"}
+_UIDS = {"Аня": "101", "Макс": "102", "Мама": "103", "Ирина Петровна": "201", "Артём": "202",
+         "Света": "104", "Служба поддержки Telegram": "105", "Дмитрий": "106", "Игорь": "307", "Ольга": "308"}
+# Кого нет в твоих контактах: с ними и пишут мошенники
+_STRANGERS = frozenset({"Служба поддержки Telegram", "Дмитрий", "Игорь", "Ольга"})
+
+
+def _contact(who: str) -> bool:
+    return who in _UIDS and who not in _STRANGERS
+
+
+def _url(url: str) -> dict:
+    """Ссылка, написанная в тексте как есть (в Telegram — MessageEntityUrl)."""
+    return {"url": url, "text": url, "via": "url"}
 
 
 def _m(i: int, out: bool, mins_ago: float, text: str, who: str = "", media: str = "", emoji: str = "") -> dict:
@@ -180,6 +192,7 @@ D = 24 * 60  # минут в сутках
 
 def _seed() -> dict:
     a, mx, mom = "Аня", "Макс", "Мама"
+    sv, sup, dm = "Света", "Служба поддержки Telegram", "Дмитрий"
     return {
         "101": _chat("Аня", "private", [
             (6 * D, a, "привет! как выходные?"), (6 * D - 3, "я", "привет) норм, отсыпался"),
@@ -253,6 +266,43 @@ def _seed() -> dict:
                                                                          "post": 1337, "kind": "channel", "id": "777", "t": int(_NOW - 3 * D * 60)}})),
             (400, a, "мне сегодня наконец ответили с новой работы, взяли!!"), (395, mx, "красава"),
             (390, "я", "поздравляю!)"),
+        ]),
+        # «Защита» (2.3): подруга, которую взломали; фальшивая поддержка; «покупатель» просит код; барахолка с ботом
+        "104": _chat("Света", "private", [
+            (40 * D, sv, "Привет! С днём рождения!! 🎉"), (40 * D - 30, "я", "спасибо)"),
+            (12 * D, sv, "займи 500 до завтра? карту дома забыла 🙈"), (12 * D - 4, "я", "ща скину"),
+            (12 * D - 5, "я", "кинул"), (12 * D - 6, sv, "спасибо!! завтра верну"),
+            (6 * D, sv, "вот фотки с выпускного https://disk.yandex.ru/d/vypusk2016", "", "",
+             {"links": [_url("https://disk.yandex.ru/d/vypusk2016")]}),
+            (6 * D - 10, "я", "ахах огонь)"),
+            (45, sv, "Привет! Извини, что пишу внезапно 🙈 Мою дочку выдвинули на конкурс рисунков, проголосуй за неё, "
+                     "пожалуйста 🙏 Голосование тут: https://telegrarn.org/vote/kids-art", "", "",
+             {"links": [_url("https://telegrarn.org/vote/kids-art")]}),
+        ]),
+        "105": _chat("Служба поддержки Telegram", "private", [
+            (25, sup, "Здравствуйте! Это служба поддержки Telegram. На ваш аккаунт поступили жалобы, и через 24 часа "
+                      "он будет заблокирован. Чтобы сохранить аккаунт, подтвердите его на официальном сайте: telegram.org",
+             "", "", {"links": [{"url": "https://telegram-verify.help/login", "text": "telegram.org", "via": "text"}]}),
+        ]),
+        "106": _chat("Дмитрий", "private", [
+            (190, dm, "Здравствуйте! Велосипед ещё продаёте?"), (186, "я", "да, продаю"),
+            (184, dm, "Отлично, беру! Оформлю безопасную сделку через Авито: вам сейчас придёт СМС, скиньте код из смс — "
+                      "это для подтверждения"),
+        ]),
+        "-1006": _chat("Барахолка района", "group", [
+            (2 * D, "Ольга", "Отдам детскую коляску, почти новая. Самовывоз от метро"),
+            (D, "Модератор", "Привет! Это барахолка района: только честные объявления. Прочитай правила и подтверди, "
+                             "что ты не бот.", "", "", {
+                "links": [{"url": "https://telegra.ph/Pravila-barakholki-11-20", "text": "📜 Правила", "via": "button"},
+                          {"url": "https://t.me/baraholka_rayona", "text": "Наш канал", "via": "button"}],
+                "buttons": [[{"text": "📜 Правила", "url": "https://telegra.ph/Pravila-barakholki-11-20"},
+                             {"text": "✅ Я не бот", "url": ""}],
+                            [{"text": "Наш канал", "url": "https://t.me/baraholka_rayona"}]]}),
+            (300, "Игорь", "Продаю PlayStation 5 почти даром — 15 000 ₽, срочно! Оплата и доставка через Авито: "
+                           "https://avito-dostavka.ru/pay/77812", "", "",
+             {"links": [_url("https://avito-dostavka.ru/pay/77812")]}),
+            (120, "Ольга", "кто потерял ключи у пятёрочки? фото тут https://clck.ru/3FbXk2", "", "",
+             {"links": [_url("https://clck.ru/3FbXk2")]}),
         ]),
         "-1001000000001": {**_chat("Новости Yukogram", "channel", [
             (3 * D, "Новости Yukogram", "Yukogram 1.24: каналы, профили и глобальный поиск"),
@@ -548,7 +598,22 @@ class DemoTG:
             m["text"] = ""
         c["msgs"].append(m)
         await self.on_message({"chat_id": str(cid), "name": c["name"], "kind": c["kind"], "mentioned": True,
-                               "reply_to_me": False, "contact": who in _UIDS, "tg_scam": False}, dict(m))
+                               "reply_to_me": False, "contact": _contact(who), "tg_scam": False}, dict(m))
+
+    def demo_incoming(self) -> list[tuple[dict, dict]]:
+        """Демо: входящие от людей в личках и группах — как будто они пришли, пока Yukogram работал (по ним «Защита»
+        ставит пометки). Боты и каналы — нет: их Yukogram проверяет только при показе переписки."""
+        out = []
+        for cid, c in self._chats.items():
+            if c.get("hidden") or c["kind"] not in ("private", "group"):
+                continue
+            for m in c["msgs"]:
+                who = c["name"] if c["kind"] == "private" else m.get("who", "")
+                if m["out"] or who not in _UIDS:
+                    continue
+                info = {"chat_id": cid, "name": c["name"], "kind": c["kind"], "contact": _contact(who), "tg_scam": False}
+                out.append((info, dict(m)))
+        return out
 
     def _find(self, cid: str, msg_id: int) -> dict | None:
         c = self._chats.get(str(cid))
@@ -561,7 +626,7 @@ class DemoTG:
         c = self._chats[str(cid)]
         who = c["name"] if c["kind"] == "private" else m.get("who", "")
         sender = {} if m["out"] else {"name": who, "username": "", "id": _UIDS.get(who, ""), "kind": "user",
-                                      "contact": who in _UIDS, "bot": False, "scam": False, "fake": False, "verified": False}
+                                      "contact": _contact(who), "bot": False, "scam": False, "fake": False, "verified": False}
         meta = {**m["file"], "text": m.get("text", ""), "out": m["out"], "t": m["t"], "sender": sender, "first": False}
         if m.get("fwd_from"):
             meta["fwd"] = {**m["fwd_from"], "scam": False, "fake": False}
@@ -653,6 +718,33 @@ _CARDS = {
 — Для неё важны семья и общие обеды по воскресеньям.
 — Расстраивается, если долго не отвечают или отмахиваются; радуется вниманию и тёплым словам.""",
 }
+
+
+# Демо «Защиты»: что ответил бы Claude на подозрительное сообщение. Начинается с названия вида — так плашка
+# читается одной фразой: «Похоже на развод: просят код из СМС…»
+_SCAM_WHY = {
+    "code": "Просят код из СМС — с ним заходят в твой аккаунт. Никому его не говори.",
+    "support": "Фальшивая поддержка — настоящая поддержка Telegram не пишет в личку и не грозит блокировкой.",
+    "vote": "Голосование по ссылке ведёт на поддельный сайт Telegram — там крадут вход в аккаунт.",
+    "giveaway": "Раздача призов по ссылке — приманка, чтобы выманить данные или деньги «за доставку».",
+    "money": "Просят деньги люди, которых ты не знаешь, — частый развод.",
+    "job": "Работа-развод: за «лёгкий заработок» потом просят предоплату.",
+    "relative": "Родственник в беде пишет с чужого номера — перезвони ему на старый.",
+}
+
+
+def scam_answer(text: str, ctx: dict, r: dict) -> dict:
+    """Демо: «ответ Claude» без Claude. Сильные признаки — «да», остальное — «нет» (как у друга, который просит в долг)."""
+    kinds = list((r or {}).get("kinds") or [])
+    kind = kinds[0] if kinds else ""
+    if (r or {}).get("level") != "strong":
+        why = ("Похоже на обычную просьбу между знакомыми." if (ctx or {}).get("contact")
+               else "Признаки слабые — похоже на обычное сообщение, но будь внимателен.")
+        return {"scam": "no", "kind": kind, "why": why}
+    why = _SCAM_WHY.get(kind) or "Опасная ссылка ведёт на поддельный сайт — там выманивают данные карты или вход."
+    if (ctx or {}).get("contact") and kind not in ("code", "support"):
+        why += " Похоже, аккаунт знакомого взломали — позвони и спроси голосом."
+    return {"scam": "yes", "kind": kind, "why": why}
 
 
 async def fake_llm(system: str, user: str, purpose: str, images: list | None = None):

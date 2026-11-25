@@ -31,6 +31,8 @@ const S = {
   shot: null, schedOpen: false, sched: {}, schedShow: false, stats: null, statSel: null, statData: null,
   globHits: null, loadingOlder: false, csearch: null,
   fc: {}, fcOpen: null, fcReport: null, fcExplain: false,
+  // «Защита»: обзор (устройства, журнал, счётчики), открыто ли окно, скрытые плашки входа, кого заблокировал
+  protect: null, protOpen: false, loginHidden: new Set(), blocked: new Set(), askDone: null,
   // Панель «Собеседник»: на широком экране помним, открыта ли она; на узком открываем только по кнопке
   personOpen: store.get('dv-person') !== '0', personTemp: false,
 };
@@ -79,6 +81,9 @@ const ICON = {
   pin: '<svg viewBox="0 0 24 24"><path d="M14.5 3.5l6 6-3 1.5-3.5 3.5.5 4-2 1-3.5-3.5L5 20.5 3.5 19l4.5-4L4.5 11.5l1-2 4 .5L13 6.5z"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/><path d="M10 11v5.5M14 11v5.5"/></svg>',
   swords: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 17.5L3 6V3h3l11.5 11.5"/><path d="M13 19l6-6M16 16l4 4M19 21l2-2"/><path d="M14.5 6.5L18 3h3v3l-3.5 3.5M5 14l4 4M7 17l-3 3M3 19l2 2"/></svg>',
+  guard: '<svg viewBox="0 0 24 24"><path d="M12 2.8l7.6 3v5.7c0 4.7-3.2 8.4-7.6 9.7-4.4-1.3-7.6-5-7.6-9.7V5.8z"/><rect x="9" y="11" width="6" height="4.8" rx="1.2"/><path d="M10.3 11V9.7a1.7 1.7 0 0 1 3.4 0V11"/></svg>',
+  phone: '<svg viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>',
+  laptop: '<svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="10.5" rx="1.8"/><path d="M2.5 19h19"/></svg>',
 };
 const isArgue = (toneId) => !!(S.state?.tones || []).find((t) => t.id === toneId && t.argue);
 const LOGO = '<img class="logo" src="/static/logo.svg" alt="" draggable="false">';
@@ -249,6 +254,7 @@ function onEvent(ev) {
       break;
     case 'usage': if (S.state) { S.state.usage = ev.usage; renderTop(); } break;
     case 'filecheck': onFilecheck(ev); break;
+    case 'protect': setScam(ev.chat_id, ev.msg_id, ev.mark || null); break;
     case 'learn': onLearn(ev); break;
     case 'rep': onRep(ev); break;
     case 'limits':
@@ -281,6 +287,7 @@ function setState(st) {
   renderTop();
   if (first) {
     route();
+    loadProtect();  // плашка нового входа — сразу, если о каком-то устройстве Yukogram уже тревожил
     if (st.migrated) {
       const m = st.migrated;
       toast(`Перенёс твой стиль, настройки и вход в Telegram из прошлой версии${m.from_version ? ' ' + m.from_version : ''} — всё на месте.`, '', 9000);
@@ -302,6 +309,8 @@ function onTg(status) {
   const before = S.state.tg.state;
   S.state.tg = status;
   renderTop();
+  if (status.state === 'ready' && before !== 'ready') loadProtect();  // устройства и тревоги — для плашки нового входа
+  if (status.state !== 'ready' && before === 'ready') { S.protect = null; renderLoginBar(); }
   if (S.loginShown !== needsLogin()) { renderMain(); return; }
   if (S.loginShown) { renderTgBlock(); return; }
   if (S.page === 'settings') renderTgBlock();
@@ -345,6 +354,7 @@ const needsLogin = () => !!S.state && !S.state.demo && !S.skipLogin
 
 function renderLogin() {
   S.loginShown = true;
+  renderLoginBar();
   $('#app')?.classList.add('login-mode');
   $('#main').innerHTML = `<div class="login"><div class="login-card">
     ${LOGO}
@@ -470,6 +480,7 @@ function renderDrawer() {
       <button class="dr-item" data-act="toggle-set" data-k="streamer">${ICON.streamer}<span>Режим стримера</span><span class="mini-sw ${st.settings.streamer ? 'on' : ''}"></span></button>
       <button class="dr-item" data-act="read-all">${ICON.readall}<span>Прочитать все чаты</span></button>
       <button class="dr-item" data-act="fc-tool">${ICON.shield}<span>Проверка файлов</span></button>
+      <button class="dr-item" data-act="protect">${ICON.guard}<span>Защита</span>${(() => { const L = loginAlerts(S.protect, true); return L.length ? `<b class="nbadge ${L.some((a) => a.kind !== 'device') ? 'danger' : 'warn'}">${L.length}</b>` : ''; })()}</button>
       <button class="dr-item" data-act="limits">${ICON.gauge}<span>Лимиты ИИ</span>${(() => { const M = limitsMain(st.limits); return M ? `<span class="dr-lim ${M.local ? 'ok' : limLevel(M.left)}">${M.local ? '∞' : pct(M.left) + '%'}</span>` : ''; })()}</button>
       <nav class="dr-menu">${items.map(([id, n, ic]) => `<a class="dr-item" href="#${id}" data-act="drawer-go">${ic}<span>${n}</span>${id === 'help' && fresh ? '<b class="nbadge new">новое</b>' : ''}${id === 'digest' && dueCount() ? `<b class="nbadge warn">${dueCount()}</b>` : ''}</a>`).join('')}</nav>
       <div class="dr-foot">Yukogram ${esc(st.version)}${st.ai.provider === 'claude_code' ? ' · по подписке Claude' : ' · ' + money(st.usage.today) + ' сегодня'}</div>
@@ -1098,6 +1109,409 @@ function fcCheckFiles(files) {
   fcRun(f.arrayBuffer().then((buf) => api('/api/filecheck/upload', undefined, { raw: buf, filename: f.name })), f.name);
 }
 
+// ------------------------------------------------------------------ защита (2.3): ссылки, разводы, входы в аккаунт
+
+const firstUpper = (s) => { const t = String(s ?? ''); return t ? t[0].toUpperCase() + t.slice(1) : ''; };
+const sentence = (s) => { const t = firstUpper(String(s ?? '').trim()); return t && !/[.!?…]$/.test(t) ? t + '.' : t; };
+
+// Адрес для ссылки — только http(s). Без схемы («example.com») — как в Telegram, через http://.
+// tg:, mailto:, javascript: и всё прочее ссылкой не становится
+function safeHref(url) {
+  let s = String(url ?? '').trim();
+  if (!s) return '';
+  if (!/^https?:\/\//i.test(s)) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(s) || s.startsWith('/')) return '';
+    s = 'http://' + s;
+  }
+  try {
+    const u = new URL(s);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && u.hostname ? u.href : '';
+  } catch (e) { return ''; }
+}
+const hostOf = (href) => { try { return new URL(href).hostname; } catch (e) { return ''; } };
+const WARN_ICON = '<i class="mlink-warn" aria-hidden="true">⚠</i>⁠';  // «⚠» не отрывается от текста ссылки
+const LINK_LEVELS = new Set(['danger', 'warn', 'info']);
+const linkLevel = (v) => (v && LINK_LEVELS.has(v.level) ? v.level : '');
+const risky = (lv) => lv === 'danger' || lv === 'warn';
+// Подпись скрытой ссылки — это и есть её сайт: тогда серый адрес рядом не нужен
+function captionIsHost(caption, host) {
+  const bare = String(caption || '').trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/^www\./, '');
+  const h = String(host || '').toLowerCase().replace(/^www\./, '');
+  return !!h && (bare === h || bare.startsWith(h + '/'));
+}
+
+// Ссылка в тексте. Опасная — с ⚠ и без настоящего адреса в href: открыть её можно только через предупреждение
+function mlinkHtml(ln, i, shown) {
+  const href = safeHref(ln.url);
+  if (!href) return esc(shown);
+  const v = ln.verdict || {}, lv = linkLevel(v), bad = risky(lv);
+  const host = v.host || hostOf(href);
+  const hidden = ln.via === 'text';
+  const tip = v.why ? sentence(v.why) : hidden && host ? `Ведёт на ${host}` : '';
+  const real = hidden && host && !captionIsHost(shown, host) ? `<span class="mlink-host${lv ? ' ' + lv : ''}" title="Куда ведёт ссылка на самом деле">${esc(host)}</span>` : '';
+  return `<a class="mlink${lv ? ' ' + lv : ''}" href="${bad ? '#' : esc(href)}" data-li="${i}" target="_blank" rel="noopener noreferrer"${tip ? ` title="${esc(tip)}"` : ''}>${bad ? WARN_ICON : ''}${esc(shown)}</a>${real}`;
+}
+
+// Текст сообщения: ссылки из m.links по порядку находятся в тексте, каждый кусок между ними экранируется отдельно.
+// Без ссылок — ровно esc(m.text), как раньше
+function msgTextHtml(m) {
+  const text = String(m.text ?? '');
+  const list = Array.isArray(m.links) ? m.links : [];
+  if (!text || !list.length) return esc(text);
+  let out = '', pos = 0;
+  list.forEach((ln, i) => {
+    if (!ln || (ln.via !== 'url' && ln.via !== 'text')) return;
+    const shown = String(ln.text ?? '');
+    const at = shown ? text.indexOf(shown, pos) : -1;
+    if (at < 0) return;
+    out += esc(text.slice(pos, at)) + mlinkHtml(ln, i, shown);
+    pos = at + shown.length;
+  });
+  return out + esc(text.slice(pos));
+}
+
+// Кнопки под сообщением (боты, каналы) — рядами, как в Telegram. Кнопка, которая шлёт команду боту, неактивна
+function btnLink(m, r, c) {
+  const b = ((Array.isArray(m.buttons) ? m.buttons : [])[r] || [])[c];
+  if (!b || !b.url) return null;
+  const list = Array.isArray(m.links) ? m.links : [];
+  const hit = list.find((x) => x && x.via === 'button' && x.url === b.url && String(x.text ?? '') === String(b.text ?? ''))
+    || list.find((x) => x && x.via === 'button' && x.url === b.url);
+  return hit || { url: b.url, text: String(b.text ?? ''), via: 'button' };
+}
+function kbtnHtml(m, b, r, c) {
+  const text = String(b?.text ?? '') || '…';
+  const href = b?.url ? safeHref(b.url) : '';
+  if (!href) {
+    const why = b?.url ? 'Это не ссылка на сайт — Yukogram её не открывает' : 'Кнопка отправляет команду боту — из Yukogram её не нажать';
+    return `<button class="kbtn cmd" type="button" disabled title="${why}">${esc(text)}</button>`;
+  }
+  const v = btnLink(m, r, c)?.verdict || {}, lv = linkLevel(v), bad = risky(lv);
+  const tip = (v.why ? sentence(v.why) + ' ' : '') + `Ведёт на ${v.host || hostOf(href)}`;
+  return `<a class="kbtn url${lv ? ' ' + lv : ''}" href="${bad ? '#' : esc(href)}" data-br="${r}" data-bc="${c}" target="_blank" rel="noopener noreferrer" title="${esc(tip)}">${bad ? WARN_ICON : ''}${esc(text)}</a>`;
+}
+function kbdHtml(m) {
+  if (!Array.isArray(m.buttons) || !m.buttons.length || m.deleted) return '';
+  const rows = m.buttons.map((row, r) => (Array.isArray(row) ? row.map((b, c) => kbtnHtml(m, b, r, c)).join('') : '')).filter(Boolean);
+  return rows.length ? `<div class="kbd">${rows.map((x) => `<div class="kbd-row">${x}</div>`).join('')}</div>` : '';
+}
+
+// Открыть ссылку из окна: в Yukogram.exe — в обычном браузере (как все ссылки), во вкладке — в новой вкладке
+function openExternal(href) {
+  if (NATIVE() && typeof window.dvOpen === 'function') { window.dvOpen(href); return; }
+  window.open(href, '_blank', 'noopener,noreferrer');
+}
+
+// Щелчок по ссылке или кнопке из переписки. Опасная — только через предупреждение. Ссылку без вердикта (не проверена,
+// написана без http) сначала проверяет Yukogram — на месте, по адресу, сам сайт не открывается
+async function openMsgLink(el) {
+  const mid = el.closest('[data-mid]')?.dataset.mid;
+  const m = S.view?.messages.find((x) => String(x.id) === String(mid));
+  if (!m) return;
+  const ln = el.dataset.li !== undefined ? (Array.isArray(m.links) ? m.links[+el.dataset.li] : null)
+    : btnLink(m, +el.dataset.br, +el.dataset.bc);
+  const href = ln ? safeHref(ln.url) : '';
+  if (!href) return;
+  let v = ln.verdict;
+  const schemeless = !/^https?:\/\//i.test(String(ln.url ?? '').trim());
+  if (S.state?.settings?.protect_links !== false && (!v || v.unchecked || (schemeless && !v.level))) {
+    try {
+      v = await api('/api/protect/link', { url: href, shown: String(ln.text ?? '') });
+      ln.verdict = v;
+      if (linkLevel(v) && S.view?.messages.includes(m)) renderMsgs();  // теперь у неё своя пометка
+    } catch (e) {
+      v = { level: 'warn', why: 'не получилось проверить ссылку', host: hostOf(href) };
+    }
+  }
+  if (risky(linkLevel(v))) { linkWarn(href, v); return; }
+  openExternal(href);
+}
+
+function linkWarn(href, v) {
+  const why = sentence(v.why || 'ссылка выглядит опасной').replace(/[.!…]+$/, '');
+  const host = v.host || hostOf(href);
+  ask({
+    level: linkLevel(v) || 'warn', safe: true, title: `${why}. Всё равно открыть?`, ok: 'Всё равно открыть', cancel: 'Не открывать',
+    body: `<div class="lw-where"><span class="muted">Ссылка ведёт на</span><b>${esc(host)}</b><code>${esc(href)}</code></div>
+      <p class="muted">Yukogram её не открывал. Если откроешь — не вводи там номер телефона, код, пароль и данные карты.</p>`,
+  }).then((yes) => { if (yes) openExternal(href); });
+}
+
+// Окно-вопрос поверх всего. safe — безопасный ответ («Не открывать») главный; danger — подтверждение красное
+function ask({ title, body = '', ok = 'Да', cancel = 'Отмена', level = '', safe = false, danger = false }) {
+  if (S.askDone) S.askDone(false);
+  return new Promise((resolve) => {
+    const m = modalHost('askmodal', 'askmodal');
+    S.askDone = (yes) => { S.askDone = null; closeModal(m); resolve(!!yes); };
+    const okCls = safe ? 'danger' : danger ? 'danger-solid' : 'primary';
+    m.innerHTML = `<div class="sm-back" data-act="ask-no"></div>
+      <div class="sm-panel ask-panel ${esc(level)}" role="alertdialog" aria-modal="true" aria-labelledby="ask-title">
+        <div class="ask-body">${level ? `<div class="ask-ico">${shield(level === 'info' ? 'none' : level)}</div>` : ''}<b id="ask-title">${esc(title)}</b>${body}</div>
+        <footer class="ask-foot"><button class="btn${safe ? ' primary' : ''}" data-act="ask-no">${esc(cancel)}</button><button class="btn ${okCls}" data-act="ask-yes">${esc(ok)}</button></footer>
+      </div>`;
+    setTimeout(() => m.querySelector(safe || danger ? '.ask-foot [data-act="ask-no"]' : '.ask-foot [data-act="ask-yes"]')?.focus(), 40);
+  });
+}
+
+// Плашка развода над сообщением: предупреждение — заметное, тихая пометка — маленький значок, раскрывается по щелчку
+const SCAM_OPEN = new Set();
+function scamText(s) {
+  const label = String(s.label || 'подозрительное сообщение');
+  const why = String(s.why || '').trim();
+  let t = why.toLowerCase().startsWith(label.toLowerCase()) ? label + why.slice(label.length) : label + (why ? '. ' + firstUpper(why) : '');
+  if (s.kind === 'code' && !/никому/i.test(t)) t = t.replace(/[.\s]*$/, '.') + ' Никому его не говори.';
+  return t;
+}
+function scamHtml(m) {
+  const s = m.scam;
+  if (!s || m.out || m.deleted || !m.id || (s.show !== 'warn' && s.show !== 'quiet')) return '';
+  const id = esc(m.id), key = S.cur + ':' + m.id, group = S.view?.chat?.kind === 'group';
+  const block = S.blocked.has(key) ? '<button class="btn small" disabled>Заблокирован</button>'
+    : `<button class="btn small danger" data-act="scam-block" data-id="${id}">${group ? 'Заблокировать отправителя' : 'Заблокировать и пожаловаться'}</button>`;
+  const acts = `<div class="scam-acts"><button class="btn small" data-act="scam-ok" data-id="${id}">Это не развод</button>${block}</div>`;
+  if (s.show === 'warn') return `<div class="scam warn" data-scam="${id}" role="note"><p><b>⚠ Похоже на развод:</b> ${esc(scamText(s))}</p>${acts}</div>`;
+  const open = SCAM_OPEN.has(key);
+  return `<div class="scam quiet${open ? ' open' : ''}" data-scam="${id}"><button class="scam-chip" data-act="scam-more" data-id="${id}" aria-expanded="${open}" title="${esc(sentence(scamText(s)))}">${shield('warn')}<span>Осторожно: ${esc(s.label || 'подозрительное сообщение')}</span></button>${open ? `<p>${esc(sentence(scamText(s)))}</p>${acts}` : ''}</div>`;
+}
+// Пометка сообщения изменилась (Claude дочитал, «Это не развод», раскрыли значок) — перерисовать только плашку
+function setScam(cid, mid, mark) {
+  if (S.cur !== String(cid) || !S.view) return;
+  const m = S.view.messages.find((x) => String(x.id) === String(mid));
+  if (!m) return;
+  if (mark !== undefined) { if (mark) m.scam = mark; else delete m.scam; }
+  const box = $('#msgs');
+  if (!box) return;
+  const old = box.querySelector(`[data-scam="${CSS.escape(String(mid))}"]`);
+  const html = scamHtml(m);
+  if (old) { if (html) old.outerHTML = html; else old.remove(); return; }
+  if (!html) return;
+  const b = box.querySelector(`.b[data-mid="${CSS.escape(String(mid))}"]`);
+  if (!b) return;
+  b.insertAdjacentHTML('beforebegin', html);
+  b.previousElementSibling?.classList.add('fresh');
+}
+
+// Обзор «Защиты» (устройства, тревоги, счётчики). Каждый раз — запрос к Telegram, поэтому только по делу:
+// при запуске, при срочном уведомлении, после кнопок и когда открыто окно «Защита»
+let protFetch = null;
+function loadProtect() {
+  if (!S.state || S.state.tg?.state !== 'ready') return Promise.resolve(null);
+  if (protFetch) return protFetch;
+  protFetch = api('/api/protect')
+    .then((P) => { S.protect = P; S.protErr = ''; return P; })
+    .catch((e) => { S.protErr = e.message; return null; })
+    .finally(() => { protFetch = null; renderLoginBar(); if (S.drawer) renderDrawer(); if (S.protOpen) drawProtect(); });
+  return protFetch;
+}
+
+// Входы, о которых Yukogram тревожил, а ты ещё не ответил: устройство на месте, не «Это я». Срочные — первыми
+const LOGIN_RANK = new Map([['device', 1], ['pending', 2], ['intruder', 3]]);
+function loginAlerts(P, all = false) {
+  if (!P || P.account === false || !Array.isArray(P.devices) || !P.devices.length) return [];
+  const open = new Set(P.devices.filter((d) => !d.current && !d.trusted).map((d) => String(d.hash)));
+  const best = new Map();
+  for (const a of Array.isArray(P.alerts) ? P.alerts : []) {
+    const h = String(a?.hash ?? ''), rank = LOGIN_RANK.get(a?.kind);
+    if (!rank || !open.has(h)) continue;
+    const prev = best.get(h);
+    if (!prev || rank > LOGIN_RANK.get(prev.kind)) best.set(h, a);
+  }
+  return [...best.values()].filter((a) => all || !S.loginHidden.has(a.hash + ':' + a.kind))
+    .sort((x, y) => LOGIN_RANK.get(y.kind) - LOGIN_RANK.get(x.kind) || (y.t || 0) - (x.t || 0));
+}
+const devName = (d) => [d.device, d.app].filter(Boolean).join(' · ') || 'Устройство';
+const devPlace = (d) => [d.country, d.region].filter(Boolean).join(', ');
+
+// Плашка нового входа — полосой во всю ширину над окном (окно сдвигается вниз, ничего не закрывает)
+let loginBarSize = null;
+function loginBarSpace() {
+  const el = $('#loginbar');
+  document.body.classList.toggle('has-loginbar', !!el);
+  if (el) document.documentElement.style.setProperty('--lb-h', el.offsetHeight + 'px');
+  else document.documentElement.style.removeProperty('--lb-h');
+}
+function renderLoginBar() {
+  const list = S.state && !S.loginShown ? loginAlerts(S.protect) : [];
+  let el = $('#loginbar');
+  if (!list.length) {
+    if (el) { loginBarSize?.disconnect(); loginBarSize = null; el.remove(); loginBarSpace(); }
+    return;
+  }
+  const a = list[0], urgent = a.kind !== 'device', h = esc(a.hash);
+  const fresh = !el;
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'loginbar';
+    document.body.appendChild(el);
+    if (window.ResizeObserver) { loginBarSize = new ResizeObserver(loginBarSpace); loginBarSize.observe(el); }
+  }
+  el.className = 'loginbar' + (urgent ? ' urgent' : '') + (fresh ? ' fresh' : '');
+  el.setAttribute('role', 'alert');
+  const title = a.kind === 'pending' ? 'Срочно: чужой вход в аккаунт' : a.kind === 'intruder' ? 'Срочно: чужое устройство в аккаунте' : '';
+  const me = `<button class="${urgent ? 'linkbtn' : 'btn small'}" data-act="dev-trust" data-hash="${h}" data-yes="1">Это я</button>`;
+  const kick = `<button class="btn small ${urgent ? 'danger-solid' : 'danger'}" data-act="dev-kick" data-hash="${h}">${urgent ? 'Выкинуть' : 'Нет — выкинуть'}</button>`;
+  el.innerHTML = `<div class="lb-in"><span class="lb-ico">${shield(urgent ? 'danger' : 'warn')}</span>
+    <div class="lb-text">${title ? `<b>${esc(title)}</b>` : ''}<span>${esc(a.text || '')}</span></div>
+    <div class="lb-acts">${urgent ? kick + me : me + kick}${list.length > 1 ? `<button class="linkbtn" data-act="protect">ещё ${list.length - 1}</button>` : ''}</div>
+    <button class="iconbtn lb-x" data-act="login-hide" data-key="${esc(a.hash + ':' + a.kind)}" title="Скрыть до перезапуска — тревога останется в «Защите»" aria-label="Скрыть">${ICON.close}</button></div>`;
+  loginBarSpace();
+  if (fresh) setTimeout(() => el.classList.remove('fresh'), 900);
+}
+
+// Окно «Защита»: устройства, облачный пароль, код входа, журнал тревог
+async function openProtect() {
+  if (S.drawer) { S.drawer = false; renderDrawer(); }
+  S.protOpen = true;
+  drawProtect();
+  await loadProtect();
+}
+function closeProtect() {
+  S.protOpen = false;
+  wipeLoginCode();
+  closeModal($('#protmodal'));
+}
+
+const PA_KIND = new Map([['device', ['Новый вход', 'warn']], ['pending', ['Чужой вход', 'danger']], ['intruder', ['Чужое устройство', 'danger']],
+  ['code', ['Код входа', 'warn']], ['scam', ['Развод', 'danger']], ['link', ['Опасная ссылка', 'warn']]]);
+const shortWhen = (t) => {
+  if (!t) return '';
+  const d = new Date(t * 1000);
+  return d.toDateString() === new Date().toDateString() ? hhmm(t) : `${d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })} ${hhmm(t)}`;
+};
+// Лимиты ИИ на исходе — тогда «Защита» работает только правилами (как limits_low у Yukogram)
+function limitsLowNow() {
+  const L = S.state?.limits;
+  if (!L || L.kind === 'local') return false;
+  const M = limitsMain(L);
+  return (!!L.status && L.status !== 'allowed') || (!!M && !M.local && M.left <= 0.1);
+}
+
+function deviceHtml(d) {
+  const tags = [];
+  if (d.current) tags.push('<span class="dv-tag me">это Yukogram на этом компьютере</span>');
+  if (d.pending) tags.push('<span class="dv-tag danger">ввёл код и ждёт облачный пароль</span>');
+  else if (d.unconfirmed && !d.current) tags.push('<span class="dv-tag warn">новый вход</span>');
+  if (!d.current) tags.push(d.official ? '<span class="dv-tag">официальное приложение</span>' : '<span class="dv-tag warn">неофициальное приложение</span>');
+  if (d.trusted && !d.current) tags.push('<span class="dv-tag ok">ты отметил: это я</span>');
+  const h = esc(d.hash);
+  const acts = d.current ? '' : `<div class="dv-acts">${d.trusted
+    ? `<button class="linkbtn" data-act="dev-trust" data-hash="${h}" data-yes="0">Снять «Это я»</button>`
+    : `<button class="btn small" data-act="dev-trust" data-hash="${h}" data-yes="1">Это я</button>`}<button class="btn small danger" data-act="dev-kick" data-hash="${h}">Выкинуть</button></div>`;
+  const when = d.current ? 'сейчас' : d.active ? agoText(d.active) : '';
+  const meta = [devPlace(d), when ? 'активно ' + when : ''].filter(Boolean).join(' · ');
+  const phone = /iphone|ipad|android|pixel|galaxy|samsung|xiaomi|redmi|huawei|honor|phone|\bios\b/i.test(`${d.device} ${d.app}`);
+  return `<div class="dv${d.pending ? ' danger' : d.current ? ' me' : d.trusted ? ' ok' : ''}"><span class="dv-ico">${phone ? ICON.phone : ICON.laptop}</span>
+    <div class="dv-main"><b>${esc(devName(d))}</b>${meta ? `<span class="muted">${esc(meta)}</span>` : ''}<div class="dv-tags">${tags.join('')}</div></div>${acts}</div>`;
+}
+
+function protectBodyHtml() {
+  const P = S.protect, s = S.state?.settings || {};
+  if (S.state?.tg?.state !== 'ready') {
+    return `<div class="fc-checking"><div class="fc-big unknown">${shield('unknown')}</div><b>Telegram не подключён</b><p class="muted">Подключи его в настройках — тогда здесь будут устройства аккаунта, код входа и тревоги.</p></div>`;
+  }
+  if (!P) {
+    return S.protErr ? `<div class="fc-checking"><div class="fc-big unknown">${shield('unknown')}</div><b>Не получилось открыть «Защиту»</b><p class="muted">${esc(S.protErr)}</p></div>`
+      : `<div class="fc-checking"><div class="fc-big checking">${shield('checking')}<i></i><i></i><span class="beam"></span></div><b>Смотрю устройства…</b><p class="muted">Спрашиваю у Telegram, где открыт твой аккаунт.</p></div>`;
+  }
+  const devices = Array.isArray(P.devices) ? P.devices : [];
+  const alerts = Array.isArray(P.alerts) ? P.alerts : [];
+  const open = loginAlerts(P, true), urgent = open.some((a) => a.kind !== 'device');
+  const noPass = !P.password && !P.password_error && !P.devices_error;
+  const st = P.devices_error ? 'unknown' : urgent ? 'danger' : open.length || noPass ? 'warn' : 'ok';
+  const title = P.devices_error ? 'Устройства не видно' : urgent ? 'Срочно: чужой вход' : open.length ? 'Новый вход — это ты?' : noPass ? 'Включи облачный пароль' : 'Всё спокойно';
+  const sub = P.account === false ? 'Слежка за входами выключена в настройках' : urgent ? 'Выкинь чужое устройство и никому не говори код'
+    : open.length ? 'Ответь «Это я» или выкинь устройство' : noPass ? 'Одного кода из СМС не должно хватать для входа' : 'Чужих входов нет, тревог от входов нет';
+  const week = alerts.filter((a) => (a.t || 0) > Date.now() / 1000 - 7 * 86400).length;
+  const prev = S.protPrev || {};
+  const counts = { dev: devices.length, week, ai: Number(P.ai_today) || 0 };
+  S.protPrev = counts;
+  const tile = (k, label, cls = '') => `<div class="ltile ${cls}"><b data-lc-from="${prev[k] ?? 0}" data-lc-to="${counts[k]}">${fmtNum(prev[k] ?? 0)}</b><span>${label}</span></div>`;
+  const pass = P.password_error ? `<div class="pp muted">${ICON.lock}<span>Облачный пароль: не удалось проверить</span></div>`
+    : !P.password && !P.devices_error ? `<div class="pp warn">${ICON.lock}<div><b>Облачный пароль выключен</b>
+        <p>С ним одного кода из СМС мало, чтобы войти в твой аккаунт. Включи его в Telegram:</p>
+        <p class="pp-path">Telegram → Настройки → Конфиденциальность → Облачный пароль</p>
+        <p class="muted small">Yukogram сам пароль не ставит и не видит.</p></div></div>`
+      : P.password ? `<div class="pp ok">${ICON.lock}<span>Облачный пароль включён</span></div>` : '';
+  const others = devices.filter((d) => !d.current && !d.trusted);
+  const devs = P.devices_error ? `<p class="lerr">${esc(P.devices_error)}</p>`
+    : `<div class="dv-list">${devices.map(deviceHtml).join('')}</div>${others.length ? `<div class="dv-foot"><button class="btn danger" data-act="dev-kick-others">Выкинуть все чужие</button><span class="muted small">Останутся Yukogram и устройства «Это я»</span></div>` : ''}`;
+  const journal = alerts.length ? `<div class="pa-list">${alerts.map((a) => {
+    const [label, lv] = PA_KIND.get(a.kind) || ['Защита', ''];
+    const chat = a.cid && (a.kind === 'scam' || a.kind === 'link') ? `<button class="linkbtn" data-act="prot-chat" data-cid="${esc(a.cid)}">${esc(a.chat || 'открыть чат')}</button>` : '';
+    return `<div class="pa ${lv}"><time>${esc(shortWhen(a.t))}</time><span class="pa-kind">${esc(label)}</span><span class="pa-text">${esc(a.text || '')}${chat ? ' ' + chat : ''}</span></div>`;
+  }).join('')}</div>` : '<p class="muted">Пока тихо. Здесь будут входы в аккаунт, опасные ссылки и разводы.</p>';
+  return `<div class="fc-hero ${st}"><div class="fc-big">${shield(st)}<i></i><i></i></div>
+      <div class="fc-head"><b>${esc(title)}</b><span>${esc(sub)}</span></div></div>
+    <div class="ltiles">${tile('dev', plural(counts.dev, 'устройство', 'устройства', 'устройств'), 'base')}${tile('week', 'тревог за неделю', week ? 'warnt' : '')}${tile('ai', `проверок Claude сегодня из ${fmtNum(P.ai_cap || s.protect_ai_daily || 0)}`)}</div>
+    ${pass}
+    <section class="fc-sec"><h3>Устройства</h3>${devs}</section>
+    <section class="fc-sec pc" id="prot-code">${codeBoxHtml()}</section>
+    <section class="fc-sec"><h3>Журнал</h3>${journal}</section>`;
+}
+
+function claudeLine() {
+  const P = S.protect || {}, s = S.state?.settings || {};
+  if (!s.protect_scam) return 'Антимошенник выключен в настройках';
+  if (!s.protect_scam_ai) return 'Claude выключен — разводы ищут только правила';
+  const line = `Claude проверил сегодня ${fmtNum(P.ai_today || 0)} из ${fmtNum(P.ai_cap || s.protect_ai_daily || 0)}`;
+  return limitsLowNow() ? line + ' · лимиты ИИ на исходе — сейчас работают только правила' : line;
+}
+
+function drawProtect() {
+  if (!S.protOpen) return;
+  const m = modalHost('protmodal', 'protmodal');
+  const body = m.querySelector('#prot-body');
+  const top = body ? body.scrollTop : 0;
+  const again = !!body && !body.querySelector('.fc-checking');  // перерисовка того же обзора — без анимации появления
+  m.innerHTML = `<div class="sm-back" data-act="prot-close"></div>
+    <div class="sm-panel fc-panel prot-panel${again ? ' still' : ''}" role="dialog" aria-label="Защита">
+      <header class="sm-head"><b>Защита</b><span class="spacer"></span><button class="iconbtn" data-act="prot-close" aria-label="Закрыть">${ICON.close}</button></header>
+      <div class="sm-body fc-body" id="prot-body">${protectBodyHtml()}</div>
+      <footer class="lim-foot"><span class="muted">${esc(claudeLine())}</span><span class="spacer"></span><button class="btn" data-act="prot-settings">Настройки защиты</button></footer>
+    </div>`;
+  const nb = m.querySelector('#prot-body');
+  if (nb && top) nb.scrollTop = top;
+  animateCounts(m);
+}
+
+// «Показать код входа»: код берётся у Telegram в момент нажатия, виден минуту и стирается (из окна и из памяти)
+let loginCode = null, loginCodeTimer = 0, loginCodeBusy = false;
+const CODE_WARN = 'Вводи его только сам и только на своём устройстве. Никому не говори';
+function codeBoxHtml() {
+  const c = loginCode;
+  if (!c) {
+    return `<h3>Код входа</h3><p class="pc-warn">${ICON.lock}<span>${CODE_WARN}.</span></p>
+      <div><button class="btn" data-act="prot-code" ${loginCodeBusy ? 'disabled' : ''}>${loginCodeBusy ? '<span class="spin"></span> Беру код у Telegram…' : 'Показать код входа'}</button></div>
+      <p class="muted small">Последний код из чата «Telegram» — если войти на новом телефоне больше негде. Он нигде не сохраняется и через минуту спрячется.</p>`;
+  }
+  const left = Math.max(0, Math.ceil(c.until - Date.now() / 1000));
+  return `<h3>Код входа</h3><p class="pc-warn danger">${ICON.lock}<span>${CODE_WARN}.</span></p>
+    <div class="pc-code" aria-live="off">${[...c.code].map((ch, i) => `<span style="--i:${i}">${esc(ch)}</span>`).join('')}</div>
+    <div class="pc-timer"><i style="--w:${(left / 60).toFixed(3)}"></i></div>
+    <p class="muted small">Спрячу через <b class="pc-left">${left}</b> с · <button class="linkbtn" data-act="prot-code-hide">спрятать сейчас</button></p>`;
+}
+function drawCodeBox() { const el = $('#prot-code'); if (el) el.innerHTML = codeBoxHtml(); }
+function showLoginCode(code, until) {
+  wipeLoginCode();
+  const now = Date.now() / 1000;
+  loginCode = { code: String(code), until: until > now && until < now + 61 ? until : now + 60 };
+  drawCodeBox();
+  loginCodeTimer = setInterval(() => {
+    if (!loginCode || Date.now() / 1000 >= loginCode.until) { wipeLoginCode(); return; }
+    const left = Math.max(0, Math.ceil(loginCode.until - Date.now() / 1000));
+    const n = $('#prot-code .pc-left'), bar = $('#prot-code .pc-timer i');
+    if (n) n.textContent = String(left);
+    if (bar) bar.style.setProperty('--w', (left / 60).toFixed(3));
+  }, 250);
+}
+function wipeLoginCode() {
+  clearInterval(loginCodeTimer);
+  loginCodeTimer = 0;
+  if (loginCode) loginCode.code = '';
+  loginCode = null;
+  drawCodeBox();
+}
+
 // Папки: как в Telegram, слева
 const FOLDERS = [['all', 'Все чаты', 'chat'], ['private', 'Личные', 'user'], ['group', 'Группы', 'group'],
   ['channel', 'Каналы', 'megaphone'], ['on', 'Yukogram', 'spark'], ['needs', 'Нужен ты', 'bell']];
@@ -1566,7 +1980,7 @@ function msgHtml(m, fresh) {
     ? `<span class="remind-opts">Напомнить: ${REMIND.map(([n, lbl]) => `<button class="chip" data-act="remind" data-id="${esc(m.id)}" data-m="${n}">${lbl}</button>`).join('')}<button class="linkbtn" data-act="remind-menu" data-id="">отмена</button></span>`
     : `<button class="rmbtn" data-act="remind-menu" data-id="${esc(m.id)}" title="Напомнить про это сообщение" aria-label="Напомнить">${ICON.alarm}</button>`) : '';
   const stickerOnly = m.media === 'sticker' && !m.text && !m.deleted ? ' sticker' : '';
-  return out + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}${stickerOnly}" data-mid="${esc(m.id)}">${remind}${who}${photo}${media}${esc(m.text)}${heard}${trHtml}${editsHtml(m)}${m.my_reaction ? `<span class="myreact" title="Твоя реакция">${esc(m.my_reaction)}</span>` : ''}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span></div>`;
+  return out + scamHtml(m) + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}${stickerOnly}" data-mid="${esc(m.id)}">${remind}${who}${photo}${media}${msgTextHtml(m)}${heard}${trHtml}${editsHtml(m)}${m.my_reaction ? `<span class="myreact" title="Твоя реакция">${esc(m.my_reaction)}</span>` : ''}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span>${kbdHtml(m)}</div>`;
 }
 
 // Как было до правки — под сообщением, по кнопке «изменено»
@@ -1978,6 +2392,10 @@ function beep(warn) {
 
 function onNotify(ev) {
   const st = S.state?.settings || {};
+  if (!ev.chat_id && ev.important && (ev.level === 'warn' || ev.level === 'error')) {
+    clearTimeout(S.protTimer);  // срочное от «Защиты» (вход, код) — обновить плашку нового входа
+    S.protTimer = setTimeout(loadProtect, 1200);
+  }
   if (NATIVE()) {
     const focused = windowFocused();
     if (focused && S.page === 'chats' && S.cur === ev.chat_id) return;
@@ -3129,6 +3547,16 @@ function renderSettings() {
       <div class="actions"><button class="btn" data-act="fc-tool">${ICON.spark} Чему научился анализатор</button></div>
     </section>
 
+    <section class="sec" id="sec-protect"><h2>Защита</h2>
+      <p class="hint">Ссылки в сообщениях, входы в твой аккаунт и разводы в переписке. Всё проверяется на этом компьютере; в Claude уходит только то, что правила сочли подозрительным. Устройства выкидывает только твоя кнопка.</p>
+      <div class="actions" style="margin-bottom:10px"><button class="btn" data-act="protect">${ICON.guard} Устройства, код входа и журнал</button></div>
+      ${field('protect_links', 'Проверять ссылки', sw('protect_links'), 'Подделки известных сайтов, скрытые подмены и ссылки из баз abuse.ch — без сети, сам сайт не открывается. Опасная ссылка помечена ⚠ и открывается только после предупреждения.')}
+      ${field('protect_account', 'Следить за входами в аккаунт', sw('protect_account'), 'Новое устройство, чужой вход по твоему коду, код без запроса — сразу уведомление, даже в тихие часы.')}
+      ${field('protect_scam', 'Антимошенник', sw('protect_scam'), 'Правила ищут разводы в личках и группах: просят код или деньги, зовут проголосовать, пишут от имени поддержки, раздают призы. Над таким сообщением — плашка, авто-ответ на него не уходит.')}
+      ${field('protect_scam_ai', 'Дочитывать подозрительное с Claude', sw('protect_scam_ai'), 'Только то, что правила сочли подозрительным: само сообщение, до 3 предыдущих и в контактах ли отправитель. Без Claude решают одни правила.')}
+      ${field('protect_ai_daily', 'Не больше проверок Claude', `<div class="pair">${num('protect_ai_daily', 1, 200, 'в день')}</div>`, 'Группам — не больше половины. Когда лимиты ИИ на исходе, работают только правила.')}
+    </section>
+
     <section class="sec" id="sec-privacy"><h2>Журнал и приватность</h2>
       <p class="hint">Что уходит в ИИ: портрет твоего стиля, примеры из выученных переписок (вместе с репликами собеседников), последние сообщения чата, свежие фото собеседника и карточка собеседника. Целиком переписки не отправляются, но фрагменты чужих сообщений — да. Голосовые расшифровывает Telegram, в ИИ уходит только текст. Чат, который не хочешь показывать ИИ, убери в «Моём стиле».</p>
       ${field('journal_days', 'Хранить журнал', `<div class="pair">${num('journal_days', 1, 3650, 'дней')}</div>`)}
@@ -3159,6 +3587,7 @@ const SET_GROUPS = [
   ['promises', 'Обещания, сводка, стиль', 'digest', ['promises']],
   ['archive', 'Удалённые и изменённые', 'trash', ['archive']],
   ['files', 'Проверка файлов', 'shield', ['files']],
+  ['protect', 'Защита', 'guard', ['protect']],
   ['look', 'Оформление', 'moon', ['look']],
   ['privacy', 'Журнал и приватность', 'lock', ['privacy']],
   ['money', 'Расходы на ИИ', 'chart', ['money']],
@@ -3175,6 +3604,10 @@ function settingsValue(id) {
     case 'notify': return { smart: 'только важные', all: 'обо всех', off: 'выключены' }[s.msg_notify] || '';
     case 'auto': return s.paused ? 'на паузе' : '';
     case 'files': return s.filecheck_auto ? 'проверяю сам' : 'по кнопке';
+    case 'protect': {
+      const on = [s.protect_links, s.protect_account, s.protect_scam].filter(Boolean).length;
+      return on === 3 ? 'включена' : on ? 'частично' : 'выключена';
+    }
     case 'look': return { system: 'как в системе', light: 'светлая', dark: 'тёмная', night: 'ночная' }[s.theme] || '';
     case 'app': return st.version;
     default: return '';
@@ -3192,12 +3625,12 @@ function settingsMenuHtml() {
         ${me.username ? `<span class="muted">@${esc(me.username)}</span>` : ''}</div>
     </div>
     <div class="sm-group">${item(SET_GROUPS[0])}</div>
-    <div class="sm-group">${SET_GROUPS.slice(1, 10).map(item).join('')}</div>
+    <div class="sm-group">${SET_GROUPS.slice(1, 11).map(item).join('')}</div>
     <div class="sm-group">
       <label class="sm-item sm-toggle">${ICON.zoom}<span>Масштаб интерфейса</span><span class="sw"><input type="checkbox" data-act="scale-toggle" ${scale !== 100 ? 'checked' : ''}><span></span></span></label>
       ${scale !== 100 ? `<div class="sm-scale"><input type="range" class="range" id="ui-scale" min="80" max="160" step="5" value="${scale}"><b id="ui-scale-v">${scale}%</b></div>` : ''}
     </div>
-    <div class="sm-group">${SET_GROUPS.slice(10).map(item).join('')}</div>
+    <div class="sm-group">${SET_GROUPS.slice(11).map(item).join('')}</div>
     <div class="sm-group">
       <a class="sm-item" href="#style">${ICON.style}<span>Мой стиль</span><em></em></a>
       <a class="sm-item" href="#modes">${ICON.modes}<span>Режимы ответа</span><em></em></a>
@@ -3540,6 +3973,111 @@ const ACT = {
     if (r) { S.learn = r; drawLearn(); toast('Обучение сброшено'); }
   },
   'learn-settings': () => { S.fcOpen = null; closeModal($('#fcmodal')); location.hash = '#settings/files'; },
+  // «Защита»: окно-вопрос, плашки разводов, устройства, код входа
+  'ask-yes': () => S.askDone?.(true),
+  'ask-no': () => S.askDone?.(false),
+  protect: () => openProtect(),
+  'prot-close': () => closeProtect(),
+  'prot-settings': () => { closeProtect(); location.hash = '#settings/protect'; },
+  'prot-chat': (a) => {
+    const id = a.dataset.cid;
+    closeProtect();
+    S.cur = id;
+    S.view = null;
+    if (S.page !== 'chats') location.hash = '#chats'; else openChat(id);
+  },
+  'scam-more': (a) => {
+    const k = S.cur + ':' + a.dataset.id;
+    if (SCAM_OPEN.has(k)) SCAM_OPEN.delete(k); else SCAM_OPEN.add(k);
+    setScam(S.cur, a.dataset.id);
+  },
+  'scam-ok': async (a) => {
+    const cid = S.cur, mid = a.dataset.id;
+    if (!(await run(() => api('/api/protect/dismiss', { cid, mid: Number(mid) })))) return;
+    setScam(cid, mid, null);
+    toast('Запомнил: это не развод. На похожее Yukogram будет тревожить реже');
+  },
+  'scam-block': async (a) => {
+    const cid = S.cur, mid = a.dataset.id;
+    const m = S.view?.messages.find((x) => String(x.id) === String(mid));
+    const group = S.view?.chat?.kind === 'group';
+    const who = (m && m.who) || (group ? 'Отправитель' : chatName(cid));
+    const yes = await ask({
+      level: 'danger', danger: true, ok: 'Заблокировать',
+      title: group ? 'Заблокировать отправителя?' : 'Заблокировать и пожаловаться на спам?',
+      body: group ? `<p><b>${esc(who)}</b> больше не сможет писать тебе в личку. Жалоба на спам из группы не отправляется — иначе она ушла бы на всю группу.</p>`
+        : `<p><b>${esc(who)}</b> больше не сможет тебе писать, а Telegram получит жалобу на спам. Переписка останется у тебя.</p>`,
+    });
+    if (!yes) return;
+    const r = await run(() => api('/api/protect/block', { cid, mid: Number(mid) }));
+    if (!r) return;
+    if (r.blocked) { S.blocked.add(cid + ':' + mid); setScam(cid, mid); }
+    toast(r.blocked ? (r.reported ? 'Отправитель заблокирован, жалоба на спам отправлена' : 'Отправитель заблокирован')
+      : r.reported ? 'Жалоба на спам отправлена, а заблокировать не вышло' : 'Telegram не дал заблокировать отправителя', r.blocked || r.reported ? '' : 'err');
+  },
+  'login-hide': (a) => { S.loginHidden.add(a.dataset.key); renderLoginBar(); if (S.drawer) renderDrawer(); },
+  'dev-trust': async (a) => {
+    const h = a.dataset.hash, yes = a.dataset.yes === '1';
+    if (!(await run(() => api('/api/protect/trust', { hash: h, yes })))) return;
+    const d = (S.protect?.devices || []).find((x) => String(x.hash) === h);
+    if (d) d.trusted = yes;
+    renderLoginBar();
+    if (S.protOpen) drawProtect();
+    toast(yes ? 'Запомнил: это ты. «Выкинуть все чужие» это устройство не тронет' : 'Отметка «Это я» снята');
+    loadProtect();
+  },
+  'dev-kick': async (a) => {
+    const h = a.dataset.hash;
+    const d = (S.protect?.devices || []).find((x) => String(x.hash) === h);
+    const yes = await ask({
+      level: 'danger', danger: true, ok: 'Выкинуть', title: 'Выкинуть устройство из аккаунта?',
+      body: `<p><b>${esc(d ? devName(d) : 'Устройство')}</b>${d && devPlace(d) ? ` <span class="muted">· ${esc(devPlace(d))}</span>` : ''}</p>
+        <p class="muted">На нём сразу выйдет Telegram. Если это был ты — просто войдёшь заново.</p>`,
+    });
+    if (!yes) return;
+    if (!(await run(() => api('/api/protect/kick', { hash: h })))) return;
+    if (S.protect) S.protect.devices = (S.protect.devices || []).filter((x) => String(x.hash) !== h);
+    renderLoginBar();
+    if (S.protOpen) drawProtect();
+    toast('Устройство выкинуто из аккаунта');
+    loadProtect();
+  },
+  'dev-kick-others': async () => {
+    const P = S.protect || {};
+    const others = (P.devices || []).filter((d) => !d.current && !d.trusted);
+    if (!others.length) { toast('Чужих устройств нет'); return; }
+    const yes = await ask({
+      level: 'danger', danger: true, ok: 'Выкинуть все чужие', title: 'Выкинуть все чужие устройства?',
+      body: `<ul class="ask-list">${others.map((d) => `<li>${esc(devName(d))}${devPlace(d) ? ` <span class="muted">· ${esc(devPlace(d))}</span>` : ''}</li>`).join('')}</ul>
+        <p class="muted">Останутся Yukogram на этом компьютере и устройства, отмеченные «Это я».</p>
+        ${P.alone_if_kick_others ? '<p class="ask-warn">Тогда код для входа на телефоне придёт только сюда.</p>' : ''}`,
+    });
+    if (!yes) return;
+    const r = await run(() => api('/api/protect/kick-others', {}));
+    if (!r) return;
+    let text = r.kicked ? `Выкинуто устройств: ${r.kicked}` : 'Никого не выкинул';
+    if (r.failed) text += `, не вышло: ${r.failed}`;
+    text = sentence(text);
+    if (r.reason) text += ' ' + sentence(r.reason);
+    if (r.alone) text += ' Теперь код для входа на новом телефоне придёт только сюда — его покажет «Показать код входа».';
+    toast(text, r.kicked ? '' : 'err', 9000);
+    loadProtect();
+  },
+  'prot-code': async () => {
+    if (loginCodeBusy) return;
+    loginCodeBusy = true;
+    drawCodeBox();
+    try {
+      const r = await api('/api/protect/code', {});
+      loginCodeBusy = false;
+      if (S.protOpen) showLoginCode(r.code, Number(r.until) || 0);  // окно уже закрыли — код и не показываем
+    } catch (e) {
+      loginCodeBusy = false;
+      drawCodeBox();
+      toast(e.message, 'err');
+    }
+  },
+  'prot-code-hide': () => wipeLoginCode(),
   'limits-close': () => { S.limOpen = false; renderLimits(); },
   'limits-probe': async () => {
     if (S.limBusy) return;
@@ -3922,6 +4460,9 @@ document.addEventListener('click', (e) => {
       return;
     }
   }
+  // Ссылки и кнопки из переписки — раньше общего правила ниже: опасные открываются только через предупреждение
+  const ml = e.target.closest('#msgs a.mlink, #msgs a.kbtn');
+  if (ml) { e.preventDefault(); openMsgLink(ml); return; }
   const link = e.target.closest('a[href]');
   if (link && NATIVE() && typeof window.dvOpen === 'function' && /^https?:/i.test(link.href)
       && new URL(link.href).origin !== location.origin) {
@@ -3935,6 +4476,13 @@ document.addEventListener('click', (e) => {
   if (!fn) return;
   if (a.tagName === 'A' || a.tagName === 'BUTTON') e.preventDefault();
   fn(a, e);
+});
+// Средняя кнопка по ссылке из переписки — тем же путём, что и щелчок: предупреждение не обойти
+document.addEventListener('auxclick', (e) => {
+  const ml = e.button === 1 && e.target.closest?.('#msgs a.mlink, #msgs a.kbtn');
+  if (!ml) return;
+  e.preventDefault();
+  openMsgLink(ml);
 });
 
 // Переписка прокручена вниз — картинки, которые догружаются, не сдвигают её вверх
@@ -4045,6 +4593,8 @@ document.addEventListener('keydown', (e) => {
     if (t.classList?.contains('citem')) { ACT['open-chat'](t); return; }
     if (t.classList?.contains('fcard')) { ACT['fc-open'](t); return; }
   }
+  if (e.key === 'Escape' && S.askDone) { S.askDone(false); return; }
+  if (e.key === 'Escape' && S.protOpen) { closeProtect(); return; }
   if (e.key === 'Escape' && $('#fcmodal')) { ACT['fc-close'](); return; }
   if (e.key === 'Escape' && S.limOpen) { ACT['limits-close'](); return; }
   if (e.key === 'Escape' && $('#profmodal')) { closeModal($('#profmodal')); return; }
