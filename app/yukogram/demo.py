@@ -137,7 +137,7 @@ def seed_threats(db) -> None:
              {"name": "скрин_экрана.scr", "kind": "stealer", "sender": "Стас", "chat": "Стас",
               "t": now - 13 * 86400})
     db.learn("demo:2", [("sha", hashlib.sha256(b"demo-robux").hexdigest()),
-                        ("url", "http://free-robux-gift.example/gate.php")], "weak",
+                        ("host", "45.12.33.1:7777")], "weak",
              {"name": "free_robux_" + str(rnd.randint(10, 99)) + ".exe", "kind": "rat", "sender": "",
               "chat": "Открытая группа про доту", "t": now - 4 * 86400})
     db.set_rep("c:777", "channel", "Читы и моды FREE", -1)

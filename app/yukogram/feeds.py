@@ -12,6 +12,7 @@ from __future__ import annotations
 import calendar
 import csv
 import gzip
+import http.client
 import io
 import json
 import re
@@ -20,6 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 
 from . import filecheck
 
@@ -65,7 +67,7 @@ def _get(url: str, key: str, fetch=None, data: bytes | None = None, headers: dic
         if e.code == 429:
             raise FeedError("limit", "abuse.ch просит подождать: слишком частые обновления") from None
         raise FeedError("net", f"abuse.ch ответил ошибкой {e.code}") from None
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, EOFError) as e:
         raise FeedError("net", "нет связи с abuse.ch" + (f" ({hide(str(e))[:80]})" if str(e) else "")) from None
 
 
@@ -77,18 +79,20 @@ def _unpack(raw: bytes) -> bytes:
                 names = [i for i in z.infolist() if not i.is_dir()]
                 if names:
                     return z.read(names[0])[:LIMIT]
-        except (zipfile.BadZipFile, OSError, RuntimeError):
+        except (zipfile.BadZipFile, OSError, RuntimeError, EOFError, zlib.error):
             raise FeedError("format", "abuse.ch прислал испорченный архив") from None
     if raw[:2] == b"\x1f\x8b":
         try:
             return gzip.decompress(raw)[:LIMIT]
-        except OSError:
+        except (OSError, EOFError, zlib.error):
             raise FeedError("format", "abuse.ch прислал испорченный архив") from None
     return raw
 
 
 def _text(raw: bytes) -> str:
     text = raw.decode("utf-8", errors="replace")
+    if not text.strip():
+        raise FeedError("format", "abuse.ch прислал пустой ответ")
     head = text.lstrip()[:200].lower()
     if head.startswith(("<!doctype html", "<html")) or "<body" in head:
         raise FeedError("format", "abuse.ch прислал страницу вместо списка — возможно, ключ не подходит")
@@ -112,8 +116,9 @@ def parse_csv(text: str) -> list[dict]:
         break
     if start is None:
         return []
-    reader = csv.reader(ln for ln in lines[start:] if ln.strip() and not ln.lstrip().startswith("#"))
-    cols = next(csv.reader([header])) if header is not None else next(reader, [])
+    reader = csv.reader((ln for ln in lines[start:] if ln.strip() and not ln.lstrip().startswith("#")),
+                        skipinitialspace=True)
+    cols = next(csv.reader([header], skipinitialspace=True)) if header is not None else next(reader, [])
     cols = [c.strip().strip('"').strip().lower() for c in cols]
     out = []
     for row in reader:
@@ -152,8 +157,8 @@ def malwarebazaar(key: str, fetch=None) -> list[dict]:
     """Вредоносные файлы за 48 часов → строки для ThreatDB.add_samples."""
     url = MB_URL.format(key=urllib.parse.quote(key, safe=""))
     rows = parse_csv(_text(_unpack(_get(url, key, fetch))))
-    if rows and not any(k in rows[0] for k in ("sha256_hash", "sha256")):
-        raise FeedError("format", "в списке MalwareBazaar нет нужных колонок")
+    if not rows or not any(k in rows[0] for k in ("sha256_hash", "sha256")):
+        raise FeedError("format", "MalwareBazaar прислал не тот список — возможно, ключ не подходит")
     out = []
     for r in rows:
         sha = _v(r, "sha256_hash", "sha256").lower()
@@ -162,6 +167,8 @@ def malwarebazaar(key: str, fetch=None) -> list[dict]:
         out.append({"sha256": sha, "family": _v(r, "signature"), "ftype": _v(r, "file_type_guess", "file_type"),
                     "fname": _v(r, "file_name"), "first_seen": _ts(_v(r, "first_seen_utc", "first_seen")),
                     "imphash": _v(r, "imphash").lower(), "tlsh": _v(r, "tlsh").upper()})
+    if not out:
+        raise FeedError("format", "в списке MalwareBazaar нет ни одного хэша")
     return out
 
 
@@ -209,8 +216,8 @@ def urlhaus(key: str, fetch=None) -> list[dict]:
     """Ссылки, с которых раздают вирусы (30 дней) → строки для add_iocs."""
     url = UH_URL.format(key=urllib.parse.quote(key, safe=""))
     rows = parse_csv(_text(_unpack(_get(url, key, fetch))))
-    if rows and "url" not in rows[0]:
-        raise FeedError("format", "в списке URLhaus нет нужных колонок")
+    if not rows or "url" not in rows[0]:
+        raise FeedError("format", "URLhaus прислал не тот список — возможно, ключ не подходит")
     out = []
     for r in rows:
         u = filecheck.norm_url(_v(r, "url"))

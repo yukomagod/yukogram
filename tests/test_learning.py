@@ -542,7 +542,7 @@ class Learns(unittest.TestCase):
             hits = [x for x in self.L.match({"iocs": {"bots": ["123456789:AAH"]}}, {}, {}, {}, "tg:5:5", [])
                     if "Telegram-бот" in x["text"]]
             self.assertEqual((hits[0]["level"], hits[0]["w"]), want, level)
-            self.assertTrue(hits[0]["ev"].startswith("L"))
+            self.assertEqual(hits[0]["ev"], "R:tg:102:1")
             self.assertEqual(hits[0]["src"], "learned")
 
     def test_no_transitive_learning(self) -> None:
@@ -587,7 +587,7 @@ class Learns(unittest.TestCase):
         f = next(x for x in self.L.match({}, {}, MAX, {}, "tg:102:2", []) if "уже присылал" in x["text"])
         self.assertEqual((f["level"], f["w"]), ("warn", 20))
         self.assertIn("аккаунт взломан", f["text"])
-        self.assertTrue(f["ev"].startswith("S"))
+        self.assertEqual(f["ev"], "R:tg:102:1")
         self.assertFalse(any("уже присылал" in x["text"] for x in self.L.match({}, {}, MAX, {}, "tg:102:1", [])),
                          "сам файл, из которого выучено, себя не видит")
         chan = {"id": "77", "kind": "channel", "name": "Читы и моды FREE"}
@@ -647,8 +647,8 @@ class FakeFeeds:
         return []
 
 
-class LearningInChats(T.EngineCase):
-    """Анализатор учится в настоящей проверке файлов (демо-чаты; сеть подменена)."""
+class ChatFilesCase(T.EngineCase):
+    """Демо-чаты, в которые можно подкинуть свой файл (тестов здесь нет — помощники для классов ниже)."""
 
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
@@ -679,12 +679,16 @@ class LearningInChats(T.EngineCase):
         m = self.add_file(cid, name, data, **kw)
         return await self.engine.file_check(cid, m["id"])
 
+
+class LearningInChats(ChatFilesCase):
+    """Анализатор учится в настоящей проверке файлов (демо-чаты; сеть подменена)."""
+
     async def test_second_copy_is_recognised(self) -> None:
         ra = await self.check("102", "фото_с_дачи.scr")
         self.assertEqual((ra["status"], ra["learned"]), ("danger", "full"), "Защитник нашёл — учимся в полную силу")
         rb = await self.check("101", "фото_с_дачи.scr")
         self.assertTrue(any("уже попадался" in x["text"] for x in rb["reasons"]), rb["reasons"])
-        self.assertTrue(any(e.startswith("L") for e in rb["evidence"]))
+        self.assertIn("R:" + ra["key"], rb["evidence"])
         seen = next(row for row in rb["origin"] if row["label"] == "Уже присылали")
         self.assertIn("Макс", seen["value"])
         self.assertNotIn("content", rb)
@@ -831,6 +835,149 @@ class DemoLearning(T.EngineCase):
         row = next(x for x in r["origin"] if x["label"] == "Переслано из")
         self.assertEqual((row["entity"], row["rep"]), ("c:777", -1))
         self.assertTrue(any("−реп" in x["text"] for x in r["reasons"]))
+
+
+class ReviewFixes(unittest.TestCase):
+    """Найдено проверкой всей ветки: ложная тревога не размножается, испорченная база не мешает запуску, разбор строже."""
+
+    def setUp(self) -> None:
+        import shutil
+        import tempfile
+        from pathlib import Path
+        from yukogram import learning, threatdb
+        self.threatdb = threatdb
+        self.dir = Path(tempfile.mkdtemp(prefix="yukogram-fix-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.db = threatdb.ThreatDB(self.dir / "threats.db")
+        self.addCleanup(self.db.close)
+        self.L = learning.Learner(self.db)
+
+    def report(self, key: str = "tg:102:1", name: str = "фото.scr") -> dict:
+        return {"key": key, "name": name, "kind": "stealer", "t": int(time.time()), "chat": "Макс"}
+
+    def test_toolchain_addresses_are_not_learned(self) -> None:
+        common = {"urls": ["http://nsis.sf.net/NSIS_Error", "https://aka.ms/dotnet-core-applaunch?missing_runtime=true",
+                           "https://www.youtube.com/watch?v=x", "http://tempuri.org/IService"],
+                  "hosts": ["nsis.sf.net", "aka.ms", "www.youtube.com", "tempuri.org", "127.0.0.1", "10.0.0.7"],
+                  "ipports": ["127.0.0.1:8080", "192.168.1.5:443", "8.8.8.8:53", "224.0.0.251:5353"]}
+        self.L.teach(self.report(), {"iocs": {**common, "ipports": common["ipports"] + ["45.12.33.1:7777"]}}, "full",
+                     {}, {})
+        learned = [x for x in self.L.match({"iocs": common}, {}, {}, {}, "k2", []) if x["src"] == "learned"]
+        self.assertEqual(learned, [], "адреса, которые есть в обычных программах, анализатор не учит")
+        hit = [x for x in self.L.match({"iocs": {"ipports": ["45.12.33.1:7777"]}}, {}, {}, {}, "k3", [])
+               if x["src"] == "learned"]
+        self.assertEqual((hit[0]["level"], hit[0]["w"]), ("danger", 60), "публичный адрес сервера — учит")
+
+    def test_weak_sources_do_not_stack(self) -> None:
+        facts = {"sha256": "ab" * 32, "name": "фото.jpg", "size": 12345, "iocs": {"bots": ["123456789:AAH"]}}
+        self.L.teach(self.report(name="фото.jpg"), facts, "weak", {}, {})
+        self.L.teach(self.report("tg:103:1", "фото.jpg"), facts, "weak", {}, {})
+        found = [x for x in self.L.match(facts, {}, {}, {}, "k2", []) if x["src"] == "learned"]
+        self.assertLessEqual(sum(f["w"] for f in found), 54, "слабое выученное само не доводит до «опасно»")
+        self.assertEqual(len({f["ev"] for f in found}), len(found), "от одного источника — одна примета")
+        photo = fc.inspect("фото.jpg", b"\xff\xd8\xff\xe0" + _rand(9, 12340))
+        self.assertEqual(fc.verdict(photo, None, found)["status"], "warn")
+
+    def test_corrupt_database_still_starts(self) -> None:
+        p = self.dir / "bad.db"
+        p.write_bytes(b"not a database " * 64)
+        db = self.threatdb.ThreatDB(p)
+        self.addCleanup(db.close)
+        self.assertEqual(db.counts()["samples"], 0)
+        db.learn("k", [("bot", "1:x")], "full", {})
+        self.assertEqual(db.counts()["learned"], 1)
+        self.assertTrue((self.dir / "bad.db.bad").exists(), "испорченный файл отложен в сторону")
+
+    def test_defender_prefers_real_threat_over_hacktool(self) -> None:
+        self.assertEqual(fc.pick_threat(["HackTool:Win32/Keygen", "Trojan:Win32/Wacatac.B!ml"]), "Trojan:Win32/Wacatac.B!ml")
+        self.assertEqual(fc.pick_threat(["HackTool:Win32/Keygen"]), "HackTool:Win32/Keygen")
+        self.assertEqual(fc.pick_threat([]), "угроза")
+
+    def test_plus_rep_softens_archive_with_program(self) -> None:
+        z = T._zip({"Setup.exe": T._fake_pe("hello")})
+        self.assertEqual(_check("игра.zip", z)["status"], "warn")
+        r = _check("игра.zip", z, trust=1)
+        self.assertEqual(r["status"], "ok")
+        self.assertIn("от своего", r["title"])
+
+    def test_feeds_comma_space_csv_and_junk(self) -> None:
+        import gzip
+        import http.client
+        from yukogram import feeds
+        spaced = MB_CSV.replace('","', '", "')
+        self.assertEqual(len(feeds.malwarebazaar("K", fetch=lambda url, data=None, headers=None: spaced.encode())), 2)
+        for body in (b"", b"Unauthorized", b'{"error": "nope"}'):
+            with self.assertRaises(feeds.FeedError) as cm:
+                feeds.malwarebazaar("K", fetch=lambda url, data=None, headers=None, b=body: b)
+            self.assertEqual(cm.exception.kind, "format", body)
+        broken = gzip.compress(MB_CSV.encode())[:40]
+        with self.assertRaises(feeds.FeedError):
+            feeds.malwarebazaar("K", fetch=lambda url, data=None, headers=None: broken)
+
+        def cut(url, data=None, headers=None):
+            raise http.client.IncompleteRead(b"x")
+
+        with self.assertRaises(feeds.FeedError) as cm:
+            feeds.urlhaus("K", fetch=cut)
+        self.assertEqual(cm.exception.kind, "net")
+
+
+class ReviewFixesInChats(ChatFilesCase):
+    """То же в настоящей проверке файлов: копии, «Проверить заново», своя отметка, файлы с компьютера, сбой источника."""
+
+    def stealer_with_bot(self) -> bytes:
+        return T._fake_pe("Google\\Chrome\\User Data\\Default\\Login" + " Data", "Local State", "Crypt" + "UnprotectData",
+                          "Telegram Desktop\\" + "tdata", BOT + "/sendDocument")
+
+    async def test_false_alarm_on_second_copy_lowers_dependents(self) -> None:
+        a = self.stealer_with_bot()
+        r1 = await self.check("101", "a_tool.exe", a)
+        r2 = await self.check("103", "a_tool.exe", a)
+        rb = await self.check("102", "b_tool.exe", T._fake_pe("hello", BOT + "/getMe"))
+        self.assertEqual(rb["status"], "danger")
+        await self.engine.file_check_mark(r2["key"], "safe")
+        self.assertEqual(self.engine.file_check_get(r1["key"])["status"], "ok", "отметка — на все копии")
+        self.assertEqual(self.engine.file_check_get(rb["key"])["status"], "warn", "выросшее из копий снято")
+
+    async def test_forced_recheck_then_false_alarm_lowers_dependents(self) -> None:
+        ra = await self.check("101", "a_tool.exe", self.stealer_with_bot())
+        rb = await self.check("103", "b_tool.exe", T._fake_pe("hello", BOT + "/getMe"))
+        self.assertEqual(rb["status"], "danger")
+        await self.engine.file_check("101", ra["mid"], force=True)
+        await self.engine.file_check_mark(ra["key"], "safe")
+        self.assertEqual(self.engine.file_check_get(rb["key"])["status"], "warn")
+
+    async def test_virus_mark_does_not_notify_about_itself(self) -> None:
+        r = await self.check("102", "c_tool.exe", T._fake_pe("tool", BOT + "/sendMessage"))
+        self.drain()
+        await self.engine.file_check_mark(r["key"], "bad")
+        self.assertEqual([e for e in self.drain() if e["type"] == "notify"], [], "о своей же отметке не уведомляем")
+
+    async def test_local_check_judges_off_the_event_loop(self) -> None:
+        import threading
+        seen = []
+        orig = self.engine._fc_judge
+
+        def spy(r, *a, **kw):
+            seen.append(threading.current_thread() is threading.main_thread())
+            return orig(r, *a, **kw)
+
+        self.engine._fc_judge = spy
+        await self.engine.file_check_bytes("a.exe", T._fake_pe("hello local"))
+        self.assertEqual(seen, [False], "разбор файла с компьютера — не в потоке интерфейса")
+
+    async def test_sync_survives_unexpected_error_in_one_source(self) -> None:
+        class Boom(FakeFeeds):
+            def threatfox(self, key, days, fetch=None):
+                raise RuntimeError("boom")
+
+        self.engine.feeds = Boom([{"sha256": "cd" * 32, "family": "Vidar"}])
+        self.engine.settings.update({"abuse_key": "KEY123"})
+        with self.assertLogs("yukogram", level="ERROR"):
+            s = await self.engine.learn_sync()
+        self.assertTrue(s["sources"]["malwarebazaar"]["ok"])
+        self.assertFalse(s["sources"]["threatfox"]["ok"])
+        self.assertTrue(s["sources"]["urlhaus"]["ok"])
 
 
 if __name__ == "__main__":

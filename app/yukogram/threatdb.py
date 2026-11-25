@@ -54,27 +54,49 @@ def _chunks(values: list, n: int = 400):
 
 
 class ThreatDB:
-    def __init__(self, path: Path) -> None:
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, path: Path | None) -> None:
+        """path=None — только в памяти (если файл открыть не вышло): работает до перезапуска."""
+        self.path = Path(path) if path else None
         self._lock = threading.RLock()
+        if self.path is None:
+            self._db = self._open(":memory:")
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            self._db = self._open()
+            self._db = self._open(str(self.path))
         except sqlite3.DatabaseError:
             # файл испорчен — откладываем его в сторону и начинаем заново (базы скачаются снова)
+            self._move_aside()
             try:
-                self.path.replace(self.path.with_suffix(".bad"))
-            except OSError:
-                pass
-            self._db = self._open()
+                self._db = self._open(str(self.path))
+            except sqlite3.DatabaseError:
+                self._db = self._open(":memory:")
 
-    def _open(self) -> sqlite3.Connection:
-        db = sqlite3.connect(str(self.path), check_same_thread=False, timeout=30)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA journal_mode=WAL")
-        db.execute("PRAGMA synchronous=NORMAL")
-        db.executescript(SCHEMA)
-        db.commit()
+    def _move_aside(self) -> None:
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(str(self.path) + suffix)
+            if p.exists():
+                try:
+                    p.replace(p.with_name(p.name + ".bad"))
+                except OSError:
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+
+    @staticmethod
+    def _open(target: str) -> sqlite3.Connection:
+        db = sqlite3.connect(target, check_same_thread=False, timeout=30)
+        try:
+            db.row_factory = sqlite3.Row
+            if target != ":memory:":
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("PRAGMA synchronous=NORMAL")
+            db.executescript(SCHEMA)
+            db.commit()
+        except sqlite3.DatabaseError:
+            db.close()
+            raise
         return db
 
     def close(self) -> None:

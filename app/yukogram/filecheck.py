@@ -143,6 +143,12 @@ def kind_from_name(name: str) -> str:
     return "trojan" if low else ""
 
 
+def pick_threat(names: list[str]) -> str:
+    """Из нескольких находок антивируса — настоящая угроза, а не «средство взлома» рядом с ней."""
+    names = [n for n in names or [] if n]
+    return next((n for n in names if not is_pua(n)), names[0] if names else "угроза")
+
+
 def is_pua(name: str) -> bool:
     """Это не вирус, а средство взлома, активатор или нежелательная программа (по названию у антивируса)."""
     return bool(name) and kind_from_name(name) in PUA_KINDS
@@ -427,9 +433,14 @@ def _f(level: str, text: str, w: int = 0, kind: str = "", rule: str = "", **extr
     return {"level": level, "text": text, "w": w, "kind": kind, "rule": rule or rule_of(text), **extra}
 
 
-# Приметы «за тип файла» и «откуда» — их снимает +реп отправителя
-SOFT_RULES = frozenset({"type:program", "type:script", "type:runs-code", "type:android", "sig:none", "origin:stranger",
-                        "origin:first"})
+# Приметы «за тип файла» и «откуда» — их снимает +реп отправителя (и они же — у файлов внутри архива)
+SOFT_RULES = frozenset({"type:program", "type:script", "type:runs-code", "type:android", "type:archive-program",
+                        "sig:none", "origin:stranger", "origin:first"})
+
+
+def is_soft(rule: str | None) -> bool:
+    r = rule or ""
+    return r in SOFT_RULES or (r.startswith("in:") and r[3:] in SOFT_RULES)
 
 # ------------------------------------------------------------------------ адреса внутри файла
 
@@ -981,7 +992,8 @@ def zip_inspect(data: bytes, text: str, depth: int) -> tuple[list[dict], dict]:
     if risky_inside:
         sample = ", ".join(Path(n).name for n in risky_inside[:3])
         w = 36 if encrypted else 26
-        found.append(_f("warn", f"внутри программа или сценарий: {sample}" + (" и ещё" if len(risky_inside) > 3 else ""), w))
+        found.append(_f("warn", f"внутри программа или сценарий: {sample}" + (" и ещё" if len(risky_inside) > 3 else ""), w,
+                        rule="type:archive-program"))
     facts["inner"] = facts["inner"][:60]
     facts["inner_count"] = len(infos)
     return found, facts
@@ -1235,6 +1247,7 @@ def inspect(name: str, data: bytes, text: str = "", size: int | None = None, dep
         risky = [n for n in names if ext_of(n) in EXEC_EXT | SCRIPT_EXT | SHORTCUT_EXT | INSTALL_EXT]
         if risky:
             found.append(_f("warn", "внутри программа или сценарий: " + ", ".join(Path(n).name for n in risky[:3]),
+                            rule="type:archive-program", w=
                             36 if enc else 26))
     elif real == "7z":
         found.append(_f("info", "архив 7-Zip — что внутри, проверит Защитник Windows", 2))
@@ -1356,7 +1369,7 @@ def verdict(rep: dict, engines: list[dict] | None = None, origin: list[dict] | N
         hard_by = next((f.get("by") or "" for f in found if f.get("hard")), "")
     soft_dropped = False
     if trust > 0:
-        kept = [f for f in found if f.get("rule") not in SOFT_RULES]
+        kept = [f for f in found if not is_soft(f.get("rule"))]
         soft_dropped, found = len(kept) != len(found), kept
     if trust < 0 and risky:
         found.append(_f("warn", "ты пометил его −реп", 20, rule="rep:minus", src="rep"))
@@ -1471,7 +1484,7 @@ def defender(path: str, timeout: int = 180) -> dict:
     out = (r.stdout or b"").decode("utf-8", "replace") + (r.stderr or b"").decode("utf-8", "replace")
     names = re.findall(r"(?im)^\s*Threat\s*:\s*(\S.*?)\s*$", out)
     if r.returncode == 2 or names:
-        return {**res, "status": "detected", "name": names[0] if names else "угроза"}
+        return {**res, "status": "detected", "name": pick_threat(names), "names": names[:5]}
     if r.returncode == 0:
         return {**res, "status": "clean"}
     if not os.path.exists(path):

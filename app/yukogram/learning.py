@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import time
 
 from . import filecheck, fuzzy
@@ -19,6 +20,11 @@ WEAK = 0.6
 SENDER_DAYS = 90
 WAVE_SECONDS = DAY
 WAVE_SENDERS = 3
+WEAK_CAP = 54  # слабое выученное вместе весит не больше этого — само по себе «опасно» не даёт
+
+# Общие DNS-серверы: их адреса бывают в любых программах
+RESOLVERS = frozenset({"8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9", "149.112.112.112", "208.67.222.222",
+                       "208.67.220.220", "77.88.8.8", "77.88.8.1", "94.140.14.14", "94.140.15.15"})
 
 # Общие сайты: целиком адрес сверяем, а «тот же сервер» по ним — нет
 GENERIC_HOSTS = frozenset({
@@ -74,6 +80,30 @@ def entity_from_sid(sid) -> str:
     if s.startswith("-"):
         return "c:" + s[1:]
     return "u:" + s
+
+
+def public_ip(value: str) -> bool:
+    """Публичный IPv4-адрес (можно с портом), не локальный, не служебный и не общий DNS."""
+    ip = (value or "").split(":")[0]
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return (a.version == 4 and a.is_global and not a.is_multicast and not a.is_reserved and not a.is_unspecified
+            and ip not in RESOLVERS)
+
+
+def server_marks(io: dict | None) -> list[str]:
+    """Адреса серверов, которые можно выучить и узнавать: только публичные IP (с портом или без).
+    Домены и ссылки не учим — в любой программе полно обычных адресов (установщики, .NET, схемы, видео);
+    адреса серверов вирусов по доменам знает база abuse.ch."""
+    io = io or {}
+    out: list[str] = []
+    for v in list(io.get("ipports") or []) + list(io.get("hosts") or []):
+        v = str(v).lower()
+        if public_ip(v) and v not in out:
+            out.append(v)
+    return out
 
 
 def benign_host(host: str) -> bool:
@@ -141,7 +171,28 @@ class Learner:
             found += self._base_iocs(caption, False, since)
         found += self._senders(sender, fwd, key)
         found += self._wave(facts, sender, key, recent or [])
-        return found
+        return self._limit_learned(found)
+
+    @staticmethod
+    def _limit_learned(found: list[dict]) -> list[dict]:
+        """От одного источника — одна, самая сильная примета; слабое выученное вместе — не больше WEAK_CAP."""
+        best: dict[str, dict] = {}
+        rest: list[dict] = []
+        for f in found:
+            ev = str(f.get("ev") or "")
+            if f.get("src") == "learned" and ev.startswith("R:"):
+                if ev not in best or f["w"] > best[ev]["w"]:
+                    best[ev] = f
+            else:
+                rest.append(f)
+        out, weak = [], 0
+        for f in sorted(best.values(), key=lambda f: -f["w"]):
+            if f.get("weak"):
+                if weak + f["w"] > WEAK_CAP:
+                    continue
+                weak += f["w"]
+            out.append(f)
+        return rest + out
 
     def _learned(self, row: dict, strength_full: tuple[str, int], text: str, rule: str) -> dict:
         level, w = strength_full
@@ -149,7 +200,8 @@ class Learner:
             w = int(round(w * WEAK))
             level = "warn"
         info = row.get("info") or {}
-        return filecheck.finding(level, text, w, info.get("kind", ""), rule=rule, src="learned", ev=row["ev"])
+        return filecheck.finding(level, text, w, info.get("kind", ""), rule=rule, src="learned",
+                                 ev="R:" + str(row.get("report_key") or ""), weak=row.get("strength") != "full")
 
     @staticmethod
     def _about(row: dict) -> tuple[str, str, str]:
@@ -251,10 +303,7 @@ class Learner:
         checks = (
             ("bot", io.get("bots") or [], "тот же Telegram-бот, что у {gen} «{name}» от {when}"),
             ("webhook", io.get("webhooks") or [], "тот же вебхук Discord, что у {gen} «{name}» от {when}"),
-            ("url", [u for u in io.get("urls") or [] if not benign_host(filecheck.host_of(u))],
-             "тот же адрес ({value}), что у {gen} «{name}» от {when}"),
-            ("host", [h for h in (io.get("hosts") or []) + (io.get("ipports") or []) if not benign_host(h)],
-             "тот же сервер ({value}), что у {gen} «{name}» от {when}"),
+            ("host", server_marks(io), "тот же сервер ({value}), что у {gen} «{name}» от {when}"),
         )
         for kind, values, text in checks:
             if not values:
@@ -303,7 +352,8 @@ class Learner:
                 text = f"{name} уже присылал опасный файл {_when(f['t'])}"
                 if (sender or {}).get("contact") or f.get("contact"):
                     text += " — возможно, его аккаунт взломан: спроси у него другим способом"
-                out.append(filecheck.finding("warn", text, 20, "", rule="learn:sender", src="learned", ev=f["ev"]))
+                out.append(filecheck.finding("warn", text, 20, "", rule="learn:sender", src="learned",
+                                             ev="R:" + str(f.get("report_key") or "")))
         chan = entity_of(fwd)
         if chan and chan != who:
             flags = self.db.sender_flags(chan, exclude_key=key, since=since)
@@ -311,7 +361,8 @@ class Learner:
                 f = flags[0]
                 name = (fwd or {}).get("name") or f.get("name") or "канал"
                 out.append(filecheck.finding("warn", f"из канала «{name}» уже приходил опасный файл {_when(f['t'])}",
-                                             20, "", rule="learn:channel", src="learned", ev=f["ev"]))
+                                             20, "", rule="learn:channel", src="learned",
+                                             ev="R:" + str(f.get("report_key") or "")))
         return out
 
     def _wave(self, facts: dict, sender: dict | None, key: str, recent: list[dict]) -> list[dict]:
@@ -377,8 +428,7 @@ class Learner:
         io = facts.get("iocs") or {}
         items += [("bot", b) for b in io.get("bots") or []]
         items += [("webhook", w) for w in io.get("webhooks") or []]
-        items += [("url", u) for u in io.get("urls") or [] if not benign_host(filecheck.host_of(u))]
-        items += [("host", h) for h in (io.get("hosts") or []) + (io.get("ipports") or []) if not benign_host(h)]
+        items += [("host", h) for h in server_marks(io)]
         ns = self._name_size(facts)
         if ns:
             items.append(("name_size", ns))
