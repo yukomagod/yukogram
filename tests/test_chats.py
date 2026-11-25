@@ -214,3 +214,207 @@ class DemoFlags(T.EngineCase):
         folders[0]["title"] = "испорчено"                                  # копии — данные демо не портятся
         self.assertEqual((await t.folders())[0]["title"], "Близкие")
         self.assertFalse(await t.is_blocked("101"))
+
+
+class TgActions(TgCase):
+    async def test_mute_keeps_other_settings(self):
+        from telethon import functions, types
+        cur = types.PeerNotifySettings(show_previews=False, silent=True, other_sound=types.NotificationSoundDefault(),
+                                       stories_muted=True)
+        t, asked = await self._tg({functions.account.GetNotifySettingsRequest: cur})
+        until = int(time.time()) + 3600
+        self.assertEqual(await t.set_mute("101", until), until)
+        req = asked[-1]
+        self.assertIsInstance(req, functions.account.UpdateNotifySettingsRequest)
+        self.assertEqual(req.peer, types.InputNotifyPeer(types.InputPeerUser(101, 1)))
+        s = req.settings
+        self.assertEqual((s.mute_until, s.show_previews, s.silent, s.stories_muted), (until, False, True, True))
+        self.assertIsInstance(s.sound, types.NotificationSoundDefault)    # мелодию и прочее не трогаем
+        self.assertTrue(t.muted("101"))
+        self.assertEqual(await t.set_mute("101", 0), 0)
+        self.assertEqual(asked[-1].settings.mute_until, 0)                  # 0 — «включить звук», а не «не менять»
+        self.assertFalse(t.muted("101"))
+        self.assertEqual(t._dialogs_cache[0], 0.0)
+
+    async def test_pin_archive_mark_and_read(self):
+        from telethon import functions, types
+        t, asked = await self._tg()
+        await t.set_pinned("101", True)
+        self.assertIsInstance(asked[-1], functions.messages.ToggleDialogPinRequest)
+        self.assertEqual((asked[-1].peer, asked[-1].pinned), (types.InputDialogPeer(types.InputPeerUser(101, 1)), True))
+        self.assertTrue(t.chat_flags("101")["pinned"])
+        await t.set_archived("-4", True)
+        fp = asked[-1].folder_peers[0]
+        self.assertIsInstance(asked[-1], functions.folders.EditPeerFoldersRequest)
+        self.assertEqual((fp.peer, fp.folder_id), (types.InputPeerChat(4), 1))
+        await t.set_archived("-4", False)
+        self.assertEqual(asked[-1].folder_peers[0].folder_id, 0)
+        self.assertFalse(t.chat_flags("-4")["archived"])
+        await t.set_unread_mark("101", True)
+        self.assertIsInstance(asked[-1], functions.messages.MarkDialogUnreadRequest)
+        self.assertTrue(asked[-1].unread and t.chat_flags("101")["unread_mark"])
+        n = len(asked)
+        await t.read_chat("101")
+        self.assertEqual(asked[n], ("read", types.InputPeerUser(101, 1)))
+        self.assertFalse(asked[n + 1].unread)                               # и метку «непрочитанный» снять
+        self.assertFalse(t.chat_flags("101")["unread_mark"])
+        n = len(asked)
+        await t.read_chat("101")
+        self.assertEqual(len(asked), n + 1)                                 # метки нет — только «прочитано»
+
+    async def test_clear_repeats_until_done(self):
+        from telethon import functions, types
+        parts = [types.messages.AffectedHistory(pts=1, pts_count=1, offset=5),
+                 types.messages.AffectedHistory(pts=2, pts_count=1, offset=0)]
+        t, asked = await self._tg({functions.messages.DeleteHistoryRequest: lambda r: parts.pop(0)})
+        await t.clear_history("101", both=True)
+        hist = [r for r in asked if isinstance(r, functions.messages.DeleteHistoryRequest)]
+        self.assertEqual(len(hist), 2)                                      # Telegram чистит кусками — до offset == 0
+        self.assertEqual((hist[0].max_id, hist[0].just_clear, hist[0].revoke), (0, True, True))
+        await t.clear_history("-1001000000002")                           # супергруппа — у себя, до последнего
+        self.assertIsInstance(asked[-1], functions.channels.DeleteHistoryRequest)
+        self.assertEqual((asked[-1].max_id, bool(asked[-1].for_everyone)), (77, False))
+        with self.assertRaises(UserError):
+            await t.clear_history("-1001000000001")                       # канал — только отписаться
+        endless = types.messages.AffectedHistory(pts=1, pts_count=1, offset=9)
+        t2, asked2 = await self._tg({functions.messages.DeleteHistoryRequest: endless})
+        with self.assertRaises(UserError) as cm:
+            await t2.clear_history("-4")
+        self.assertEqual(str(cm.exception), "Telegram очистил не всё — нажми «Очистить историю» ещё раз")
+        self.assertEqual(sum(isinstance(r, functions.messages.DeleteHistoryRequest) for r in asked2), 100)
+
+    async def test_delete_and_leave_by_chat_type(self):
+        from telethon import functions, types
+        done = types.messages.AffectedHistory(pts=1, pts_count=1, offset=0)
+        t, asked = await self._tg({functions.messages.DeleteHistoryRequest: done})
+        await t.delete_chat("101")
+        self.assertIsInstance(asked[-1], functions.messages.DeleteHistoryRequest)
+        self.assertFalse(asked[-1].just_clear or asked[-1].revoke)
+        self.assertFalse(t.chat_info("101")["joined"])
+        await t.delete_chat("-4")                                         # обычная группа: выйти и удалить
+        kick = next(r for r in asked if isinstance(r, functions.messages.DeleteChatUserRequest))
+        self.assertEqual((kick.chat_id, kick.user_id), (4, types.InputUserSelf()))
+        self.assertIsInstance(asked[-1], functions.messages.DeleteHistoryRequest)
+        await t.leave("-1001000000002")
+        self.assertIsInstance(asked[-1], functions.channels.LeaveChannelRequest)
+        self.assertFalse(t.chat_info("-1001000000002")["joined"])
+        for wrong in (t.delete_chat("-1001000000001"), t.leave("102"), t.leave("-4")):
+            with self.assertRaises(UserError):
+                await wrong
+
+    async def test_block_and_service_chat(self):
+        from telethon import functions, types
+        t, asked = await self._tg()
+        await t.set_blocked("101", True)
+        self.assertEqual((type(asked[-1]), asked[-1].id), (functions.contacts.BlockRequest, types.InputPeerUser(101, 1)))
+        self.assertTrue(await t.is_blocked("101"))                         # из памяти, без запроса
+        await t.set_blocked("101", False)
+        self.assertIsInstance(asked[-1], functions.contacts.UnblockRequest)
+        self.assertEqual(len(asked), 2)
+        with self.assertRaises(UserError):
+            await t.set_blocked("-4", True)                                # группу не блокируют
+        for call in (t.set_mute("777000", 0), t.set_pinned("777000", True), t.set_archived("777000", True),
+                     t.set_unread_mark("777000", True), t.read_chat("777000"), t.clear_history("777000"),
+                     t.delete_chat("777000"), t.set_blocked("777000", True)):
+            with self.assertRaises(UserError) as cm:
+                await call
+            self.assertEqual(str(cm.exception), "Со служебным чатом Telegram Yukogram ничего не делает")
+        self.assertEqual(len(asked), 2)
+
+    async def test_create_group_invites_and_reports_missing(self):
+        from telethon import errors, functions, types
+        ch = types.Channel(id=55, title="Дача", photo=types.ChatPhotoEmpty(), date=None, access_hash=9,
+                           megagroup=True, creator=True)
+        invited = types.messages.InvitedUsers(updates=types.Updates(updates=[], users=[], chats=[], date=None, seq=0),
+                                              missing_invitees=[types.MissingInvitee(user_id=102)])
+        t, asked = await self._tg({functions.channels.CreateChannelRequest: SimpleNamespace(chats=[ch]),
+                                   functions.channels.InviteToChannelRequest: invited})
+        r = await t.create_chat("group", "Дача", "", ["101", "102"])
+        self.assertEqual(r, {"id": "-1000000000055", "name": "Дача", "kind": "group", "missing": ["102"]})
+        mk = next(x for x in asked if isinstance(x, functions.channels.CreateChannelRequest))
+        self.assertEqual((mk.title, bool(mk.megagroup), bool(mk.broadcast)), ("Дача", True, False))
+        self.assertEqual([u.user_id for u in asked[-1].users], [101, 102])
+        self.assertEqual(t.chat_info(r["id"]), {"name": "Дача", "kind": "group", "can_post": True, "joined": True,
+                                                "username": ""})
+        self.assertEqual(t._dialogs_cache[0], 0.0)
+        t.client.replies[functions.channels.InviteToChannelRequest] = errors.PeerFloodError(request=None)
+        with self.assertLogs(tg.log, "WARNING"):
+            r2 = await t.create_chat("group", "Дача 2", "", ["101"])  # приглашение не прошло — группа всё равно есть
+        self.assertEqual((r2["id"], r2["missing"]), ("-1000000000055", ["101"]))
+        t.client.replies[functions.channels.CreateChannelRequest] = SimpleNamespace(chats=[types.Channel(
+            id=56, title="Канал", photo=types.ChatPhotoEmpty(), date=None, access_hash=9, broadcast=True, creator=True)])
+        r3 = await t.create_chat("channel", "Канал", "о жизни")
+        self.assertEqual((r3["kind"], bool(asked[-1].broadcast), asked[-1].about), ("channel", True, "о жизни"))
+
+    async def test_errors_in_plain_russian(self):
+        from telethon import errors, functions
+        t, _ = await self._tg({
+            functions.messages.ToggleDialogPinRequest: errors.PinnedDialogsTooMuchError(request=None),
+            functions.folders.EditPeerFoldersRequest: errors.FloodWaitError(request=None, capture=30),
+            functions.channels.CreateChannelRequest: errors.ChannelsTooMuchError(request=None),
+            functions.contacts.BlockRequest: errors.RPCError(request=None, message="SOMETHING_ODD", code=400)})
+        with self.assertRaises(UserError) as cm:
+            await t.set_pinned("101", True)
+        self.assertEqual(str(cm.exception), "Закреплено уже слишком много чатов — сначала открепи какой-нибудь")
+        self.assertFalse(t.chat_flags("101")["pinned"])                    # не вышло — флаг прежний
+        with self.assertRaises(tg.FloodWait) as cm:
+            await t.set_archived("101", True)
+        self.assertEqual(cm.exception.seconds, 30)
+        with self.assertRaises(UserError) as cm:
+            await t.create_chat("group", "Дача", "", ["101"])
+        self.assertEqual(str(cm.exception), "Ты уже в слишком многих группах и каналах — выйди из ненужных и попробуй снова")
+        with self.assertRaises(UserError) as cm:
+            await t.set_blocked("101", True)
+        self.assertTrue(str(cm.exception).startswith("Telegram не заблокировал"))
+
+
+class DemoActions(T.EngineCase):
+    async def items(self):
+        return {c["id"]: c for c in await self.engine.tg.dialogs()}
+
+    async def test_demo_actions_change_list(self):
+        t = self.engine.tg
+        await t.set_pinned("101", True)
+        await t.set_mute("101", tg.MUTE_FOREVER)
+        await t.set_archived("102", True)
+        await t.set_unread_mark("-1005", True)
+        items = await self.items()
+        self.assertEqual((items["101"]["pinned"], items["101"]["muted_until"]), (True, tg.MUTE_FOREVER))
+        self.assertTrue(items["102"]["archived"] and items["-1005"]["unread_mark"])
+        await t.read_chat("101")
+        self.assertEqual((await self.items())["101"]["unread"], 0)
+        await t.clear_history("102")
+        self.assertIn("102", await self.items())                           # очищенный чат остаётся в списке
+        self.assertEqual([m["text"] for m in await t.history("102")], ["История очищена"])
+        await t.delete_chat("101")
+        await t.leave("-1001000000001")
+        items = await self.items()
+        self.assertFalse({"101", "-1001000000001"} & set(items))
+        self.assertFalse(t.chat_info("101")["joined"])
+        with self.assertRaises(UserError):
+            await t.leave("-1004")                                         # обычная группа — «Удалить чат»
+        self.assertEqual([c[0] for c in t.chat_calls],
+                         ["pin", "mute", "archive", "unread", "read", "clear", "delete", "leave"])
+
+    async def test_demo_create(self):
+        t = self.engine.tg
+        r = await t.create_chat("group", "Дача", "", ["101", "102"])
+        self.assertEqual((r["name"], r["kind"], r["missing"]), ("Дача", "group", ["102"]))  # Макс не даёт звать себя
+        self.assertIn(r["id"], await self.items())
+        self.assertTrue(t.chat_info(r["id"])["can_post"])
+        self.assertEqual([m["text"] for m in await t.history(r["id"])], ["Группа «Дача» создана"])
+
+    async def test_demo_clear_reports_only_fresh_messages_and_guards(self):
+        t = self.engine.tg
+        gone: list = []
+
+        async def on_deleted(chat, ids):
+            gone.append((chat, ids))
+        t.on_deleted = on_deleted
+        sent = await t.send("101", ["привет"])
+        await t.clear_history("101")
+        self.assertEqual(gone, [(None, [sent[0]["id"]])])                 # сид-номера повторяются в чатах — их не называем
+        for call in (t.set_mute("777000", 0), t.clear_history("777000"), t.leave("101"), t.set_blocked("-1004", True)):
+            with self.assertRaises(UserError):
+                await call
+        self.assertEqual([c[0] for c in t.chat_calls], ["clear"])

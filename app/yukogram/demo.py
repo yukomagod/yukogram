@@ -714,6 +714,101 @@ class DemoTG:
     async def is_blocked(self, cid: str) -> bool:
         return bool(self._cf.get(str(cid), {}).get("blocked"))
 
+    # ---- действия с чатом: звук, закреп, архив, очистка, выход, блок, новая группа ----
+
+    def _chat_guard(self, call: tuple, cid: str | None = None, allow: tuple = (), refuse: str = "") -> dict | None:
+        """Общие проверки действий: Telegram подключён, не служебный чат, не «флуд-вейт», подходящий вид чата.
+        Только после них вызов попадает в chat_calls. allow — допустимые chat_type (пусто — любые)."""
+        from .config import UserError
+        from .tg import SERVICE_CHAT, SERVICE_CHAT_TEXT, FloodWait, chat_type
+        if not self.ready():
+            raise UserError("Сначала подключи Telegram в настройках")
+        if cid is not None and str(cid) == str(SERVICE_CHAT):
+            raise UserError(SERVICE_CHAT_TEXT)
+        if CHAOS["flood_wait"]:
+            seconds, CHAOS["flood_wait"] = CHAOS["flood_wait"], 0
+            raise FloodWait(seconds)
+        c = None
+        if cid is not None:
+            c = self._chats.get(str(cid))
+            if c is None:
+                raise UserError("Не нашёл этот чат в Telegram")
+            if allow and chat_type(str(cid), c["kind"]) not in allow:
+                raise UserError(refuse)
+        self.chat_calls.append(call)
+        return c
+
+    def _set_cf(self, cid: str, **flags) -> None:
+        self._cf.setdefault(str(cid), {}).update(flags)
+
+    def _service_msg(self, c: dict, text: str) -> int:
+        """Единственная строка-«служебка» в чате (очистка, создание); отмечена прочитанной. Отдаёт её номер."""
+        self._next += 1
+        c["msgs"] = [{"id": self._next, "out": False, "t": int(time.time()), "who": "Telegram", "text": text,
+                      "media": "", "emoji": "", "fwd": False, "sid": "", "service": True}]
+        return self._next
+
+    async def _forget_sent(self, msgs: list[dict]) -> None:
+        """Сообщает об удалении только свежих сообщений демо (номера выше 5000): сид-номера повторяются
+        в разных чатах, а архив ищет удалённое по номеру."""
+        ids = [m["id"] for m in msgs if m["id"] > 5000]
+        if ids and getattr(self, "on_deleted", None):
+            await self.on_deleted(None, ids)
+
+    async def set_mute(self, cid: str, until: int) -> int:
+        self._chat_guard(("mute", str(cid), until), cid)
+        self._set_cf(cid, muted_until=int(until))
+        return int(until)
+
+    async def set_pinned(self, cid: str, pinned: bool) -> None:
+        self._chat_guard(("pin", str(cid), pinned), cid)
+        self._set_cf(cid, pinned=pinned)
+
+    async def set_archived(self, cid: str, archived: bool) -> None:
+        self._chat_guard(("archive", str(cid), archived), cid)
+        self._set_cf(cid, archived=archived)
+
+    async def set_unread_mark(self, cid: str, unread: bool) -> None:
+        self._chat_guard(("unread", str(cid), unread), cid)
+        self._set_cf(cid, unread_mark=unread)
+
+    async def read_chat(self, cid: str) -> None:
+        c = self._chat_guard(("read", str(cid)), cid)
+        self._set_cf(cid, read_upto=max((m["id"] for m in c["msgs"]), default=0), unread_mark=False)
+        await self.mark_read(cid)
+
+    async def clear_history(self, cid: str, both: bool = False) -> None:
+        c = self._chat_guard(("clear", str(cid), both), cid, ("private", "basic", "super"),
+                             "В канале историю очистить нельзя — можно только отписаться")
+        old = c["msgs"]
+        self._set_cf(cid, read_upto=self._service_msg(c, "История очищена"))
+        await self._forget_sent(old)
+
+    async def delete_chat(self, cid: str, both: bool = False) -> None:
+        c = self._chat_guard(("delete", str(cid), both), cid, ("private", "basic"), "Из этого чата можно только выйти")
+        await self._forget_sent(c["msgs"])
+        c["msgs"], c["hidden"] = [], True
+
+    async def leave(self, cid: str) -> None:
+        c = self._chat_guard(("leave", str(cid)), cid, ("super", "channel"),
+                             "Из обычной группы выходят через «Удалить чат»")
+        c["hidden"] = True
+
+    async def set_blocked(self, cid: str, blocked: bool) -> None:
+        self._chat_guard(("block", str(cid), blocked), cid, ("private",), "Заблокировать можно только человека")
+        self._set_cf(cid, blocked=blocked)
+
+    async def create_chat(self, kind: str, title: str, about: str = "", members: list[str] | None = None) -> dict:
+        self._chat_guard(("create", kind, title, about, members))
+        k = self.__dict__["_created"] = self.__dict__.get("_created", 0) + 1
+        cid = str(-1001000000100 - (k - 1))
+        c = self._chats[cid] = {**_chat(title, kind, []), "can_post": True}
+        text = f"Группа «{title}» создана" if kind == "group" else f"Канал «{title}» создан"
+        self._set_cf(cid, read_upto=self._service_msg(c, text))
+        # «Макс» не даёт звать себя в группы — как у людей с закрытыми настройками приглашений
+        return {"id": cid, "name": title, "kind": kind, "missing": [m for m in members or [] if str(m) == "102"]}
+
+
 
 # Демо-стикеры и гифки: id из одних цифр, как у настоящих документов Telegram
 _DEMO_SETS = [
