@@ -313,14 +313,16 @@ _ASCII_RE = re.compile(rb"(?:[\x20-\x7e]|[\xd0\xd1][\x80-\xbf]){5,}")
 _UTF16_RE = re.compile(rb"(?:[\x20-\x7e]\x00|[\x10-\xff]\x04){5,}")
 
 
-def strings_text(data: bytes, limit: int = 48 << 20) -> str:
-    """Все читаемые строки файла (обычные и UTF-16, как в .NET) — одним текстом, маленькими буквами."""
+def strings_text(data: bytes, limit: int = 48 << 20, lower: bool = True) -> str:
+    """Все читаемые строки файла (обычные и UTF-16, как в .NET) — одним текстом, маленькими буквами
+    (lower=False — как есть: для адресов и токенов, где регистр важен)."""
     chunk = data[:limit]
     parts = [b"\n".join(_ASCII_RE.findall(chunk)).decode("utf-8", "ignore")]
     wide = _UTF16_RE.findall(chunk)
     if wide:
         parts.append("\n".join(w.decode("utf-16-le", "ignore") for w in wide))
-    return "\n".join(parts).lower()
+    text = "\n".join(parts)
+    return text.lower() if lower else text
 
 
 # ------------------------------------------------------------------------ признаки по строкам
@@ -1171,8 +1173,8 @@ def inspect(name: str, data: bytes, text: str = "", size: int | None = None, dep
         facts.update(pfacts)
         if depth == 0:
             facts["imphash"] = fuzzy.imphash(data)
-        ioc_src = strings_text(data)
-        sfound, urls = scan_strings(ioc_src)
+        ioc_src = strings_text(data, lower=False)
+        sfound, urls = scan_strings(ioc_src.lower())
         found += sfound
         if urls:
             facts["urls"] = urls[:12]
@@ -1180,8 +1182,8 @@ def inspect(name: str, data: bytes, text: str = "", size: int | None = None, dep
             found.append(_f("warn", "это программа Windows: при запуске она получит доступ ко всему на компьютере", 20,
                             rule="type:program"))
     elif real in ("elf", "macho"):
-        ioc_src = strings_text(data)
-        sfound, urls = scan_strings(ioc_src)
+        ioc_src = strings_text(data, lower=False)
+        sfound, urls = scan_strings(ioc_src.lower())
         found += sfound
         found.append(_f("info", f"это {TYPE_NAMES[real]} — на Windows сама не запустится", 2))
     elif real == "lnk":
@@ -1245,11 +1247,11 @@ def inspect(name: str, data: bytes, text: str = "", size: int | None = None, dep
             found.append(_f("danger" if any(n.lower().endswith(".lnk") for n in names) else "warn",
                             "внутри образа: " + ", ".join(names[:4]), 24, "trojan"))
     elif real == "class":
-        ioc_src = strings_text(data)
-        sfound, _ = scan_strings(ioc_src)
+        ioc_src = strings_text(data, lower=False)
+        sfound, _ = scan_strings(ioc_src.lower())
         found += sfound
     if not ioc_src and category not in ("media", "archive") and real not in ("zip", "rar", "7z", "apk", "jar"):
-        ioc_src = strings_text(data[:8 << 20])
+        ioc_src = strings_text(data[:8 << 20], lower=False)
     if ioc_src:
         facts["iocs"] = merge_iocs(facts.get("iocs"), iocs(ioc_src))
     if category == "android" and real != "apk":

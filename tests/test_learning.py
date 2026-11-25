@@ -459,5 +459,168 @@ class Feeds(unittest.TestCase):
         self.assertEqual(cm.exception.kind, "auth")
 
 
+def _tlsh_at(h: str, d: int) -> str:
+    """Тот же TLSH, но на расстоянии d (меняем пары бит тела на единицу)."""
+    c, lv, q1, q2, body = fuzzy.tlsh_parts(h)
+    body, left = bytearray(body), d
+    for i in range(32):
+        for shift in (0, 2, 4, 6):
+            if left:
+                v = (body[i] >> shift) & 3
+                body[i] = (body[i] & ~(3 << shift) & 0xFF) | ((v + 1 if v < 3 else v - 1) << shift)
+                left -= 1
+    return fuzzy._encode(c, lv, q1, q2, bytes(body))
+
+
+MAX = {"id": "42", "kind": "user", "name": "Макс", "contact": True}
+
+
+class Learns(unittest.TestCase):
+    """Сверка с базами и выученным, решение «учиться ли», обучение, отправители, волна, ±реп."""
+
+    def setUp(self) -> None:
+        import shutil
+        import tempfile
+        from pathlib import Path
+        from yukogram import learning, threatdb
+        self.learning = learning
+        self.dir = Path(tempfile.mkdtemp(prefix="yukogram-learn-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.db = threatdb.ThreatDB(self.dir / "threats.db")
+        self.addCleanup(self.db.close)
+        self.L = learning.Learner(self.db)
+        self.now = int(time.time())
+
+    def report(self, key: str = "tg:102:1", name: str = "фото.scr", kind: str = "stealer") -> dict:
+        return {"key": key, "name": name, "kind": kind, "t": self.now, "chat": "Макс"}
+
+    def test_exact_base_hit(self) -> None:
+        pe = T._fake_pe("hello")
+        content = fc.inspect("a.exe", pe)
+        self.db.add_samples([{"sha256": content["facts"]["sha256"], "family": "Lumma Stealer",
+                              "first_seen": self.now - 2 * 86400}], "malwarebazaar")
+        found = self.L.match(content["facts"], {}, {}, {}, "k1", [])
+        f = next(x for x in found if x["src"] == "base-exact")
+        self.assertEqual((f["level"], f["w"], f["kind"]), ("danger", 90, "stealer"))
+        self.assertTrue(f["hard"])
+        self.assertIn("Lumma Stealer", f["text"])
+        v = fc.verdict(content, None, found)
+        self.assertEqual(v["status"], "danger")
+        self.assertEqual(v["hard_by"], "база abuse.ch")
+
+    def test_similar_base_sample(self) -> None:
+        facts = {"tlsh": fuzzy.tlsh(_rand(31, 30000)), "category": "program"}
+        for dist, want in ((20, ("danger", 50)), (45, ("warn", 20)), (75, None)):
+            db = self.db.__class__(self.dir / f"t{dist}.db")
+            self.addCleanup(db.close)
+            db.add_samples([{"sha256": f"{dist:02d}" * 32, "family": "Vidar", "tlsh": _tlsh_at(facts["tlsh"], dist)}],
+                           "malwarebazaar")
+            hits = [x for x in self.learning.Learner(db).match(facts, {}, {}, {}, "k", []) if x["src"] == "base-fuzzy"]
+            self.assertEqual((hits[0]["level"], hits[0]["w"]) if hits else None, want, dist)
+
+    def test_generic_imphash_ignored(self) -> None:
+        imp = "f34d5f2d4577ed6d9ceec516c1f5a744"
+        self.db.add_samples([{"sha256": "01" * 32, "family": "AgentTesla", "imphash": imp}], "malwarebazaar")
+
+        def imp_hits(facts):
+            return [x for x in self.L.match(facts, {}, {}, {}, "k", []) if "imphash" in x["text"]]
+
+        self.assertEqual([(x["level"], x["w"]) for x in imp_hits({"imphash": imp, "category": "program"})],
+                         [("warn", 18)])
+        self.assertEqual(imp_hits({"imphash": imp, "category": "program", "dotnet": True}), [], ".NET — общий imphash")
+        self.assertEqual(imp_hits({"imphash": imp, "category": "program", "built": "установщик NSIS"}), [])
+        self.db.add_samples([{"sha256": "02" * 32, "family": "Formbook", "imphash": imp},
+                             {"sha256": "03" * 32, "family": "Remcos", "imphash": imp}], "malwarebazaar")
+        self.assertEqual(imp_hits({"imphash": imp, "category": "program"}), [], "у трёх семейств — значит, общий")
+
+    def test_same_bot_full_and_weak(self) -> None:
+        facts_a = {"iocs": {"bots": ["123456789:AAH"]}, "name": "фото.scr", "size": 100}
+        for level, want in (("full", ("danger", 60)), ("weak", ("warn", 36))):
+            self.L.teach(self.report(), facts_a, level, MAX, {})
+            hits = [x for x in self.L.match({"iocs": {"bots": ["123456789:AAH"]}}, {}, {}, {}, "tg:5:5", [])
+                    if "Telegram-бот" in x["text"]]
+            self.assertEqual((hits[0]["level"], hits[0]["w"]), want, level)
+            self.assertTrue(hits[0]["ev"].startswith("L"))
+            self.assertEqual(hits[0]["src"], "learned")
+
+    def test_no_transitive_learning(self) -> None:
+        token = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+        self.L.teach(self.report(), {"iocs": {"bots": [token]}}, "full", MAX, {})
+        b = fc.inspect("tool.exe", T._fake_pe("hello", "https://api.tele" + "gram.org/bot" + token + "/getMe"))
+        self.assertNotEqual(fc.verdict(b)["status"], "danger", "сам по себе файл Б не опасен")
+        found = self.L.match(b["facts"], {}, {}, {}, "tg:7:7", [])
+        self.assertEqual(fc.verdict(b, None, found)["status"], "danger", "опасен только из-за выученного")
+        self.assertEqual(self.L.teach_level(b, [], found, None, ""), "", "и потому ничему не учит")
+        stealer = fc.inspect("фото.scr", _stealer())
+        self.assertEqual(self.L.teach_level(stealer, [], [], None, ""), "weak", "опасный по своему разбору учит слабо")
+        self.assertEqual(self.L.teach_level(b, DEFENDER_TROJAN, found, None, ""), "full", "подтверждённый — в полную силу")
+
+    def test_ioc_inside_confirms_caption_does_not(self) -> None:
+        self.db.add_iocs([{"value": "evil-c2.top", "kind": "host", "family": "Lumma Stealer"}], "threatfox")
+        content = fc.inspect("a.exe", T._fake_pe("hello", "evil-c2.top"))
+        inside = self.L.match(content["facts"], {}, {}, {}, "k", [])
+        f = next(x for x in inside if x["src"] == "base-ioc")
+        self.assertTrue(f["inside"])
+        self.assertEqual((f["level"], f["w"]), ("danger", 60))
+        self.assertEqual(self.L.teach_level(content, [], inside, None, ""), "full")
+        photo = fc.inspect("фото.jpg", b"\xff\xd8\xff\xe0" + _rand(5, 4000))
+        caption = self.L.match(photo["facts"], fc.iocs("скачай тут evil-c2.top"), {}, {}, "k2", [])
+        f = next(x for x in caption if x["src"] == "base-ioc")
+        self.assertFalse(f["inside"])
+        self.assertEqual(fc.verdict(photo, None, caption)["status"], "danger", "сообщение опасно")
+        self.assertEqual(self.L.teach_level(photo, [], caption, None, ""), "", "но файл ничему не учит")
+
+    def test_pua_never_teaches(self) -> None:
+        content = fc.inspect("KMSAuto.exe", _stealer())
+        pua = [{"engine": "defender", "title": "Защитник Windows", "status": "detected", "name": "HackTool:Win32/AutoKMS"}]
+        self.assertEqual(self.L.teach_level(content, pua, [], None, ""), "")
+        self.assertEqual(self.L.teach_level(content, pua, [], None, "bad"), "full", "кроме твоей отметки")
+
+    def test_false_alarm_never_teaches(self) -> None:
+        stealer = fc.inspect("фото.scr", _stealer())
+        self.assertEqual(self.L.teach_level(stealer, [], [], None, "safe"), "", "ты сказал — ложная тревога")
+
+    def test_sender_flag_and_hacked_hint(self) -> None:
+        self.L.teach(self.report("tg:102:1"), {"name": "фото.scr", "size": 10}, "full", MAX, {})
+        f = next(x for x in self.L.match({}, {}, MAX, {}, "tg:102:2", []) if "уже присылал" in x["text"])
+        self.assertEqual((f["level"], f["w"]), ("warn", 20))
+        self.assertIn("аккаунт взломан", f["text"])
+        self.assertTrue(f["ev"].startswith("S"))
+        self.assertFalse(any("уже присылал" in x["text"] for x in self.L.match({}, {}, MAX, {}, "tg:102:1", [])),
+                         "сам файл, из которого выучено, себя не видит")
+        chan = {"id": "77", "kind": "channel", "name": "Читы и моды FREE"}
+        self.L.teach(self.report("tg:5:1"), {}, "full", {}, chan)
+        self.assertTrue(any("из канала «Читы и моды FREE»" in x["text"]
+                            for x in self.L.match({}, {}, {}, chan, "tg:6:1", [])))
+
+    def test_wave_three_senders(self) -> None:
+        sha = "ab" * 32
+        recent = [{"key": f"tg:{i}:1", "t": self.now - 3600, "sha256": sha, "tlsh": "", "sender": {"id": str(i)}}
+                  for i in (1, 2)]
+        found = self.L.match({"sha256": sha}, {}, {"id": "3", "kind": "user", "name": "C"}, {}, "tg:3:1", recent)
+        f = next(x for x in found if "за сутки" in x["text"])
+        self.assertEqual((f["level"], f["w"]), ("warn", 22))
+        self.assertIn("3 разных", f["text"])
+        found = self.L.match({"sha256": sha}, {}, {"id": "1", "kind": "user", "name": "A"}, {}, "tg:9:1", recent)
+        self.assertFalse(any("за сутки" in x["text"] for x in found), "двое разных — ещё не волна")
+
+    def test_partial_name_size(self) -> None:
+        self.L.teach(self.report(name="Setup.exe"), {"name": "Setup.exe", "size": 734003200}, "full", {}, {})
+        found = self.L.match({"name": "setup.EXE", "size": 734003200, "partial": True}, {}, {}, {}, "k2", [])
+        f = next(x for x in found if "имя и размер" in x["text"])
+        self.assertEqual((f["level"], f["w"]), ("danger", 60))
+
+    def test_trust_resolution_and_hidden_forward(self) -> None:
+        self.assertEqual(self.learning.entity_of({"id": "42", "kind": "user"}), "u:42")
+        self.assertEqual(self.learning.entity_of({"id": "77", "kind": "channel"}), "c:77")
+        self.assertEqual(self.learning.entity_of({"name": "скрытый отправитель"}), "")
+        self.db.set_rep("u:42", "user", "Макс", 1)
+        self.db.set_rep("c:77", "channel", "Читы", -1)
+        self.assertEqual(self.L.trust(MAX, {}), 1)
+        self.assertEqual(self.L.trust(MAX, {"id": "77", "kind": "channel"}), -1, "−реп сильнее")
+        self.assertEqual(self.L.trust(MAX, {"name": "скрытый отправитель"}), 1)
+        self.assertEqual(self.L.trust({}, {"name": "скрытый отправитель"}), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
