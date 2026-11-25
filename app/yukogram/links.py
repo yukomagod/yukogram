@@ -12,7 +12,7 @@ check() смотрит только на сам адрес: подделки п�
   (`ok.ru.login.site`, `vk.com.pay.site`);
 - слово бренда в чужом адресе («steamdb.info») само по себе — только «warn»: так живут и честные сайты. «danger» — если
   рядом «фишинговое» слово (login, gift, bonus, dostavka…) или в чужом адресе целиком записан официальный домен
-  бренда (`telegram.org.verify-login.site`). Слово ищем целым между «-»/«_» и внутри метки (от 5 букв);
+  бренда (`telegram.org.verify-login.site`). Слово ищем целым между «-»/«_» и в начале слитной метки (от 5 букв: «steamdb», но не «mysteamy»);
 - «почти такое же»: подмены rn→m, 0→o, 1→l/i, vv→w, а для слов от 6 букв ещё одна опечатка (Дамерау–Левенштейн ≤ 1).
   Пятибуквенные (avito, tbank) — только по подменам: «apply» не должен быть похож на «apple».
 """
@@ -34,26 +34,28 @@ BRANDS: list[tuple[str, tuple[str, ...]]] = [
     ("Госуслуги", ("gosuslugi.ru", "госуслуги.рф")),
     ("ВКонтакте", ("vk.com", "vk.ru", "vk.me", "vk.cc", "vkontakte.ru")),
     ("Яндекс", ("yandex.ru", "ya.ru", "yandex.com", "yandex.net", "yandex.kz", "yandex.by", "yandex.ua", "ya.cc", "yandexcloud.net", "yastatic.net")),
-    ("Ozon", ("ozon.ru", "ozon.by", "ozon.kz", "ozon.com")),
+    ("Ozon", ("ozon.ru", "ozon.by", "ozon.kz", "ozon.com", "ozon.travel", "ozon.bank")),
     ("Wildberries", ("wildberries.ru", "wb.ru", "wildberries.by", "wildberries.kz")),
     ("Авито", ("avito.ru", "avito.st")),
     ("Steam", ("steampowered.com", "steamcommunity.com", "steamstatic.com", "steamgames.com")),
-    ("Discord", ("discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media")),
+    ("Discord", ("discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media", "discordstatic.com")),
     ("Roblox", ("roblox.com",)),
     ("Mail.ru", ("mail.ru",)),
     ("Одноклассники", ("ok.ru", "odnoklassniki.ru")),
-    ("Google", ("google.com", "google.ru", "gmail.com")),
-    ("YouTube", ("youtube.com", "youtu.be")),
-    ("Microsoft", ("microsoft.com", "live.com", "outlook.com")),
+    ("Google", ("google.com", "google.ru", "gmail.com", "googleapis.com", "googleusercontent.com", "gstatic.com",
+                "googletagmanager.com", "google-analytics.com", "googlevideo.com", "google.de")),
+    ("YouTube", ("youtube.com", "youtu.be", "youtube-nocookie.com", "ytimg.com")),
+    ("Microsoft", ("microsoft.com", "live.com", "outlook.com", "microsoftonline.com", "windows.net", "azure.com",
+                  "office.com", "bing.com", "msn.com")),
     ("WhatsApp", ("whatsapp.com", "whatsapp.net", "wa.me")),
-    ("Instagram", ("instagram.com",)),
-    ("Facebook", ("facebook.com", "fb.com")),
+    ("Instagram", ("instagram.com", "cdninstagram.com")),
+    ("Facebook", ("facebook.com", "fb.com", "facebook.net", "fbcdn.net")),
     ("TikTok", ("tiktok.com",)),
-    ("PayPal", ("paypal.com",)),
+    ("PayPal", ("paypal.com", "paypalobjects.com")),
     ("Binance", ("binance.com",)),
-    ("Amazon", ("amazon.com",)),
+    ("Amazon", ("amazon.com", "amazonaws.com", "amazon.de", "amazon.co.uk", "ssl-images-amazon.com")),
     ("Netflix", ("netflix.com",)),
-    ("GitHub", ("github.com", "githubusercontent.com")),
+    ("GitHub", ("github.com", "githubusercontent.com", "github.io")),
     ("Альфа-Банк", ("alfabank.ru",)),
     ("ВТБ", ("vtb.ru",)),
     ("Райффайзен", ("raiffeisen.ru",)),
@@ -88,7 +90,8 @@ _SECOND_LEVEL = frozenset({
     "com.cn", "co.in", "co.nz", "co.za", "com.mx", "com.ar", "com.sg", "com.hk", "com.tw", "gov.ru",
 })
 # Слишком обычные слова: ищем бренд по ним только целым адресом
-_COMMON_WORDS = frozenset({"mail", "telegra"})
+_COMMON_WORDS = frozenset({"mail", "telegra", "live", "windows", "azure", "office", "bing", "msn", "gstatic", "ytimg",
+                           "fbcdn"})
 # Слова, которые «почти такие же» у честных сайтов (poshta.ua): только точные подмены
 _NO_TYPO = frozenset({"pochta"})
 # Слова-приманки: вместе со словом бренда в чужом адресе — уже подделка
@@ -156,7 +159,7 @@ for _i, (_name, _doms) in enumerate(BRANDS):
     for _d in _doms:
         _OFFICIAL[_d] = _i
         _w = site_of(_d).split(".")[0]
-        if len(_w) >= 4 and _w not in _COMMON_WORDS:
+        if len(_w) >= 4 and "-" not in _w and _w not in _COMMON_WORDS:
             _WORDS[_w] = _i
 for _w, _n in _EXTRA_WORDS.items():
     _WORDS[_w] = next(i for i, b in enumerate(BRANDS) if b[0] == _n)
@@ -249,9 +252,9 @@ def _brand_in_host(uhost: str):
                     for w in _BY_LEN.get(n, ()):
                         if len(w) >= 6 and w not in _NO_TYPO and _dl(v, w) <= 1:
                             return _WORDS[w], "lookalike", w
-    for lab in body:  # слово бренда внутри слитной метки (steamdb, telegramchannels)
+    for lab in body:  # слово бренда в начале слитной метки (steamdb, telegramchannels)
         for w, i in _WORDS.items():
-            if len(w) >= 5 and w in lab:
+            if len(w) >= 5 and lab.startswith(w):
                 return i, "word", w
     return None
 

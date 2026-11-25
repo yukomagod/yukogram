@@ -41,7 +41,13 @@ class LinksTest(unittest.TestCase):
 
     def test_ordinary_sites_are_not_flagged(self):
         for u in ("https://example.com/a", "https://mail-server.ru", "https://okna.ru", "https://vkusno.ru",
-                  "https://apply.com", "https://yandexcloud.net/x", "https://кофе.рф", "ftp://x.ru", "https://ya.cc"):
+                  "https://apply.com", "https://yandexcloud.net/x",
+                  "https://amazonaws.com", "https://bucket.s3.amazonaws.com/f", "https://googleapis.com",
+                  "https://fonts.googleapis.com/css", "https://lh3.googleusercontent.com/a", "https://fonts.gstatic.com",
+                  "https://googletagmanager.com/gtm.js", "https://google-analytics.com", "https://user.github.io",
+                  "https://microsoftonline.com", "https://login.microsoftonline.com", "https://cdninstagram.com",
+                  "https://paypalobjects.com", "https://youtube-nocookie.com", "https://i.ytimg.com", "https://facebook.net",
+                  "https://static.xx.fbcdn.net", "https://ozon.travel", "https://live-stream.ru", "https://кофе.рф", "ftp://x.ru", "https://ya.cc"):
             self.assertIn(self.level(u), ("", "info"), u)
 
     def test_cyrillic_domains(self):
