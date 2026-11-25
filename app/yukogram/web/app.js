@@ -164,6 +164,7 @@ async function api(path, body, opt = {}) {
     init.body = opt.raw;
     init.headers['Content-Type'] = 'application/octet-stream';
     init.headers['X-Filename'] = enc(opt.filename || 'file');
+    if (opt.mime) init.headers['X-Mime'] = opt.mime;
   } else if (body !== undefined) {
     init.method = 'POST';
     init.body = JSON.stringify(body);
@@ -227,6 +228,8 @@ function onEvent(ev) {
     case 'state': setState(ev.state); break;
     case 'tg': onTg(ev.status); break;
     case 'message': onMessage(ev); break;
+    case 'upload': S.sending[ev.chat_id] = ev; if (ev.chat_id === S.cur) renderCbar(); break;
+    case 'upload_done': onUploadDone(ev); break;
     case 'live': onLive(ev); break;
     case 'job_done': onJobDone(ev); break;
     case 'notify': onNotify(ev); break;
@@ -1310,6 +1313,8 @@ const ghostText = () => {
 };
 
 async function openChat(id) {
+  if (S.sendSheet && S.sendSheet.cid !== id) closeSendSheet();
+  if (S.rec && S.rec.cid !== id) cancelRecording();
   S.cur = id;
   S.view = null;
   S.editing = null;
@@ -1381,10 +1386,13 @@ function renderChat() {
     <div class="composer">
       <div class="cbar" id="cbar"></div>
       <div class="composer-main">
+        <button class="cbtn" data-act="attach" title="Прикрепить фото, видео или файл (можно и перетащить в чат или вставить Ctrl+V)" aria-label="Прикрепить файл">${ICON.clip}</button>
+        <input type="file" id="attach-in" multiple hidden>
         <textarea id="compose" rows="1" aria-label="Сообщение или смысл ответа" placeholder="${S.state.settings.ui_enter === 'send' ? 'Сообщение' : 'Сообщение — или смысл ответа для Yukogram'}"></textarea>
         <button class="cbtn" data-act="sched-open" title="Отправить позже: сообщение уйдёт в нужное время — его отправит сам Telegram" aria-label="Отправить позже">${ICON.clock}</button>
         <button class="cbtn dbl" data-act="suggest-hint" title="Yukogram предложит ответ твоими словами${S.state.settings.ui_enter === 'send' ? ' (Ctrl+Enter)' : ' (Enter)'}" aria-label="Предложить ответ">${ICON.spark}</button>
         <button class="cbtn send" data-act="send-raw" title="Отправить как есть${S.state.settings.ui_enter === 'send' ? ' (Enter)' : ' (Ctrl+Enter)'}" aria-label="Отправить как есть">${ICON.send}</button>
+        <button class="cbtn mic" data-act="voice-start" title="Записать голосовое" aria-label="Записать голосовое" hidden>${ICON.mic}</button>
       </div>
       <div class="composer-row">
         ${c.kind === 'group' ? '<span class="to-pick" id="to-pick"></span>' : `<span class="kbd-hint">${S.state.settings.ui_enter === 'send' ? 'Enter — отправить как есть, Ctrl+Enter — Yukogram сформулирует' : 'Enter — Yukogram сформулирует твоими словами, Ctrl+Enter — отправить как есть'}</span>`}
@@ -1422,6 +1430,8 @@ function renderChat() {
   renderMsgs();
   renderPerson();
   renderCbar();
+  syncSendMic();
+  renderRecBar();
 }
 
 // Группа: кому отвечать. Участники — по последним сообщениям; выбранный человек тот же, что и в личке.
@@ -1458,6 +1468,345 @@ function renderReplyTo() {
 }
 
 const replyToNow = () => (S.view?.chat?.kind === 'group' && S.replyTo[S.cur] ? +S.replyTo[S.cur] : null);
+
+// ------------------------------------------------------------------ отправка фото, видео и файлов
+
+Object.assign(ICON, {
+  clip: '<svg viewBox="0 0 24 24"><path d="M20 11.5l-7.8 7.8a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>',
+});
+S.sending = {};      // чат → ход отправки {job, done, total, n, of}
+S.sendSheet = null;  // окно «Отправить N файлов»: {cid, items: [{id, file, url}], compress, caption, busy}
+
+const isPic = (f) => /^image\/(jpeg|png|webp)$/i.test(f.type || '');
+const isVid = (f) => /^video\//i.test(f.type || '') || /\.(mp4|m4v|mov|webm|mkv)$/i.test(f.name || '');
+const isAud = (f) => /^audio\//i.test(f.type || '');
+const isVisual = (f) => isPic(f) || isVid(f);
+
+function compressPref() { try { return localStorage.getItem('yk-compress') !== '0'; } catch (e) { return true; } }
+function saveCompressPref(v) { try { localStorage.setItem('yk-compress', v ? '1' : '0'); } catch (e) { /* без памяти окна — не страшно */ } }
+
+function canSendHere() {
+  const c = S.view?.chat;
+  return !!(S.cur && c && c.joined !== false && c.can_post !== false);
+}
+
+function openSendSheet(files) {
+  files = [...(files || [])].filter((f) => f && f.size !== undefined);
+  if (!files.length || !S.cur) return;
+  if (!canSendHere()) { toast('В этот чат писать нельзя', 'err'); return; }
+  const same = S.sendSheet && S.sendSheet.cid === S.cur;
+  const items = (same ? S.sendSheet.items : []).concat(files.map((f) => ({
+    id: Math.random().toString(36).slice(2, 10), file: f, url: isVisual(f) ? URL.createObjectURL(f) : '' })));
+  if (items.length > 100) toast('За раз — не больше 100 файлов', 'err');
+  S.sendSheet = { cid: S.cur, items: items.slice(0, 100), compress: same ? S.sendSheet.compress : compressPref(),
+    caption: same ? S.sendSheet.caption : ($('#compose')?.value || ''), busy: '' };
+  renderSendSheet();
+}
+
+function closeSendSheet() {
+  const s = S.sendSheet;
+  if (s) s.items.forEach((x) => x.url && URL.revokeObjectURL(x.url));
+  S.sendSheet = null;
+  closeModal($('#sendmodal'));
+}
+
+function sheetTitle(items) {
+  const n = items.length;
+  if (items.every((x) => isPic(x.file))) return `Отправить ${n} фото`;
+  if (items.every((x) => isVid(x.file))) return `Отправить ${n} видео`;
+  return `Отправить ${n} ${plural(n, 'файл', 'файла', 'файлов')}`;
+}
+
+function renderSendSheet() {
+  const s = S.sendSheet;
+  if (!s) return;
+  const m = modalHost('sendmodal');
+  const vis = s.items.filter((x) => isVisual(x.file));
+  const rest = s.items.filter((x) => !isVisual(x.file));
+  const tile = (x) => `<div class="sheet-tile">${isPic(x.file)
+    ? `<img src="${x.url}" alt="">`
+    : `<video src="${x.url}" muted preload="metadata"></video><span class="sheet-badge">видео</span>`}
+    <button class="sheet-x" data-act="sheet-rm" data-id="${x.id}" title="Убрать" aria-label="Убрать">${ICON.close}</button></div>`;
+  const row = (x) => `<div class="sheet-file">${ICON.file}<span class="sheet-fname">${esc(x.file.name || 'файл')}</span>
+    <span class="muted">${esc(fmtSize(x.file.size))}</span>
+    <button class="iconbtn" data-act="sheet-rm" data-id="${x.id}" title="Убрать" aria-label="Убрать">${ICON.close}</button></div>`;
+  m.innerHTML = `<div class="sm-back" data-act="sheet-close"></div>
+    <div class="sm-panel send-panel" role="dialog" aria-label="${esc(sheetTitle(s.items))}">
+      <header class="sm-head"><b>${esc(sheetTitle(s.items))}</b><span class="spacer"></span>
+        <button class="iconbtn" data-act="sheet-close" aria-label="Закрыть">${ICON.close}</button></header>
+      <div class="sheet-body">
+        ${vis.length ? `<div class="sheet-grid">${vis.map(tile).join('')}</div>` : ''}
+        ${rest.length ? `<div class="sheet-files">${rest.map(row).join('')}</div>` : ''}
+        ${vis.length ? `<label class="sheet-opt"><input type="checkbox" id="sheet-compress" ${s.compress ? 'checked' : ''}>
+          <span>Сжать фото и видео<em>${s.compress ? 'уйдут как в галерее, альбомом' : 'уйдут файлами, без потери качества'}</em></span></label>` : ''}
+        <textarea class="inp sheet-cap" id="sheet-cap" rows="2" placeholder="Подпись (необязательно)" aria-label="Подпись">${esc(s.caption)}</textarea>
+      </div>
+      <footer class="sheet-foot"><span class="muted" id="sheet-busy">${esc(s.busy)}</span><span class="spacer"></span>
+        <button class="btn ghost" data-act="sheet-close">Отмена</button>
+        <button class="btn primary" data-act="sheet-send" ${s.busy ? 'disabled' : ''}>${ICON.send}<span>Отправить</span></button></footer>
+    </div>`;
+  const cap = $('#sheet-cap');
+  if (cap && !s.busy) { cap.focus(); cap.setSelectionRange(cap.value.length, cap.value.length); }
+}
+
+function sheetBusy(text) {
+  if (!S.sendSheet) return;
+  S.sendSheet.busy = text;
+  const b = $('#sheet-busy');
+  if (b) b.textContent = text;
+  $$('#sendmodal [data-act="sheet-send"]').forEach((x) => { x.disabled = !!text; });
+}
+
+// Сведения о видео для Telegram: размер кадра, длительность и обложка (кадр на 10%, не дальше 1 с)
+function videoMeta(file) {
+  return new Promise((resolve) => {
+    const v = document.createElement('video');
+    const url = URL.createObjectURL(file);
+    let done = false;
+    const finish = (r) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      v.removeAttribute('src');
+      v.load();
+      URL.revokeObjectURL(url);
+      resolve(r);
+    };
+    const timer = setTimeout(() => finish({}), 5000);
+    v.muted = true;
+    v.preload = 'auto';
+    v.onloadedmetadata = () => {
+      const d = Number.isFinite(v.duration) ? v.duration : 0;
+      v.currentTime = Math.max(0.001, Math.min(1, d * 0.1));
+    };
+    v.onseeked = () => {
+      const w = v.videoWidth, h = v.videoHeight, dur = Number.isFinite(v.duration) ? v.duration : 0;
+      if (!w || !h) { finish({ dur }); return; }
+      const k = Math.min(1, 320 / Math.max(w, h));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(w * k));
+      c.height = Math.max(1, Math.round(h * k));
+      try { c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); } catch (e) { finish({ w, h, dur }); return; }
+      c.toBlob((b) => finish({ w, h, dur, thumb: b }), 'image/jpeg', 0.82);
+    };
+    v.onerror = () => finish({});
+    v.src = url;
+  });
+}
+
+function audioMeta(file) {
+  return new Promise((resolve) => {
+    const a = document.createElement('audio');
+    const url = URL.createObjectURL(file);
+    let done = false;
+    const finish = (r) => { if (done) return; done = true; clearTimeout(timer); URL.revokeObjectURL(url); resolve(r); };
+    const timer = setTimeout(() => finish({}), 5000);
+    a.preload = 'metadata';
+    a.onloadedmetadata = () => finish({ dur: Number.isFinite(a.duration) ? a.duration : 0 });
+    a.onerror = () => finish({});
+    a.src = url;
+  });
+}
+
+// Файл (или запись) — на свой сервер, во временную папку: {id, name, mime, size}
+function uploadBlob(cid, blob, name, mime) {
+  return api(`/api/chats/${enc(cid)}/upload`, undefined, { raw: blob, filename: name || 'файл', mime: mime || blob.type || '' });
+}
+
+async function sheetSend() {
+  const s = S.sendSheet;
+  if (!s || s.busy || !s.items.length) return;
+  const cid = s.cid, items = [], n = s.items.length;
+  const compress = s.compress && s.items.some((x) => isVisual(x.file));
+  try {
+    for (let i = 0; i < n; i++) {
+      const f = s.items[i].file;
+      sheetBusy(n > 1 ? `Готовлю ${i + 1} из ${n}…` : 'Готовлю…');
+      const meta = isVid(f) ? await videoMeta(f) : isAud(f) ? await audioMeta(f) : {};
+      const up = await uploadBlob(cid, f, f.name, f.type);
+      const item = { id: up.id };
+      if (meta.w && meta.h) { item.w = meta.w; item.h = meta.h; }
+      if (meta.dur) item.dur = meta.dur;
+      if (meta.thumb) item.thumb = (await uploadBlob(cid, meta.thumb, 'обложка.jpg', 'image/jpeg')).id;
+      items.push(item);
+      if (S.sendSheet !== s) return; // окно закрыли, пока готовилось
+    }
+    await api(`/api/chats/${enc(cid)}/send_files`, { items, caption: s.caption.trim(), compress, reply_to: replyToNow() });
+  } catch (e) {
+    sheetBusy('');
+    toast(e.message, 'err');
+    return;
+  }
+  if (s.items.some((x) => isVisual(x.file))) saveCompressPref(s.compress);
+  closeSendSheet();
+  const ta = $('#compose');
+  if (ta && S.cur === cid) { ta.value = ''; autoGrow(ta); if (typeof syncSendMic === 'function') syncSendMic(); }
+}
+
+function sendingHtml(sd) {
+  if (!sd) return '';
+  const pct = sd.total ? Math.min(100, Math.round((sd.done / sd.total) * 100)) : 0;
+  const what = sd.of > 1 ? `Отправляю ${Math.min(sd.n || 1, sd.of)} из ${sd.of}` : 'Отправляю';
+  return `<div class="cbar-row sendrow">${ICON.clip}<span>${what} · ${pct}%</span>
+    <span class="sendbar" aria-hidden="true"><i style="width:${pct}%"></i></span>
+    <button class="btn small ghost" data-act="send-cancel">Отменить</button></div>`;
+}
+
+function onUploadDone(ev) {
+  delete S.sending[ev.chat_id];
+  if (ev.chat_id === S.cur) renderCbar();
+  if (ev.cancelled) toast('Отправка отменена');
+  else if (!ev.ok) toast(ev.error || 'Не получилось отправить', 'err');
+  else if (ev.error) toast(ev.error, 'err');
+}
+
+// ------------------------------------------------------------------ голосовые
+
+Object.assign(ICON, {
+  mic: '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M9 21h6"/></svg>',
+});
+S.rec = null;            // запись: {cid, reply, stream, recorder, chunks, mime, t0, levels, ctx, analyser, buf, timer}
+const REC_MAX = 30 * 60; // сек — дальше запись останавливается и ждёт «отправить» или «удалить»
+
+// Пока поле пустое — на месте «отправить» микрофон (как в Telegram)
+function syncSendMic() {
+  const ta = $('#compose'), send = $('#chat .composer-main .cbtn.send'), mic = $('#chat .composer-main .cbtn.mic');
+  if (!ta || !send || !mic) return;
+  const empty = !ta.value.trim();
+  if (send.hidden !== empty) send.hidden = empty;
+  if (mic.hidden !== !empty) mic.hidden = !empty;
+}
+
+function micError(e) {
+  const n = e && e.name;
+  if (n === 'NotAllowedError' || n === 'SecurityError') return 'Нет доступа к микрофону: разреши его в окошке Yukogram или в Параметры Windows → Конфиденциальность → Микрофон';
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'Не нашёл микрофон — подключи его и попробуй снова';
+  if (n === 'NotReadableError') return 'Микрофон занят другой программой — закрой её и попробуй снова';
+  return 'Не получилось начать запись: ' + ((e && e.message) || n || 'неизвестная ошибка');
+}
+
+async function startRecording() {
+  if (S.rec || S.recStarting) return;
+  if (!canSendHere()) { toast('В этот чат писать нельзя', 'err'); return; }
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') { toast('Это окно не умеет записывать звук', 'err'); return; }
+  const cid = S.cur, reply = replyToNow();
+  S.recStarting = true;
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch (e) { S.recStarting = false; toast(micError(e), 'err'); return; }
+  S.recStarting = false;
+  if (S.cur !== cid) { stream.getTracks().forEach((t) => t.stop()); return; } // пока спрашивали микрофон, открыли другой чат
+  const mime = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
+  let recorder;
+  try { recorder = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 48000 } : undefined); }
+  catch (e) { stream.getTracks().forEach((t) => t.stop()); toast(micError(e), 'err'); return; }
+  const ctx = new AudioContext();
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 1024;
+  ctx.createMediaStreamSource(stream).connect(analyser);
+  const rec = { cid, reply, stream, recorder, chunks: [], mime: recorder.mimeType || mime, t0: performance.now(), levels: [],
+    ctx, analyser, buf: new Float32Array(analyser.fftSize), stopped: false, limit: false };
+  recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size) rec.chunks.push(ev.data); };
+  recorder.start(1000);
+  rec.timer = setInterval(() => recTick(rec), 50);
+  S.rec = rec;
+  renderRecBar();
+}
+
+const recSecs = (rec) => ((rec.stopAt || performance.now()) - rec.t0) / 1000;
+
+function recTick(rec) {
+  if (rec !== S.rec || rec.stopped) return;
+  rec.analyser.getFloatTimeDomainData(rec.buf);
+  let peak = 0;
+  for (const v of rec.buf) { const a = Math.abs(v); if (a > peak) peak = a; }
+  rec.levels.push(Math.min(1, peak));
+  if (recSecs(rec) >= REC_MAX) { rec.limit = true; stopRecorder(rec); }
+  updRecBar(rec);
+}
+
+function stopRecorder(rec) {
+  if (rec.done) return rec.done;
+  rec.stopped = true;
+  rec.stopAt = performance.now();
+  clearInterval(rec.timer);
+  rec.done = new Promise((resolve) => {
+    if (rec.recorder.state === 'inactive') { resolve(); return; }
+    rec.recorder.onstop = () => resolve();
+    try { rec.recorder.stop(); } catch (e) { resolve(); }
+  });
+  return rec.done;
+}
+
+function releaseRec(rec) {
+  rec.stream.getTracks().forEach((t) => t.stop());
+  rec.ctx.close().catch(() => {});
+}
+
+async function cancelRecording() {
+  const rec = S.rec;
+  if (!rec) return;
+  S.rec = null;
+  renderRecBar();
+  await stopRecorder(rec);
+  releaseRec(rec);
+}
+
+// Остаток записи в Telegram: прорежённая громкость (для волны) и длительность — серверу
+const thinOut = (a, max) => (a.length <= max ? a : Array.from({ length: max }, (_, i) => a[Math.floor((i * a.length) / max)]));
+
+async function sendRecording() {
+  const rec = S.rec;
+  if (!rec || rec.sending) return;
+  rec.sending = true;
+  S.rec = null;
+  renderRecBar();
+  await stopRecorder(rec);
+  releaseRec(rec);
+  const secs = recSecs(rec);
+  if (secs < 1 || !rec.chunks.length) { toast('Слишком короткое голосовое', 'err'); return; }
+  const type = rec.mime || rec.chunks[0].type || 'audio/webm';
+  const blob = new Blob(rec.chunks, { type });
+  try {
+    const up = await uploadBlob(rec.cid, blob, /ogg/i.test(type) ? 'voice.ogg' : 'voice.webm', type.split(';')[0]);
+    await api(`/api/chats/${enc(rec.cid)}/send_voice`, { id: up.id, levels: thinOut(rec.levels, 3000),
+      dur: Math.round(secs * 100) / 100, reply_to: rec.reply });
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+function renderRecBar() {
+  const comp = $('#chat .composer');
+  if (!comp) return;
+  const rec = S.rec && S.rec.cid === S.cur ? S.rec : null;
+  comp.classList.toggle('recording', !!rec);
+  let bar = $('#recbar');
+  if (!rec) { bar?.remove(); return; }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'recbar';
+    bar.className = 'recbar';
+    comp.querySelector('.composer-main')?.before(bar);
+  }
+  bar.innerHTML = `<span class="rec-dot" aria-hidden="true"></span><b class="rec-time" id="rec-time">0:00</b>
+    <span class="rec-wave" id="rec-wave" aria-hidden="true"></span><span class="rec-note" id="rec-note"></span>
+    <button class="cbtn" data-act="voice-cancel" title="Удалить запись (Esc)" aria-label="Удалить запись">${ICON.trash}</button>
+    <button class="cbtn send" data-act="voice-send" title="Отправить голосовое" aria-label="Отправить голосовое">${ICON.send}</button>`;
+  updRecBar(rec);
+}
+
+function updRecBar(rec) {
+  const t = $('#rec-time');
+  if (!t) return;
+  const s = Math.floor(recSecs(rec));
+  t.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  const w = $('#rec-wave');
+  if (w) w.innerHTML = rec.levels.slice(-60).map((v) => `<i style="height:${Math.max(10, Math.round(v * 100))}%"></i>`).join('');
+  const n = $('#rec-note');
+  if (n) n.textContent = rec.limit ? 'Не длиннее 30 минут — отправь или удали' : '';
+  $('#recbar')?.classList.toggle('stopped', rec.stopped);
+}
 
 function modeHint(mode, tone) {
   const s = S.state.settings;
@@ -2539,7 +2888,7 @@ function renderCbar() {
       <button class="btn small ghost" data-act="shot">Отмена</button></div>`;
     return;
   }
-  let h = '';
+  let h = sendingHtml(S.sending[S.cur]);
   if (S.schedOpen) {
     h += `<div class="cbar-row sched">${ICON.clock}<span>Отправить позже — текст из поля:</span>
       <button class="chip" data-act="sched-at" data-v="60">через час</button>
@@ -3911,6 +4260,29 @@ const ACT = {
   jfilter: (a) => { S.jfilter = a.dataset.v; $$('#jfilter button').forEach((b) => b.classList.toggle('on', b === a)); renderJournalList(); },
 };
 
+// Отправка вложений
+Object.assign(ACT, {
+  attach: () => {
+    if (!canSendHere()) { toast('В этот чат писать нельзя', 'err'); return; }
+    $('#attach-in')?.click();
+  },
+  'sheet-close': () => closeSendSheet(),
+  'sheet-rm': (a) => {
+    const s = S.sendSheet;
+    if (!s || s.busy) return;
+    const x = s.items.find((i) => i.id === a.dataset.id);
+    if (x?.url) URL.revokeObjectURL(x.url);
+    s.items = s.items.filter((i) => i.id !== a.dataset.id);
+    if (s.items.length) renderSendSheet();
+    else closeSendSheet();
+  },
+  'sheet-send': () => sheetSend(),
+  'send-cancel': () => run(() => api(`/api/chats/${enc(S.cur)}/send_cancel`, {})),
+  'voice-start': () => startRecording(),
+  'voice-cancel': () => cancelRecording(),
+  'voice-send': () => sendRecording(),
+});
+
 document.addEventListener('click', (e) => {
   if (S.shot) {  // скриншот: щелчок по сообщению — выбрать / снять
     const b = e.target.closest('#msgs .b[data-mid]');
@@ -4058,18 +4430,51 @@ document.addEventListener('dragover', (e) => {
   if (d) { e.preventDefault(); d.classList.add('over'); }
 });
 document.addEventListener('dragleave', (e) => { e.target.closest?.('#drop')?.classList.remove('over'); });
-// Файл перетащили в окно (не в поле загрузки стиля) — проверить его на вирусы
+// Файл перетащили в окно (не в поле загрузки стиля): на открытый чат — отправить туда, иначе — проверить на вирусы
+const dropToChat = (e) => !!e.target.closest?.('#chat') && canSendHere();
 document.addEventListener('dragover', (e) => {
   if (e.target.closest?.('#drop') || ![...(e.dataTransfer?.types || [])].includes('Files')) return;
   e.preventDefault();
-  document.body.classList.add('fc-dragging');
+  const toChat = dropToChat(e);
+  document.body.classList.toggle('send-dragging', toChat);
+  document.body.classList.toggle('fc-dragging', !toChat);
 });
-document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('fc-dragging'); });
+document.addEventListener('dragleave', (e) => {
+  if (!e.relatedTarget) document.body.classList.remove('fc-dragging', 'send-dragging');
+});
 document.addEventListener('drop', (e) => {
-  document.body.classList.remove('fc-dragging');
+  document.body.classList.remove('fc-dragging', 'send-dragging');
   if (e.target.closest?.('#drop') || !e.dataTransfer?.files?.length) return;
   e.preventDefault();
-  fcCheckFiles([...e.dataTransfer.files]);
+  if (dropToChat(e)) openSendSheet([...e.dataTransfer.files]);
+  else fcCheckFiles([...e.dataTransfer.files]);
+});
+// Окно «Отправить N файлов»: выбор файлов, «сжать», подпись, Enter и Esc; картинка из буфера — Ctrl+V в поле
+document.addEventListener('change', (e) => {
+  const t = e.target;
+  if (t.id === 'attach-in') { const files = [...(t.files || [])]; t.value = ''; openSendSheet(files); }
+  else if (t.id === 'sheet-compress' && S.sendSheet) { S.sendSheet.compress = t.checked; renderSendSheet(); }
+});
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'sheet-cap' && S.sendSheet) S.sendSheet.caption = e.target.value;
+  else if (e.target.id === 'compose') syncSendMic();
+});
+setInterval(syncSendMic, 400); // поле меняют и подсказки, и отправка — проверяем и так
+window.addEventListener('beforeunload', () => { if (S.rec) releaseRec(S.rec); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && S.rec) { e.preventDefault(); e.stopPropagation(); cancelRecording(); return; }
+  if (!S.sendSheet || !$('#sendmodal')) return;
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSendSheet(); }
+  else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.id === 'sheet-cap') {
+    e.preventDefault(); e.stopPropagation(); sheetSend();
+  }
+}, true);
+document.addEventListener('paste', (e) => {
+  if (e.target.id !== 'compose') return;
+  const files = [...(e.clipboardData?.files || [])];
+  if (!files.length) return;
+  e.preventDefault();
+  openSendSheet(files);
 });
 document.addEventListener('drop', (e) => {
   const d = e.target.closest?.('#drop');

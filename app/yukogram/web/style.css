@@ -1374,3 +1374,44 @@ body.fc-dragging::after { content: "Отпусти — проверю файл �
 .arch-li .fmeta { flex: 1; min-width: 0; }
 .arch-li:hover { background: color-mix(in srgb, var(--double) 6%, transparent); }
 .arch-row.off { opacity: .55; }
+
+/* ---------------------------------------------------------------- отправка фото, видео и файлов */
+body.send-dragging::after { content: "Отпусти — отправлю в этот чат"; position: fixed; inset: 14px; z-index: 90; pointer-events: none; display: grid; place-items: center;
+  border: 3px dashed var(--double); border-radius: 24px; background: color-mix(in srgb, var(--panel) 72%, transparent); backdrop-filter: blur(4px);
+  font: 600 22px var(--display); color: var(--double); animation: fade .2s ease-out; }
+.send-panel { width: min(520px, calc(100vw - 32px)); height: auto; max-height: min(calc(100vh / var(--zoom, 1) - 48px), 760px); }
+.sheet-body { padding: 0 18px 4px; overflow: auto; display: grid; gap: 12px; }
+.sheet-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; }
+.sheet-tile { position: relative; aspect-ratio: 1; border-radius: 10px; overflow: hidden; background: var(--panel-2); }
+.sheet-tile img, .sheet-tile video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.sheet-badge { position: absolute; left: 6px; bottom: 6px; font-size: 11px; font-weight: 600; color: #fff; background: rgba(0, 0, 0, .55); padding: 1px 7px; border-radius: 9px; }
+.sheet-x { position: absolute; top: 5px; right: 5px; width: 26px; height: 26px; border-radius: 50%; border: 0; display: grid; place-items: center; cursor: pointer;
+  background: rgba(0, 0, 0, .55); color: #fff; padding: 0; }
+.sheet-x svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; }
+.sheet-x:hover { background: rgba(0, 0, 0, .75); }
+.sheet-files { display: grid; gap: 4px; }
+.sheet-file { display: flex; align-items: center; gap: 10px; padding: 6px 4px 6px 10px; border-radius: 10px; background: var(--panel-2); min-width: 0; }
+.sheet-file > svg { width: 22px; height: 22px; flex: none; fill: none; stroke: var(--double); stroke-width: 1.7; stroke-linejoin: round; }
+.sheet-fname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet-opt { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.sheet-opt input { margin-top: 3px; accent-color: var(--double); }
+.sheet-opt span { display: grid; gap: 1px; }
+.sheet-opt em { font-style: normal; font-size: 12.5px; color: var(--muted); }
+.sheet-cap { width: 100%; resize: vertical; min-height: 44px; max-height: 200px; }
+.sheet-foot { display: flex; align-items: center; gap: 8px; padding: 12px 18px 16px; flex-wrap: wrap; }
+.sheet-foot .btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linejoin: round; vertical-align: -3px; margin-right: 6px; }
+.sendrow .sendbar { flex: 1; min-width: 60px; max-width: 220px; height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
+.sendrow .sendbar i { display: block; height: 100%; background: var(--double); border-radius: 3px; transition: width .25s ease-out; }
+
+/* ---------------------------------------------------------------- голосовые */
+.cbtn[hidden] { display: none; }
+.composer.recording .composer-main { display: none; }
+.recbar { display: flex; align-items: center; gap: 10px; min-height: 42px; padding-left: 10px; }
+.rec-dot { width: 11px; height: 11px; border-radius: 50%; background: var(--red); flex: none; animation: recblink 1s ease-in-out infinite; }
+.recbar.stopped .rec-dot { animation: none; opacity: .4; }
+.rec-time { font-variant-numeric: tabular-nums; min-width: 42px; }
+.rec-wave { flex: 1; min-width: 0; height: 30px; display: flex; align-items: center; justify-content: flex-end; gap: 2px; overflow: hidden; }
+.rec-wave i { flex: none; width: 3px; border-radius: 2px; background: var(--double); }
+.rec-note { font-size: 12.5px; color: var(--amber); }
+.recbar .cbtn.send { background: var(--double); color: #fff; }
+@keyframes recblink { 50% { opacity: .25; } }
