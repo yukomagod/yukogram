@@ -487,6 +487,7 @@ function renderDrawer() {
         <b>${esc(st.demo ? 'Демо-режим' : (me.name || 'Telegram не подключён'))}</b>
         <span>${esc(me.username ? '@' + me.username : st.tg.phone || '')}</span></div>
       <div class="dr-pills">${statusPills().map((p) => `<a class="pill ${p[0]}" href="${p[2]}"><i></i>${esc(p[1])}</a>`).join('')}</div>
+      <button class="dr-item" data-act="me-open">${ICON.me}<span>Мой профиль</span></button>
       <button class="dr-item" data-act="toggle-pause">${ICON.spark}<span>Авто-ответы</span><span class="mini-sw ${paused ? '' : 'on'}"></span></button>
       <button class="dr-item" data-act="night">${ICON.moon}<span>Ночной режим</span><span class="mini-sw ${darkNow() ? 'on' : ''}"></span></button>
       <button class="dr-item" data-act="toggle-set" data-k="ghost">${ICON.ghost}<span>Режим призрака</span><span class="mini-sw ${st.settings.ghost ? 'on' : ''}"></span></button>
@@ -3729,6 +3730,243 @@ function contactBtn(p) {
     : `<button class="btn" data-act="contact-add" ${at}>Добавить в контакты</button>`;
 }
 
+// «Мой профиль» и «Конфиденциальность»
+const PRIV_NAMES = { all: 'Все', contacts: 'Мои контакты', nobody: 'Никто' };
+const PRIV_ROWS = {
+  last_seen: ['Кто видит, когда я был(а) в сети', 'Скроешь от кого-то — и сам не увидишь, когда он был в сети.'],
+  phone: ['Кто видит мой номер телефона', 'Те, у кого твой номер записан в контактах, видят его всегда.'],
+  photo: ['Кто видит моё фото профиля', ''],
+  forwards: ['Кто может переслать моё сообщение со ссылкой на меня', 'У остальных в пересланном сообщении будет только имя, без ссылки на профиль.'],
+  calls: ['Кто может мне звонить', ''],
+  invites: ['Кто может добавлять меня в группы и каналы', 'Остальные смогут только прислать ссылку-приглашение.'],
+};
+Object.assign(S, { me: null, privacy: null });
+let meUserTimer = 0;
+const meNorm = (s) => String(s || '').split(/\s+/).filter(Boolean).join(' ');
+
+function meApply(p, part) {
+  const me = S.me;
+  if (!me) return;
+  me.p = p;
+  if (part === 'all' || part === 'names') { me.first = p.first_name || ''; me.last = p.last_name || ''; me.about = p.about || ''; }
+  if (part === 'all' || part === 'user') { me.user = p.username || ''; me.userSt = null; }
+  renderMe();
+}
+async function openMe() {
+  if (S.drawer) { S.drawer = false; renderDrawer(); }
+  if (S.state?.tg?.state !== 'ready') { toast('Сначала подключи Telegram в настройках'); return; }
+  clearTimeout(meUserTimer);
+  const me = S.me = { p: null, view: 'main', v: Date.now(), first: '', last: '', about: '', user: '', userSt: null,
+    busy: false, userBusy: false, photoBusy: false, privBusy: '' };
+  S.privacy = null;
+  renderMe();
+  try {
+    const p = await api('/api/me');
+    if (S.me === me) meApply(p, 'all');
+  } catch (e) {
+    if (S.me !== me) return;
+    closeMe();
+    toast(e.message, 'err');
+  }
+}
+function renderMe() {
+  const me = S.me;
+  if (!me) return;
+  const priv = me.view === 'privacy', m = modalHost('memodal', 'memodal');
+  m.innerHTML = `<div class="sm-back" data-act="me-close"></div>
+    <div class="sm-panel me-panel" role="dialog" aria-label="${priv ? 'Конфиденциальность' : 'Мой профиль'}">
+      <header class="sm-head">${priv ? `<button class="iconbtn" data-act="me-back" aria-label="Назад">${ICON.back}</button>` : ''}
+        <b>${priv ? 'Конфиденциальность' : 'Мой профиль'}</b><span class="spacer"></span>
+        <button class="iconbtn" data-act="me-close" aria-label="Закрыть">${ICON.close}</button></header>
+      <div class="sm-body">${priv ? mePrivacyHtml() : me.p ? meMainHtml() : '<div class="loading"><span class="spin"></span> Загружаю профиль…</div>'}</div>
+    </div>`;
+  if (!priv && me.p) syncMe();
+}
+function meMainHtml() {
+  const me = S.me, p = me.p, name = [me.first, me.last].filter(Boolean).join(' ') || p.first_name || '?';
+  const photo = p.photo ? `<img alt="" data-ava src="/api/me/photo?token=${enc(TOKEN || '')}&v=${me.v}">` : '';
+  const acts = me.photoBusy ? '<span class="help">Загружаю фото…</span>'
+    : `<label class="btn small">${ICON.camera}<span>Поставить фото</span><input type="file" id="me-photo-in" accept="image/jpeg,image/png" hidden></label>`
+      + (p.photo ? '<button class="btn small danger-text" data-act="me-photo-del">Удалить фото</button>' : '');
+  const max = Number(p.about_max) || 70;
+  return `<div class="me-top"><div class="me-photo">${avatar(name)}${photo}</div><div class="me-photo-acts">${acts}</div></div>
+    <div class="me-fields">
+      <div class="me-field"><label class="me-label" for="me-first">Имя</label>
+        <input class="inp" id="me-first" maxlength="64" autocomplete="off" value="${esc(me.first)}"></div>
+      <div class="me-field"><label class="me-label" for="me-last">Фамилия</label>
+        <input class="inp" id="me-last" maxlength="64" autocomplete="off" value="${esc(me.last)}"></div>
+      <div class="me-field"><label class="me-label" for="me-about"><span>О себе</span><em class="me-count" id="me-about-n"></em></label>
+        <textarea class="inp" id="me-about" rows="2" maxlength="${max}">${esc(me.about)}</textarea>
+        <span class="help">Пара слов о себе — их видят в твоём профиле.</span></div>
+      <div><button class="btn primary" id="me-save" data-act="me-save" disabled>Сохранить</button></div>
+      <div class="me-field"><label class="me-label" for="me-user">Имя пользователя</label>
+        <label class="me-user-in"><span class="me-at">@</span><input id="me-user" maxlength="32" autocomplete="off" spellcheck="false" value="${esc(me.user)}"></label>
+        <span class="me-user-st" id="me-user-st"></span>
+        <span class="help">Латинские буквы, цифры и _, от 5 до 32 знаков. По нему тебя найдут: t.me/имя.</span>
+        <div><button class="btn" id="me-user-save" data-act="me-user-save" disabled>Сохранить имя пользователя</button></div></div>
+      <div class="me-field"><span class="me-label">Номер телефона</span>
+        <div class="me-phone">${esc(p.phone || '—')}</div>
+        <span class="help">Номер меняют в Telegram на телефоне.</span></div>
+    </div>
+    <button class="sm-item me-priv" data-act="me-privacy">${ICON.lock}<span>Конфиденциальность</span><em>кто видит номер, фото и время в сети</em></button>`;
+}
+function meDirty() {
+  const me = S.me, p = me?.p;
+  return !!p && (meNorm(me.first) !== meNorm(p.first_name) || meNorm(me.last) !== meNorm(p.last_name) || meNorm(me.about) !== meNorm(p.about));
+}
+const meUserDirty = () => S.me.user.toLowerCase() !== String(S.me.p.username || '').toLowerCase();
+function syncMe() {
+  const me = S.me;
+  if (!me || !me.p) return;
+  const sv = $('#me-save'), n = $('#me-about-n'), st = $('#me-user-st'), us = $('#me-user-save');
+  if (sv) { sv.disabled = !(meDirty() && meNorm(me.first) && !me.busy); sv.textContent = me.busy ? 'Сохраняю…' : 'Сохранить'; }
+  if (n) n.textContent = `${meNorm(me.about).length} / ${Number(me.p.about_max) || 70}`;
+  if (st) { st.textContent = me.userSt?.text || ''; st.className = 'me-user-st' + (me.userSt?.ok === true ? ' ok' : me.userSt?.ok === false ? ' bad' : ''); }
+  if (us) { us.disabled = !(meUserDirty() && me.userSt?.ok === true && !me.userBusy); us.textContent = me.userBusy ? 'Сохраняю…' : 'Сохранить имя пользователя'; }
+}
+function meUserInput(v) {
+  const me = S.me;
+  if (!me || !me.p) return;
+  v = String(v).replace(/^@+/, '');
+  me.user = v;
+  const el = $('#me-user');
+  if (el && el.value !== v) el.value = v;
+  clearTimeout(meUserTimer);
+  if (!meUserDirty()) { me.userSt = null; syncMe(); return; }
+  me.userSt = { ok: null, text: 'Проверяю…' };
+  syncMe();
+  meUserTimer = setTimeout(async () => {
+    let st;
+    try {
+      const r = await api('/api/me/username/check', { username: v });
+      st = { ok: !!r.ok, text: r.text || '' };
+    } catch (e) { st = { ok: false, text: e.message }; }
+    if (S.me === me && me.user === v) { me.userSt = st; syncMe(); }
+  }, 600);
+}
+async function meSave() {
+  const me = S.me;
+  if (!me || me.busy || !meDirty() || !meNorm(me.first)) return;
+  me.busy = true;
+  syncMe();
+  const r = await run(() => api('/api/me/save', { first_name: me.first.trim(), last_name: me.last.trim(), about: meNorm(me.about) }));
+  me.busy = false;
+  if (S.me !== me) return;
+  if (r == null) { syncMe(); return; }
+  meApply(r, 'names');
+  toast('Профиль сохранён');
+}
+async function meUserSave() {
+  const me = S.me;
+  if (!me || me.userBusy || me.userSt?.ok !== true || !meUserDirty()) return;
+  me.userBusy = true;
+  syncMe();
+  const empty = !me.user.trim();
+  const r = await run(() => api('/api/me/username/save', { username: me.user.trim() }));
+  me.userBusy = false;
+  if (S.me !== me) return;
+  if (r == null) { syncMe(); return; }
+  meApply(r, 'user');
+  toast(empty ? 'Имя пользователя убрано' : 'Имя пользователя сохранено');
+}
+// Своё фото сменилось: перекачать картинку для списков и перерисовать меню
+async function meAvatarRefresh() {
+  const id = S.me?.p?.id || S.state?.tg?.me?.id;
+  if (id) { try { await fetch(`/api/avatar/${enc(id)}?token=${enc(TOKEN || '')}`, { cache: 'reload' }); } catch (e) { /* не страшно: останутся прежние */ } }
+  if (S.drawer) renderDrawer();
+}
+async function mePhotoApply(call, okText) {
+  const me = S.me;
+  if (!me || me.photoBusy) return;
+  me.photoBusy = true;
+  renderMe();
+  const r = await run(call);
+  me.photoBusy = false;
+  if (r == null) { if (S.me === me) renderMe(); return; }
+  me.v++;
+  await meAvatarRefresh();
+  if (S.me === me) meApply(r, 'photo');
+  toast(okText);
+}
+function mePhotoUpload(file) {
+  if (!S.me || S.me.photoBusy) return;
+  if (!file || !['image/jpeg', 'image/png'].includes(file.type) || file.size > 10 * 1024 * 1024) { toast('Фото — картинка JPG или PNG до 10 МБ'); return; }
+  mePhotoApply(() => api('/api/me/photo/set', undefined, { raw: file, filename: file.name, mime: file.type }), 'Фото профиля обновлено');
+}
+async function mePhotoDelete() {
+  if (!S.me || S.me.photoBusy) return;
+  const a = await askDanger({ title: 'Удалить фото профиля?', check: '', ok: 'Удалить',
+    text: 'Фото пропадёт из профиля у всех. Если раньше у тебя было другое фото, станет видно оно — как в Telegram.' });
+  if (!a) return;
+  mePhotoApply(() => api('/api/me/photo/delete', {}), 'Фото удалено');
+}
+function mePrivacyHtml() {
+  const me = S.me;
+  if (!S.privacy) return '<div class="loading"><span class="spin"></span> Загружаю настройки…</div>';
+  return `<div class="priv-list">${S.privacy.map((r) => {
+    const t = PRIV_ROWS[r.key] || [r.key, ''];
+    return `<div class="priv-row"><b class="priv-title">${esc(t[0])}</b>
+      <div class="seg seg-sm">${r.choices.map((c) => `<button class="${c === r.value ? 'on' : ''}" data-act="priv-set" data-k="${esc(r.key)}" data-v="${esc(c)}"${me.privBusy === r.key ? ' disabled' : ''}>${esc(PRIV_NAMES[c] || c)}</button>`).join('')}</div>
+      ${t[1] ? `<p class="help">${esc(t[1])}</p>` : ''}
+      ${r.exceptions ? '<p class="help priv-exc">Есть исключения — их меняют в Telegram на телефоне. Здесь они сохраняются как есть.</p>' : ''}</div>`;
+  }).join('')}</div>`;
+}
+async function loadPrivacy() {
+  const me = S.me;
+  try {
+    const r = await api('/api/me/privacy');
+    if (S.me !== me) return;
+    S.privacy = r.rules || [];
+    renderMe();
+  } catch (e) {
+    if (S.me !== me) return;
+    me.view = 'main';
+    renderMe();
+    toast(e.message, 'err');
+  }
+}
+async function privacySet(key, value) {
+  const me = S.me, rule = S.privacy?.find((r) => r.key === key);
+  if (!me || !rule || rule.value === value || me.privBusy) return;
+  me.privBusy = key;
+  renderMe();
+  const r = await run(() => api('/api/me/privacy/set', { key, value }), 'Сохранено');
+  me.privBusy = '';
+  if (S.me !== me) return;
+  if (r != null && r.rule && S.privacy) {
+    const i = S.privacy.findIndex((x) => x.key === key);
+    if (i >= 0) S.privacy[i] = r.rule;
+  }
+  renderMe();
+}
+function closeMe() {
+  clearTimeout(meUserTimer);
+  S.me = null;
+  S.privacy = null;
+  closeModal($('#memodal'));
+}
+document.addEventListener('input', (e) => {
+  const me = S.me, id = e.target.id;
+  if (!me || !me.p) return;
+  if (id === 'me-user') { meUserInput(e.target.value); return; }
+  const k = { 'me-first': 'first', 'me-last': 'last', 'me-about': 'about' }[id];
+  if (!k) return;
+  me[k] = e.target.value;
+  syncMe();
+});
+document.addEventListener('change', (e) => {
+  if (!S.me || e.target.id !== 'me-photo-in') return;
+  const f = e.target.files && e.target.files[0];
+  e.target.value = '';
+  mePhotoUpload(f);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !S.me || !$('#memodal:not(.closing)')) return;
+  if ($('#askmodal') || $('#dgrmodal') || $('#ctxmenu') || $('#contactmodal')) return; // их закроет общий обработчик
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (S.me.view === 'privacy') { S.me.view = 'main'; renderMe(); } else closeMe();
+});
+
 // ------------------------------------------------------------------ собеседник
 
 async function loadPerson(key, fetch) {
@@ -5800,6 +6038,14 @@ Object.assign(ACT, {
   'contact-new': () => openContactForm('new'),
   'ct-close': () => closeContactForm(),
   'ct-submit': () => contactFormSubmit(),
+  'me-open': () => openMe(),
+  'me-close': () => closeMe(),
+  'me-save': () => meSave(),
+  'me-user-save': () => meUserSave(),
+  'me-photo-del': () => mePhotoDelete(),
+  'me-privacy': () => { if (!S.me) return; S.me.view = 'privacy'; renderMe(); if (!S.privacy) loadPrivacy(); },
+  'me-back': () => { if (S.me) { S.me.view = 'main'; renderMe(); } },
+  'priv-set': (a) => privacySet(a.dataset.k, a.dataset.v),
 });
 // Панель закрывается щелчком мимо (поле ввода — не мимо: можно печатать и вставлять эмодзи) и по Esc
 document.addEventListener('click', (e) => {
