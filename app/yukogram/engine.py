@@ -2444,20 +2444,19 @@ class Engine:
         self._log("info", "", "Устройство выкинуто из аккаунта", "по кнопке в «Защите»")
         return {"ok": True}
 
-    async def device_kick_others(self, hashes=None) -> dict:
-        """«Все чужие»: по одному, без текущего и без отмеченных «Это я». hashes — список, который ты подтвердил в окне:
-        выкидываются только они (если всё ещё чужие), появившиеся потом не трогаются; None — все чужие.
-        alone — останется только Yukogram. Свежий вход Telegram выкидывать не даёт — тогда останавливаемся и говорим почему."""
-        if hashes is not None and not (isinstance(hashes, list)
-                                       and all(isinstance(h, (str, int)) and not isinstance(h, bool) for h in hashes)):
+    async def device_kick_others(self, hashes) -> dict:
+        """«Все чужие»: по одному, без текущего и без отмеченных «Это я». hashes — список, который ты подтвердил в окне
+        (обязателен): выкидываются только они, если всё ещё чужие; появившиеся потом не трогаются. alone — останется
+        только Yukogram. Свежий вход Telegram выкидывать не даёт — тогда останавливаемся и говорим почему."""
+        if not (isinstance(hashes, list) and all(isinstance(h, (str, int)) and not isinstance(h, bool) for h in hashes)):
             raise UserError("Не понял, какие устройства выкинуть")
-        want = None if hashes is None else {str(h).strip() for h in hashes}
+        want = {str(h).strip() for h in hashes}
         known = self.protect.devices()
 
         def trusted(a: dict) -> bool:
             return bool((known.get(str(a["hash"])) or {}).get("trusted"))
         auths = await self._auths_for_user()
-        others = [a for a in auths if not a.get("current") and not trusted(a) and (want is None or str(a["hash"]) in want)]
+        others = [a for a in auths if not a.get("current") and not trusted(a) and str(a["hash"]) in want]
         chosen = {str(a["hash"]) for a in others}
         others_left = any(not a.get("current") and str(a["hash"]) not in chosen for a in auths)  # кто останется кроме Yukogram
         kicked = failed = 0

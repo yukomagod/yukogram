@@ -115,7 +115,7 @@ class LinksTest(unittest.TestCase):
         db = FakeDB()
         links.check("https://github.com/a/b", db=db)
         self.assertEqual(db.asked[0][1], [])
-        self.assertEqual(db.asked[0][0], ["https://github.com/a/b"])
+        self.assertEqual(db.asked[0][0][0], "https://github.com/a/b")
         # голый IP ищем и как IP:порт
         db = FakeDB([{"value": "1.2.3.4:8080", "kind": "ipport", "family": "", "source": "threatfox"}])
         self.assertEqual(links.check("http://1.2.3.4:8080/x", db=db)["level"], "danger")
@@ -195,12 +195,14 @@ class LinksTest(unittest.TestCase):
 
     def test_checks_what_the_browser_opens(self):
         # браузер понимает адрес не так, как Python: «\» — это «/», полноширинные буквы и «。» — обычные
-        for u in ("https://telegrarn.org\\.t.me/login", "https://ｔｅｌｅｇｒａｒｎ.org/login", "https://telegrarn。org/login"):
+        v = links.check("https://telegrarn.org\\.t.me/login")
+        self.assertEqual((v["level"], v["rule"], v["host"], v["real"]), ("danger", "backslash", "telegrarn.org", "telegrarn.org"))
+        for u in ("https://ｔｅｌｅｇｒａｒｎ.org/login", "https://telegrarn。org/login"):
             v = links.check(u)
             self.assertEqual((v["level"], v["rule"], v["host"], v["real"]),
                              ("danger", "lookalike", "telegrarn.org", "telegrarn.org"), u)
         self.assertEqual(links.check("https://evil.site\\@telegram.org")["host"], "evil.site")  # «\» раньше «@»
-        self.assertEqual(links.check("https://telegram.org\\@evil.site")["level"], "")  # откроется telegram.org/@evil.site
+        self.assertEqual(links.check("https://telegram.org\\@evil.site")["host"], "telegram.org")  # откроется telegram.org/@…
         self.assertEqual(links.check("https://telegr%61rn.org/x")["level"], "danger")  # %xx в сайте браузер раскрывает
         self.assertEqual(links.check("https://tele\u00adgrarn.org")["level"], "danger")  # мягкий перенос выбрасывает
         self.assertEqual(links.check("https:\\\\telegrarn.org/x")["level"], "danger")  # «\\» после схемы — это «//»
@@ -208,7 +210,47 @@ class LinksTest(unittest.TestCase):
         self.assertEqual(links.check("https://telegram.org/x", shown="ｔｅｌｅｇｒａｍ.org")["level"], "")  # подпись — тоже
         db = FakeDB()
         links.check("https://ＥＶＩＬ.example/pay", db=db)
-        self.assertEqual(db.asked[0][0], ["https://evil.example/pay"], "в базах ищется то, что откроется")
+        self.assertEqual(db.asked[0][0][0], "https://evil.example/pay", "в базах ищется то, что откроется")
+
+    def test_backslash_in_the_site_part_is_a_trick(self):
+        # «\» внутри адреса сайта в честной ссылке не бывает: подписано одно, браузер откроет другое
+        v = links.check("https://login-help.site\\@telegram.org/login")
+        self.assertEqual((v["level"], v["rule"], v["host"]), ("danger", "backslash", "login-help.site"))
+        self.assertIn("обратной косой чертой", v["why"])
+        self.assertEqual(links.check("telegrarn.org\\.t.me/login")["rule"], "backslash")  # и у «голого» адреса
+        self.assertEqual(links.check("https://example.com/a\\b")["level"], "")  # «\» в пути — не трюк
+        self.assertEqual(links.check("https:\\\\example.com/x")["level"], "")  # и сразу после схемы — тоже
+
+    def test_more_invisible_characters_are_dropped(self):
+        for mark in ("\N{INVISIBLE PLUS}", "\N{FUNCTION APPLICATION}", "\N{MONGOLIAN FREE VARIATION SELECTOR FOUR}",
+                     "\N{VARIATION SELECTOR-17}", "\N{VARIATION SELECTOR-256}"):
+            u = "https://te" + mark + "le" + mark + "grarn.org"
+            self.assertEqual((links.check(u)["level"], links.check(u)["host"]), ("danger", "telegrarn.org"), ascii(mark))
+
+    def test_punycode_homograph_is_decoded(self):
+        # «telegram-ß.org», где обе «e» — кириллические: IDNA-2003 эту метку не раскрывает (из-за ß), браузер — раскрывает
+        e, ss = "\N{CYRILLIC SMALL LETTER IE}", "\N{LATIN SMALL LETTER SHARP S}"
+        uni = "t" + e + "l" + e + "gram-" + ss + ".org"
+        for u in ("https://xn--tlgram--6va397eba.org/login", "https://" + uni + "/login"):
+            v = links.check(u)
+            self.assertEqual((v["level"], v["rule"], v["host"], v["real"]), ("danger", "mixed", uni, "xn--tlgram--6va397eba.org"))
+
+    def test_base_lookup_finds_other_forms_of_the_link(self):
+        # окно перепроверяет ссылку в том виде, как её откроет браузер, а в базе она могла остаться как прислали
+        from yukogram.filecheck import norm_url
+        cases = (("http://evil.example:80/pay", "http://evil.example/pay"),
+                 ("https://evil.example:443/pay", "https://evil.example/pay"),
+                 ("http://evil.example/оплата", "http://evil.example/%D0%BE%D0%BF%D0%BB%D0%B0%D1%82%D0%B0"),
+                 ("http://evil.example/pay?id='1'", "http://evil.example/pay?id=%271%27"),
+                 ("http://evil.example/p{1}", "http://evil.example/p%7B1%7D"),
+                 ("http://evil.example/pay", "http://evil.example/a/../pay"))  # в сообщении «..», в базе — без
+        for stored, browser in cases:
+            db = FakeDB([{"value": norm_url(stored), "kind": "url", "family": "Lumma Stealer", "source": "urlhaus"}])
+            for u in (stored, browser):
+                self.assertEqual(links.check(u, db=db)["rule"], "db", (stored, u))
+        # «..» в базе по адресу без них не восстановить — тут окно держит прежний, более строгий вердикт (тест в node)
+        db = FakeDB([{"value": norm_url("http://evil.example/a/../pay"), "kind": "url", "family": "", "source": "urlhaus"}])
+        self.assertEqual(links.check("http://evil.example/a/../pay", db=db)["rule"], "db")
 
     def test_bare_address_is_found_in_bases(self):
         # в базе адрес бывает и с http://, и с https:// — «голый» сверяем в обоих видах
@@ -216,10 +258,13 @@ class LinksTest(unittest.TestCase):
             db = FakeDB([{"value": stored, "kind": "url", "family": "Lumma Stealer", "source": "urlhaus"}])
             r = links.check("evil.example/pay", db=db)
             self.assertEqual((r["level"], r["rule"]), ("danger", "db"), stored)
-            self.assertEqual(db.asked[0][0], ["http://evil.example/pay", "https://evil.example/pay"])
+            asked = db.asked[0][0]
+            self.assertEqual(asked[0], "http://evil.example/pay")
+            self.assertIn("https://evil.example/pay", asked)
         db = FakeDB()
         links.check("https://evil.example/pay", db=db)
-        self.assertEqual(db.asked[0][0], ["https://evil.example/pay"], "адрес со схемой — как раньше, только он")
+        self.assertEqual(db.asked[0][0][0], "https://evil.example/pay")
+        self.assertTrue(all(u.startswith("https://") for u in db.asked[0][0]), "адрес со схемой — только с ней")
 
 
 def L(url, level):
@@ -1494,11 +1539,11 @@ class AccountProtection(T.EngineCase):
         self.add_device("4")
         self.engine.protect.see_device("2", {})
         self.engine.protect.trust("2", True)
-        res = await self.engine.device_kick_others()
+        res = await self.engine.device_kick_others(["2", "3", "4"])  # «Это я» не выкидывается, даже если в списке
         self.assertEqual(res, {"kicked": 2, "failed": 0, "alone": False})
         self.assertEqual(self.engine.tg._ended, {"3", "4"})
         self.engine.device_trust("2", False)
-        res = await self.engine.device_kick_others()
+        res = await self.engine.device_kick_others(["2"])
         self.assertEqual(res, {"kicked": 1, "failed": 0, "alone": True})
         self.assertEqual(self.engine.tg._ended, {"2", "3", "4"})
         d = await self.engine.devices()
@@ -1517,9 +1562,10 @@ class AccountProtection(T.EngineCase):
         self.engine.device_trust("4", False)
         res = await self.engine.device_kick_others([4])
         self.assertEqual(res, {"kicked": 1, "failed": 0, "alone": True})
-        for bad in ("3", {"3": 1}, [None], [["3"]]):
+        for bad in (None, "3", {"3": 1}, [None], [["3"]]):  # без списка — не «все подряд», а ошибка
             with self.assertRaises(T.config.UserError):
                 await self.engine.device_kick_others(bad)
+        self.assertEqual(self.engine.tg._ended, {"2", "3", "5", "4"})
 
     async def test_alone_flag_when_kicking_would_leave_only_yukogram(self) -> None:
         self.assertTrue((await self.engine.devices())["alone_if_kick_others"])
@@ -1532,7 +1578,7 @@ class AccountProtection(T.EngineCase):
                 raise RuntimeError("boom")
             await real(h)
         self.engine.tg.reset_authorization = flaky
-        res = await self.engine.device_kick_others()
+        res = await self.engine.device_kick_others(["2", "3"])
         self.assertEqual(res, {"kicked": 1, "failed": 1, "alone": False})
 
     async def test_kick_one_and_bad_hash(self) -> None:
@@ -1707,7 +1753,7 @@ class AccountProtection(T.EngineCase):
             raise errors.FreshResetAuthorisationForbiddenError(None)
         self.engine.tg.reset_authorization = boom
         with self.assertRaises(T.config.UserError) as e:
-            await self.engine.device_kick_others()
+            await self.engine.device_kick_others(["2", "3"])
         self.assertEqual(str(e.exception), tg_fresh_text())
         # часть выкинули, потом упёрлись в «свежий» вход — текст в reason
         real = type(self.engine.tg).reset_authorization.__get__(self.engine.tg)
@@ -1720,7 +1766,7 @@ class AccountProtection(T.EngineCase):
             await real(h)
         self.engine.tg.reset_authorization = half
         self.add_device("4")
-        res = await self.engine.device_kick_others()
+        res = await self.engine.device_kick_others(["2", "3", "4"])
         self.assertEqual((res["kicked"], res["failed"], res["alone"]), (1, 2, False))
         self.assertEqual(res["reason"], tg_fresh_text())
 
@@ -1728,7 +1774,7 @@ class AccountProtection(T.EngineCase):
         async def down():
             raise RuntimeError("сеть")
         self.engine.tg.authorizations = down
-        for call in (self.engine.device_kick_others, self.engine.devices):
+        for call in (lambda: self.engine.device_kick_others(["2", "3"]), self.engine.devices):
             with self.assertRaises(T.config.UserError):
                 await call()
         o = await self.engine.protect_overview()
@@ -1742,7 +1788,7 @@ class AccountProtection(T.EngineCase):
             calls.append(1)
             return await real()
         self.engine.tg.authorizations = counting
-        await self.engine.device_kick_others()
+        await self.engine.device_kick_others(["2", "3"])
         self.assertEqual(len(calls), 1)
 
     async def test_garbled_weak_answer_shows_no_plate(self) -> None:
@@ -1873,7 +1919,10 @@ class AccountProtection(T.EngineCase):
         self.assertEqual(st, 400)
         st, data = await call("POST", "/api/protect/kick", {"hash": "3"}, token=token)
         self.assertEqual(st, 200)
-        st, data = await call("POST", "/api/protect/kick-others", {}, token=token)
+        for body in ({}, {"hashes": None}):  # без списка — 400, а не «выкинуть всех»
+            st, _ = await call("POST", "/api/protect/kick-others", body, token=token)
+            self.assertEqual(st, 400, body)
+        st, data = await call("POST", "/api/protect/kick-others", {"hashes": ["2", "3"]}, token=token)
         self.assertEqual((st, json.loads(data)), (200, {"kicked": 0, "failed": 0, "alone": False}))
         self.add_device("4")
         self.add_device("5")
@@ -2138,8 +2187,8 @@ class WebLinkHelpers(unittest.TestCase):
     """Чистые функции окна (app.js) — в node: его разбор адресов тот же, что у браузера. Нет node — пропуск."""
 
     NAMES = ("esc", "firstUpper", "sentence", "safeHref", "hostOf", "WARN_ICON", "LINK_LEVELS", "linkLevel", "risky",
-             "captionIsHost", "needsCheck", "mlinkHtml", "msgTextHtml", "LOGIN_RANK", "loginAlerts", "aloneAfterKick",
-             "urgentDevice")
+             "LEVEL_RANK", "stricter", "captionIsHost", "needsCheck", "mlinkHtml", "msgTextHtml", "btnLink", "openMsgLink",
+             "LOGIN_RANK", "loginAlerts", "aloneAfterKick", "urgentDevice")
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -2149,10 +2198,12 @@ class WebLinkHelpers(unittest.TestCase):
         src = (T.ROOT / "app" / "yukogram" / "web" / "app.js").read_text(encoding="utf-8")
         cls.code = "\n".join(_js_piece(src, n) for n in cls.NAMES)
 
-    def js(self, expr: str):
-        """Значение выражения JS (JSON) после объявлений из app.js; S — минимальное состояние окна."""
+    def js(self, expr: str, prelude: str = ""):
+        """Значение выражения JS (JSON; промис дожидается) после объявлений из app.js; S — минимальное состояние окна,
+        prelude — заглушки того, что функции зовут снаружи (api, linkWarn…)."""
         prog = ("'use strict';\nconst S = {state: {settings: {protect_links: true}}, loginHidden: new Set()};\n"
-                "const BS = String.fromCharCode(92);\n" + self.code + "\nprocess.stdout.write(JSON.stringify(" + expr + "));\n")
+                "const BS = String.fromCharCode(92);\n" + prelude + "\n" + self.code
+                + "\n(async () => process.stdout.write(JSON.stringify(await (" + expr + "))))();\n")
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "helpers.js"
             p.write_text(prog, encoding="utf-8")
@@ -2221,6 +2272,32 @@ class WebLinkHelpers(unittest.TestCase):
         self.assertEqual(got["cap"], [True, True, False, False])
         self.assertEqual(got["alone"], [True, False, False, False])
         self.assertEqual(got["urgent"], [True, True, False, False])
+
+    def test_recheck_never_lowers_a_warning(self) -> None:
+        # в сообщении «опасно» (по базе — в том виде, как прислали), перепроверка канонического адреса базу не находит:
+        # предупреждение остаётся и на щелчке, и после — у ссылки ⚠ и нет настоящего href
+        got = self.js("""(async () => {
+          const calls = [];
+          api = async (path, body) => { calls.push(['api', body.url]); return {level: '', why: '', rule: '', host: 'evil.example', real: 'evil.example'}; };
+          linkWarn = (href, v) => calls.push(['warn', href, v.level]);
+          openExternal = (href) => calls.push(['open', href]);
+          const m = {id: 1, links: [{url: 'http://evil.example:80/pay', text: 'http://evil.example:80/pay', via: 'url',
+                                     verdict: {level: 'danger', host: 'evil.example', why: 'ссылка из базы вирусов'}}]};
+          S.view = {messages: [m]};
+          const el = {closest: () => ({dataset: {mid: '1'}}), dataset: {li: '0'}};
+          await openMsgLink(el);
+          await openMsgLink(el);
+          return {calls, level: m.links[0].verdict.level, html: mlinkHtml(m.links[0], 0, m.links[0].text),
+                  pick: [stricter({level: 'warn'}, {level: ''}).level, stricter({level: ''}, {level: 'danger'}).level,
+                         stricter(undefined, {level: 'info'}).level, stricter({level: 'danger', why: 'было'}, {level: 'danger', why: 'стало'}).why,
+                         stricter({level: 'info'}, {level: 'warn'}).level]};
+        })()""", prelude="let api, linkWarn, openExternal;\nconst renderMsgs = () => {};")
+        self.assertEqual(got["calls"], [["api", "http://evil.example/pay"], ["warn", "http://evil.example/pay", "danger"],
+                                        ["warn", "http://evil.example/pay", "danger"]])
+        self.assertEqual(got["level"], "danger")
+        self.assertIn('href="#"', got["html"])
+        self.assertIn("⚠", got["html"])
+        self.assertEqual(got["pick"], ["warn", "danger", "info", "стало", "warn"])
 
 
 class ProtectHelpers(unittest.TestCase):

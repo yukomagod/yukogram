@@ -1422,9 +1422,10 @@ a.kbtn:active { transform: scale(.97); }
 :root.streamer .msgs .scam:hover p { filter: none; }
 /* режим стримера: код входа, где устройства, журнал «Защиты», плашка входа и адрес в предупреждении — размыты */
 :root.streamer .pc-code span, :root.streamer .dv-main > span, :root.streamer .dv-place, :root.streamer .pa-text,
-:root.streamer .lb-text, :root.streamer .lw-where { filter: blur(6px); transition: filter .15s; }
+:root.streamer .lb-text, :root.streamer .lw-where, :root.streamer #ask-title.names-host { filter: blur(6px); transition: filter .15s; }
 :root.streamer .pc-code:hover span, :root.streamer .dv:hover .dv-main > span, :root.streamer .dv-place:hover,
-:root.streamer .pa:hover .pa-text, :root.streamer .loginbar:hover .lb-text, :root.streamer .lw-where:hover { filter: none; }
+:root.streamer .pa:hover .pa-text, :root.streamer .loginbar:hover .lb-text, :root.streamer .lw-where:hover,
+:root.streamer #ask-title.names-host:hover { filter: none; }
 
 .btn.danger-solid { background: var(--red); color: #fff; border-color: transparent; }
 .btn.danger-solid:hover:not(:disabled) { background: var(--red); filter: brightness(1.08); box-shadow: 0 6px 18px color-mix(in srgb, var(--red) 35%, transparent); }

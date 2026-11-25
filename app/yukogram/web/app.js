@@ -1133,6 +1133,12 @@ const WARN_ICON = '<i class="mlink-warn" aria-hidden="true">⚠</i>\u2060';  // 
 const LINK_LEVELS = new Set(['danger', 'warn', 'info']);
 const linkLevel = (v) => (v && LINK_LEVELS.has(v.level) ? v.level : '');
 const risky = (lv) => lv === 'danger' || lv === 'warn';
+const LEVEL_RANK = { danger: 3, warn: 2, info: 1 };
+// Из двух вердиктов — строже (danger > warn > info > «»): перепроверка не снимает предупреждение, которое уже было
+function stricter(a, b) {
+  const ra = LEVEL_RANK[linkLevel(a)] || 0, rb = LEVEL_RANK[linkLevel(b)] || 0;
+  return ra > rb ? a : (b || a);
+}
 // Подпись скрытой ссылки — это и есть её сайт: тогда серый адрес рядом не нужен
 function captionIsHost(caption, host) {
   const bare = String(caption || '').trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/^www\./, '');
@@ -1229,12 +1235,13 @@ async function openMsgLink(el) {
   let v = ln.verdict;
   if (needsCheck(ln, href)) {
     try {
-      v = await api('/api/protect/link', { url: href, shown: String(ln.text ?? '') });
+      // строже из двух: если в сообщении ссылка была опасной, свежая проверка этого не отменяет
+      v = stricter(ln.verdict, await api('/api/protect/link', { url: href, shown: String(ln.text ?? '') }));
       ln.verdict = v;
       ln.checkedHref = href;
-      if (S.view?.messages.includes(m)) renderMsgs();  // пометка и адрес ссылки — по свежему вердикту
+      if (S.view?.messages.includes(m)) renderMsgs();  // пометка и адрес ссылки — по итоговому вердикту
     } catch (e) {
-      v = { level: 'warn', why: 'не получилось проверить ссылку', host: hostOf(href) };
+      v = stricter(ln.verdict, { level: 'warn', why: 'не получилось проверить ссылку', host: hostOf(href) });
     }
   }
   if (risky(linkLevel(v))) { linkWarn(href, v); return; }
@@ -1244,15 +1251,17 @@ async function openMsgLink(el) {
 function linkWarn(href, v) {
   const why = sentence(v.why || 'ссылка выглядит опасной').replace(/[.!…]+$/, '');
   const host = v.host || hostOf(href);
+  const title = `${why}. Всё равно открыть?`;
   ask({
-    level: linkLevel(v) || 'warn', safe: true, title: `${why}. Всё равно открыть?`, ok: 'Всё равно открыть', cancel: 'Не открывать',
+    level: linkLevel(v) || 'warn', safe: true, title, ok: 'Всё равно открыть', cancel: 'Не открывать',
+    titleCls: host && title.toLowerCase().includes(host.toLowerCase()) ? 'names-host' : '',  // стример: сайт в заголовке размыт
     body: `<div class="lw-where"><span class="muted">Ссылка ведёт на</span><b>${esc(host)}</b><code>${esc(href)}</code></div>
       <p class="muted">Yukogram её не открывал. Если откроешь — не вводи там номер телефона, код, пароль и данные карты.</p>`,
   }).then((yes) => { if (yes) openExternal(href); });
 }
 
 // Окно-вопрос поверх всего. safe — безопасный ответ («Не открывать») главный; danger — подтверждение красное
-function ask({ title, body = '', ok = 'Да', cancel = 'Отмена', level = '', safe = false, danger = false }) {
+function ask({ title, body = '', ok = 'Да', cancel = 'Отмена', level = '', safe = false, danger = false, titleCls = '' }) {
   if (S.askDone) S.askDone(false);
   return new Promise((resolve) => {
     const m = modalHost('askmodal', 'askmodal');
@@ -1260,7 +1269,7 @@ function ask({ title, body = '', ok = 'Да', cancel = 'Отмена', level = '
     const okCls = safe ? 'danger' : danger ? 'danger-solid' : 'primary';
     m.innerHTML = `<div class="sm-back" data-act="ask-no"></div>
       <div class="sm-panel ask-panel ${esc(level)}" role="alertdialog" aria-modal="true" aria-labelledby="ask-title">
-        <div class="ask-body">${level ? `<div class="ask-ico">${shield(level === 'info' ? 'none' : level)}</div>` : ''}<b id="ask-title">${esc(title)}</b>${body}</div>
+        <div class="ask-body">${level ? `<div class="ask-ico">${shield(level === 'info' ? 'none' : level)}</div>` : ''}<b id="ask-title"${titleCls ? ` class="${esc(titleCls)}"` : ''}>${esc(title)}</b>${body}</div>
         <footer class="ask-foot"><button class="btn${safe ? ' primary' : ''}" data-act="ask-no">${esc(cancel)}</button><button class="btn ${okCls}" data-act="ask-yes">${esc(ok)}</button></footer>
       </div>`;
     setTimeout(() => m.querySelector(safe || danger ? '.ask-foot [data-act="ask-no"]' : '.ask-foot [data-act="ask-yes"]')?.focus(), 40);

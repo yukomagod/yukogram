@@ -127,8 +127,13 @@ _BARE = re.compile(
 # «\» — это «/»; в адресе сайта %xx раскрываются, буквы приводятся (NFKC: полноширинные → обычные), «。．｡» — точки,
 # невидимые символы (мягкий перенос, пробел нулевой ширины…) выбрасываются
 _SCHEME_SLASHES = re.compile(r"(https?):[/\\]*", re.I)
+_AUTHORITY = re.compile(r"(?i)https?:[/\\]*([^/?#]*)")  # адрес сайта как написан, до первого «/», «?» или «#»
 _DOTS = str.maketrans({"。": ".", "．": ".", "｡": "."})
-_IGNORED = dict.fromkeys([0xAD, 0x34F, 0x1806, 0x180B, 0x180C, 0x180D, 0x200B, 0x2060, 0xFEFF, *range(0xFE00, 0xFE10)])
+_IGNORED = dict.fromkeys([0xAD, 0x34F, 0x1806, 0x180B, 0x180C, 0x180D, 0x180F, 0x200B, 0x2060, 0x2061, 0x2062, 0x2063,
+                          0x2064, 0xFEFF, *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0)])
+_DEFAULT_PORT = {"http": 80, "https": 443}
+_DOT_SEGS = (".", "%2e")
+_DOTDOT_SEGS = ("..", ".%2e", "%2e.", "%2e%2e")
 
 
 def _browser_url(url: str) -> str:
@@ -145,13 +150,56 @@ def _browser_host(host: str) -> str:
     return h.lower().strip(".")
 
 
+def _no_dots(path: str) -> str:
+    """Путь без сегментов «.» и «..» («%2e» — тоже точка): так его отправит браузер (RFC 3986, 5.2.4)."""
+    segs = path.split("/")
+    if not any(s.lower() in _DOT_SEGS + _DOTDOT_SEGS for s in segs):
+        return path
+    out: list[str] = []
+    last = len(segs) - 1
+    for i, s in enumerate(segs):
+        low = s.lower()
+        if low in _DOT_SEGS or low in _DOTDOT_SEGS:
+            if low in _DOTDOT_SEGS and len(out) > 1:
+                out.pop()
+            if i == last:
+                out.append("")
+            continue
+        out.append(s)
+    return "/".join(out)
+
+
+def _url_forms(scheme: str, user: str, host: str, port, path: str, query: str) -> list[str]:
+    """Одна ссылка во всех видах, в каких её могли записать в базу и в каких её откроет браузер: порт по умолчанию
+    указан или нет, путь и параметры как есть и с раскрытыми %xx, с «..» и без. Первым — ссылка как она есть."""
+    default = _DEFAULT_PORT.get(scheme)
+    ports = [port] if port not in (None, default) else ([port] + [p for p in (None, default) if p != port])
+    paths: list[str] = []
+    for p in (path, _no_dots(path)):
+        for v in (p, urllib.parse.unquote(p)):
+            if v not in paths:
+                paths.append(v)
+    queries = [query] + ([urllib.parse.unquote(query)] if urllib.parse.unquote(query) != query else [])
+    hostpart = f"[{host}]" if ":" in host else host
+    out: list[str] = []
+    for pt in ports:
+        netloc = (user + "@" if user else "") + hostpart + (f":{pt}" if pt else "")
+        for pa in paths:
+            for q in queries:
+                u = norm_url(urllib.parse.urlunsplit((scheme, netloc, pa, q, "")))
+                if u and u not in out:
+                    out.append(u)
+    return out
+
+
 def _decode(host: str) -> str:
-    """Сайт в читаемом виде: метки xn-- раскрываем в юникод."""
+    """Сайт в читаемом виде: метки xn-- раскрываем в юникод — прямо из punycode, как браузер (IDNA-2003 в Python
+    не раскрыл бы, например, метку с «ß» — и подделка осталась бы непроверенной)."""
     out = []
     for lab in host.split("."):
         if lab.startswith("xn--"):
             try:
-                lab = lab.encode("ascii").decode("idna")
+                lab = lab[4:].encode("ascii").decode("punycode").lower()
             except (UnicodeError, ValueError):
                 pass
         out.append(lab)
@@ -159,10 +207,14 @@ def _decode(host: str) -> str:
 
 
 def _ascii(host: str) -> str:
-    try:
-        return host.encode("idna").decode("ascii")
-    except (UnicodeError, ValueError):
-        return host
+    """Сайт так, как он уходит в сеть: метки не из ASCII — в punycode (как у браузера, «ß» не превращается в «ss»)."""
+    out = []
+    for lab in host.split("."):
+        try:
+            out.append(lab if lab.isascii() else "xn--" + lab.encode("punycode").decode("ascii"))
+        except (UnicodeError, ValueError):
+            return host
+    return ".".join(out)
 
 
 def _is_ip(host: str) -> bool:
@@ -341,14 +393,12 @@ def _family(row) -> str:
         return ""
 
 
-def _base_hit(url: str, host: str, port, db, bare: bool = False):
-    """Семейство (может быть пустым), если ссылка есть в базах; None — если нет.
-    bare — адрес пришёл без схемы: в базе он может быть записан и с https://."""
+def _base_hit(urls: list[str], host: str, port, db):
+    """Семейство (может быть пустым), если ссылка (в любом из видов urls) или её сайт есть в базах; None — если нет."""
     hosts = [] if not host or host in GENERIC_HOSTS else [host]
     ipports = []
     if _is_ip(host):
         ipports = [f"{host}:{port}"] if port else [f"{host}:80", f"{host}:443"]
-    urls = [norm_url(url)] + ([norm_url("https" + url[len("http"):])] if bare else [])
     rows = db.ioc_hits(urls=urls, hosts=hosts, ipports=ipports) or []
     if not rows:
         return None
@@ -380,6 +430,8 @@ def _check(url, shown, db) -> dict:
     bare = _BARE.fullmatch(url) is not None
     if bare:
         url = "http://" + url
+    auth = _AUTHORITY.match(url)
+    trick = bool(auth and "\\" in auth.group(1))  # «\» внутри адреса сайта: показан один сайт, откроется другой
     url = _browser_url(url)  # дальше всё — по тому адресу, который откроет браузер
     try:
         p = urllib.parse.urlsplit(url)
@@ -400,13 +452,18 @@ def _check(url, shown, db) -> dict:
 
     if db is not None:
         user = p.netloc.rpartition("@")[0]
-        netloc = (user + "@" if "@" in p.netloc else "") + (f"[{real}]" if ":" in real else real) + (f":{port}" if port else "")
+        forms = _url_forms(p.scheme.lower(), user, real, port, p.path, p.query)
+        if bare:  # «голый» адрес мог попасть в базу и с https://
+            forms += [u for u in _url_forms("https", user, real, port, p.path, p.query) if u not in forms]
         try:
-            fam = _base_hit(urllib.parse.urlunsplit((p.scheme.lower(), netloc, p.path, p.query, "")), real, port, db, bare)
+            fam = _base_hit(forms, real, port, db)
         except Exception:  # noqa: BLE001 — база недоступна: проверяем по адресу
             fam = None
         if fam is not None:
             return out("danger", f"ссылка из базы вирусов ({fam})" if fam else "ссылка из базы вирусов", "db")
+    if trick:
+        return out("danger", f"в адресе спрятан трюк с обратной косой чертой: на самом деле ссылка ведёт на {uhost}",
+                   "backslash")
     if "@" in p.netloc:
         return out("danger", f"в адресе «@»: на самом деле ссылка ведёт на {uhost}", "at")
     sh = _shown_host(shown)
