@@ -2313,7 +2313,7 @@ const REC_MAX = 30 * 60; // сек — дальше запись останав�
 function syncSendMic() {
   const ta = $('#compose'), send = $('#chat .composer-main .cbtn.send'), mic = $('#chat .composer-main .cbtn.mic');
   if (!ta || !send || !mic) return;
-  const empty = !ta.value.trim();
+  const empty = !ta.value.trim() && !S.msgEdit;
   if (send.hidden !== empty) send.hidden = empty;
   if (mic.hidden !== !empty) mic.hidden = !empty;
 }
@@ -4142,7 +4142,7 @@ function editStart(mid) {
   quoteDone(S.cur);
   const ta = $('#compose');
   S.msgEdit = { cid: S.cur, id: String(m.id), orig: quoteOf(m), styled: !!m.styled, text: String(m.text || ''),
-    draft: ta ? ta.value : '', busy: false };
+    draft: S.msgEdit && S.msgEdit.cid === S.cur ? S.msgEdit.draft : (ta ? ta.value : ''), busy: false };
   if (ta) {
     ta.value = S.msgEdit.text;
     autoGrow(ta);
