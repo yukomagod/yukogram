@@ -211,8 +211,17 @@ class DemoTG:
         self.state, self.error, self.me = "need_phone", AUTH_DEAD, None
         self.on_status(self.status())
 
+    async def react(self, cid: str, msg_id: int, emoji: str) -> None:
+        m = next((x for x in self._chats[str(cid)]["msgs"] if x["id"] == int(msg_id)), None)
+        if m is None:
+            from .config import UserError
+            raise UserError("Нет такого сообщения")
+        m["my_reaction"] = emoji
+        self.reactions = getattr(self, "reactions", []) + [(str(cid), int(msg_id), emoji)]
+
     async def send(self, cid: str, messages: list[str], typing: bool = False, mark_read: bool = True,
-                   reply_to: int | None = None, pace: dict | None = None, abort=None) -> list[dict]:
+                   reply_to: int | None = None, pace: dict | None = None, abort=None,
+                   stickers: dict | None = None) -> list[dict]:
         from .config import UserError
         from .tg import FloodWait, gap_seconds, typing_seconds
         if not self.ready():
@@ -230,9 +239,13 @@ class DemoTG:
                 await asyncio.sleep(typing_seconds(text, pace))
             if abort and abort():
                 break
+            from .reacts import sticker_emoji
+            emo = sticker_emoji(text)
+            if emo is not None and emo not in (stickers or {}):
+                continue  # такого стикера у тебя нет — как в настоящем Telegram, пропускаем
             self._next += 1
-            m = {"id": self._next, "out": True, "t": int(time.time()), "who": "", "text": text, "media": "",
-                 "emoji": "", "fwd": False}
+            m = {"id": self._next, "out": True, "t": int(time.time()), "who": "", "text": "" if emo else text,
+                 "media": "sticker" if emo else "", "emoji": emo or "", "fwd": False}
             self._chats[str(cid)]["msgs"].append(m)
             sent.append(m)
         return sent

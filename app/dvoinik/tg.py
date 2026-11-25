@@ -14,6 +14,7 @@ import time
 
 from . import exports
 from .config import UserError, data_path
+from .reacts import sticker_emoji
 from .style import media_label
 
 log = logging.getLogger("dvoinik.tg")
@@ -114,6 +115,10 @@ def msg_dict(m, who: str = "") -> dict:
     }
     if kind in ("voice", "videonote", "audio", "video"):
         d["dur"] = _duration(m)
+    for rc in getattr(getattr(m, "reactions", None), "results", None) or []:  # реакция, которую поставил ты
+        if getattr(rc, "chosen_order", None) is not None and getattr(rc.reaction, "emoticon", None):
+            d["my_reaction"] = rc.reaction.emoticon
+            break
     ttl = getattr(getattr(m, "media", None), "ttl_seconds", None)
     if ttl:
         d["ttl"] = int(ttl)  # исчезающее фото или видео
@@ -632,8 +637,28 @@ class TG:
             out.append(msg_dict(m, who))
         return out
 
+    async def react(self, chat_id: str, msg_id: int, emoji: str) -> None:
+        """Поставить реакцию на сообщение."""
+        from telethon import errors, functions, types
+        self._require()
+        peer = await self._peer(chat_id)
+        try:
+            await self._guard(self.client(functions.messages.SendReactionRequest(
+                peer=peer, msg_id=int(msg_id), reaction=[types.ReactionEmoji(emoticon=emoji)])))
+        except errors.FloodWaitError as e:
+            raise _flood(e)
+        except errors.RPCError as e:
+            raise UserError(f"Telegram не поставил реакцию: {e}")
+
+    async def _sticker_doc(self, ref: tuple):
+        """Твой стикер по сообщению, где ты его отправлял: (чат, id) → документ стикера или None."""
+        peer = await self._peer(ref[0])
+        src = await self._guard(self.client.get_messages(peer, ids=int(ref[1])))
+        return src.document if src is not None and getattr(src, "sticker", None) else None
+
     async def send(self, chat_id: str, messages: list[str], typing: bool = False, mark_read: bool = True,
-                   reply_to: int | None = None, pace: dict | None = None, abort=None) -> list[dict]:
+                   reply_to: int | None = None, pace: dict | None = None, abort=None,
+                   stickers: dict | None = None) -> list[dict]:
         """pace — как печатать: {"speed": симв/сек, "max": сек на сообщение, "gap": сек между сообщениями}.
 
         abort() — проверяется перед каждым сообщением серии: если вернул True (например, нажали «пауза»
@@ -652,10 +677,20 @@ class TG:
                 break
             if i:
                 await asyncio.sleep(gap_seconds(pace))
-            if typing:
-                pause = typing_seconds(text, pace)
+            emo = sticker_emoji(text)
+            doc = None
+            if emo is not None:  # «[стикер 😂]» — твой стикер с этим эмодзи; нет такого — пропускаем
+                ref = (stickers or {}).get(emo)
                 try:
-                    async with self.client.action(peer, "typing"):
+                    doc = await self._sticker_doc(ref) if ref else None
+                except Exception as e:
+                    log.info("Стикер %s не нашёлся: %s", emo, e)
+                if doc is None:
+                    continue
+            if typing:
+                pause = 1.0 if doc is not None else typing_seconds(text, pace)
+                try:
+                    async with self.client.action(peer, "sticker" if doc is not None else "typing"):
                         await asyncio.sleep(pause)
                 except errors.RPCError:
                     await asyncio.sleep(pause)
@@ -663,7 +698,11 @@ class TG:
                 break
             try:
                 # первое сообщение — ответом (reply) на выбранное, остальные — следом
-                m = await self.client.send_message(peer, text, parse_mode=None, reply_to=reply_to if not i else None)
+                if doc is not None:
+                    m = await self.client.send_file(peer, doc, reply_to=reply_to if not sent else None)
+                else:
+                    m = await self.client.send_message(peer, text, parse_mode=None,
+                                                       reply_to=reply_to if not sent else None)
             except errors.FloodWaitError as e:
                 raise _flood(e)
             except errors.RPCError as e:

@@ -195,7 +195,10 @@ def create_app(engine: Engine, port: int) -> Starlette:
         messages = body.get("messages")
         if isinstance(messages, str):
             messages = [messages]
-        await engine.send(cid(request), messages or [], reply_to=(int(body["reply_to"]) if str(body.get("reply_to") or "").strip().isdigit() else None))
+        await engine.send(cid(request), messages or [],
+                          reply_to=(int(body["reply_to"]) if str(body.get("reply_to") or "").strip().isdigit() else None),
+                          reaction=str(body.get("reaction") or ""),
+                          react_to=(int(body["react_to"]) if str(body.get("react_to") or "").strip().isdigit() else None))
         return {"live": engine.live_public(cid(request))}
 
     async def chat_dismiss(request, body):

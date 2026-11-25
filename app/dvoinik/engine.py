@@ -18,6 +18,7 @@ from . import __version__, autostart, backup, claude_code, exports, llm, migrate
 from .archive import Archive
 from . import chatexport
 from .promises import Promises, detect as promise_detect
+from . import reacts
 from .brain import Brain, format_history, neutral, query_from, sandbox_history
 from .config import DATA_DIR, Chats, Journal, Settings, Tones, Usage, UserError
 from .media import Media
@@ -60,6 +61,11 @@ def _person_used(person: dict | None) -> bool:
 def escalation_words(setting: str) -> list[str]:
     """Стоп-слова из настройки: через запятую или с новой строки."""
     return [w.strip().lower() for w in re.split(r"[,\n;]+", setting or "") if len(w.strip()) >= 2]
+
+
+def _ours_text(t: str) -> str:
+    """Каким Telegram вернёт наше сообщение: у стикера текста нет."""
+    return "" if reacts.sticker_emoji(t) is not None else t
 
 
 def _archived_msg(r: dict) -> dict:
@@ -169,6 +175,9 @@ class Engine:
         self._typing_seen: set[str] = set()
         self._avatar_slots = asyncio.Semaphore(2)  # фото профилей качаем не больше двух сразу
         self._translations: dict[tuple, str] = {}
+        self._stickers: dict = {"refs": {}, "counts": {}}
+        self._stickers_ver = object()  # пересобрать при первом обращении
+        self._stickers_live: dict[str, tuple] = {}
         self._pause_until: dict[str, float] = {}
         self._auto_times: dict[str, deque] = defaultdict(deque)
         self._ours: dict[str, list] = defaultdict(list)
@@ -453,7 +462,7 @@ class Engine:
         if not job:
             return None
         return {k: job.get(k) for k in ("id", "chat_id", "messages", "why", "label", "send_at", "created",
-                                         "status", "reason", "manual")}
+                                         "status", "reason", "manual", "reaction", "react_to")}
 
     def _pace(self) -> dict:
         """Как Двойник печатает — общие настройки для авто-ответов и отправки из подсказок."""
@@ -696,6 +705,53 @@ class Engine:
 
     # ------------------------------------------------------------------ обещания, напоминания, сводка
 
+    # ------------------------------------------------------------------ мои стикеры
+
+    def _sticker_index(self) -> dict:
+        """Твои стикеры: эмодзи → (чат, id сообщения, где ты его отправлял) и сколько раз. Из выученных переписок
+        и из того, что ты отправлял, пока Двойник работал."""
+        ver = getattr(self.style, "version", None)
+        if self._stickers_ver != ver:
+            refs: dict[str, tuple] = {}
+            counts: dict[str, int] = defaultdict(int)
+            for src in list(self.style.sources.values()):
+                peer = src.get("peer")
+                if src.get("origin") != "telegram" or not peer:
+                    continue
+                for m in src.get("messages") or []:
+                    if m.get("me") and m.get("media") == "sticker" and m.get("emoji") and m.get("id"):
+                        e = reacts.norm(m["emoji"])
+                        counts[e] += 1
+                        if e not in refs or (m.get("t") or 0) >= refs[e][2]:
+                            refs[e] = (str(peer), int(m["id"]), int(m.get("t") or 0))
+            self._stickers = {"refs": refs, "counts": counts}
+            self._stickers_ver = ver
+        for e, ref in self._stickers_live.items():  # отправленные, пока Двойник работал, — свежее всего
+            self._stickers["refs"][e] = ref
+            self._stickers["counts"][e] = max(1, self._stickers["counts"].get(e, 0))
+        return self._stickers
+
+    def my_stickers(self, limit: int = 14) -> list[str]:
+        idx = self._sticker_index()
+        return sorted(idx["refs"], key=lambda e: -idx["counts"].get(e, 0))[:limit]
+
+    def _sticker_refs(self) -> dict:
+        return {e: (r[0], r[1]) for e, r in self._sticker_index()["refs"].items()}
+
+    async def _react_for(self, cid: str, job: dict) -> str:
+        """Реакция из ответа — на сообщение собеседника. Возвращает поставленную реакцию ('' — не ставили)."""
+        emoji, mid = reacts.reaction_ok(job.get("reaction") or ""), job.get("react_to")
+        if not emoji or not mid:
+            return ""
+        try:
+            await self.tg.react(cid, int(mid), emoji)
+            return emoji
+        except FloodWait as e:
+            self._flood(e)
+        except Exception as e:  # в группе реакции могут быть выключены — ответ уходит и без неё
+            log.info("Реакция %s не поставилась: %s", emoji, e)
+        return ""
+
     def promises_summary(self) -> dict:
         now = time.time()
         items = self.promises.open()
@@ -881,6 +937,8 @@ class Engine:
         if self.filtered(msg):
             msg["filtered"] = True
         self._archive(cid, [msg], info["name"])
+        if msg["out"] and msg.get("media") == "sticker" and msg.get("emoji") and msg.get("id"):
+            self._stickers_live[reacts.norm(msg["emoji"])] = (cid, int(msg["id"]), int(msg.get("t") or 0))
         if msg["out"] and self.settings["promises_on"]:
             try:
                 self._promise_from(cid, info["name"], msg)
@@ -1249,9 +1307,13 @@ class Engine:
         if heard:  # расшифровки — сразу в окно чата
             self.bus.emit("heard", chat_id=cid, items=heard)
         person = await self._person_ctx(cid, info["name"], info["kind"], history, argue=argue, target=target)
+        extras = {"react": bool(self.settings["react_on"]),
+                  "stickers": self.my_stickers() if self.settings["stickers_on"] else []}
         res = await self.brain.generate(chat_title=info["name"], chat_kind=info["kind"], note=cfg["note"],
                                         history=history, tone=tone, hint=hint, n=n, for_auto=for_auto,
-                                        person=person, target=target, images=seen["images"])
+                                        person=person, target=target, images=seen["images"], extras=extras)
+        last_in_msg = target or next((m for m in reversed(history) if not m.get("out") and m.get("id")), None)
+        res["react_to"] = last_in_msg["id"] if last_in_msg else None  # реакция — на это сообщение
         res["seen"] = {"photos": seen.get("photos", 0), "stickers": seen.get("stickers", 0), "voices": seen["voices"],
                        "voice_errors": seen["voice_errors"][:2], "videos": seen.get("videos", 0),
                        "video_errors": seen.get("video_errors", [])[:2]}
@@ -1416,7 +1478,7 @@ class Engine:
         meta = {"model": res.get("model"), "effort": res.get("effort") or res.get("effort_requested")}
         # Проверки без ИИ: стоп-слова (деньги, коды, пароли) и ответ, совсем не похожий на тебя
         word = escalation_hit(res.get("last_in", ""), self.settings["escalate_words"])
-        odd = style_mismatch(v["messages"], self.style.stats)
+        odd = style_mismatch([t for t in v["messages"] if reacts.sticker_emoji(t) is None], self.style.stats)
         unheard = (res.get("seen") or {}).get("voice_errors") or []
         if word:
             res.update(needs_you=True, reason=f"в сообщении есть «{word}» — такое Двойник сам не решает")
@@ -1452,7 +1514,8 @@ class Engine:
         now = time.time()
         job = {"id": uuid.uuid4().hex[:10], "chat_id": cid, "messages": v["messages"], "why": v["why"],
                "label": v["label"], "created": now, "send_at": now + delay, "status": "waiting", "reason": "",
-               "reply_to": res.get("reply_to"), "go": asyncio.Event(), "meta": meta, "prompt": res.get("id")}
+               "reply_to": res.get("reply_to"), "go": asyncio.Event(), "meta": meta, "prompt": res.get("id"),
+               "reaction": v.get("reaction") or "", "react_to": res.get("react_to")}
         job["task"] = asyncio.create_task(self._job_runner(job))
         self._jobs[job["id"]] = job
         lv.update(job=job, suggest=None, waiting=None)
@@ -1477,7 +1540,8 @@ class Engine:
                 return
             job["status"] = "sending"
             self._emit_live(cid)
-            self._remember_ours(cid, job["messages"])
+            reacted = await self._react_for(cid, job)
+            self._remember_ours(cid, [_ours_text(t) for t in job["messages"]])
             stop: list[str] = []
 
             def abort() -> bool:  # перед каждым сообщением серии: вдруг уже нажали паузу или выключили «Авто»
@@ -1487,7 +1551,7 @@ class Engine:
                         stop.append(why)
                 return bool(stop)
 
-            sent = await self.tg.send(cid, job["messages"],
+            sent = [] if not job["messages"] else await self.tg.send(cid, job["messages"], stickers=self._sticker_refs(),
                                       typing=self.settings["send_typing" if manual else "auto_typing"]
                                       and not self._ghost("typing"),
                                       mark_read=(True if manual else self.settings["auto_mark_read"])
@@ -1496,13 +1560,22 @@ class Engine:
             for m in sent:
                 self.bus.emit("message", chat_id=cid, name=self.tg.chat_info(cid)["name"], msg=m)
             self._after_send()
+            if not sent and reacted and not job["messages"]:  # ответ — одна реакция
+                job["status"] = "sent"
+                self._log("you_sent" if manual else "auto_sent", cid, f"[реакция {reacted}]",
+                          job.get("why") or "", **({} if manual else {"trigger": "forced" if job.get("forced") else "auto",
+                                                                         **(job.get("meta") or {})}))
+                if not manual:
+                    self._auto_times[cid].append(time.time())
+                return
             if not sent:
                 job["status"], job["reason"] = "cancelled", stop[0] if stop else "не отправлено"
                 self._log("cancelled", cid, "\n".join(job["messages"]), job["reason"], trigger="gate_send",
                           **(job.get("meta") or {}))
                 return
             job["status"] = "sent"
-            texts = "\n".join(m.get("text", "") for m in sent)
+            texts = "\n".join(([f"[реакция {reacted}]"] if reacted else [])
+                              + [m.get("text") or msg_text(m) for m in sent])
             rest = f" Остальное не отправлено: {stop[0]}." if stop else ""
             if manual:
                 self._log("you_sent", cid, texts, "через Двойника, с паузой" + rest)
@@ -1551,9 +1624,11 @@ class Engine:
 
     # ------------------------------------------------------------------ действия из интерфейса
 
-    async def send(self, cid: str, messages: list[str], reply_to: int | None = None) -> None:
+    async def send(self, cid: str, messages: list[str], reply_to: int | None = None, reaction: str = "",
+                   react_to: int | None = None) -> None:
         msgs = [str(m).strip() for m in messages or [] if str(m).strip()]
-        if not msgs:
+        reaction = reacts.reaction_ok(reaction) if react_to else ""
+        if not msgs and not reaction:
             raise UserError("Пустое сообщение")
         lv = self._live(cid)
         if lv["job"] and lv["job"]["status"] == "waiting":
@@ -1564,16 +1639,19 @@ class Engine:
             now = time.time()
             job = {"id": uuid.uuid4().hex[:10], "chat_id": cid, "messages": msgs, "why": "", "label": "",
                    "created": now, "send_at": now + random.uniform(min(lo, hi), max(lo, hi)), "status": "waiting",
-                   "reason": "", "manual": True, "reply_to": reply_to, "go": asyncio.Event()}
+                   "reason": "", "manual": True, "reply_to": reply_to, "go": asyncio.Event(),
+                   "reaction": reaction, "react_to": react_to}
             job["task"] = asyncio.create_task(self._job_runner(job))
             self._jobs[job["id"]] = job
             lv.update(job=job, suggest=None, waiting=None, error=None)
             self._emit_live(cid)
             return
-        self._remember_ours(cid, msgs)
+        reacted = await self._react_for(cid, {"reaction": reaction, "react_to": react_to})
+        self._remember_ours(cid, [_ours_text(t) for t in msgs])
         try:
-            sent = await self.tg.send(cid, msgs, typing=self.settings["send_typing"] and not self._ghost("typing"),
-                                      mark_read=not self._ghost("read"), reply_to=reply_to, pace=self._pace())
+            sent = [] if not msgs else await self.tg.send(
+                cid, msgs, typing=self.settings["send_typing"] and not self._ghost("typing"),
+                mark_read=not self._ghost("read"), reply_to=reply_to, pace=self._pace(), stickers=self._sticker_refs())
         except FloodWait as e:
             self._flood(e)
             raise
@@ -1582,7 +1660,7 @@ class Engine:
         self._after_send()
         lv.update(suggest=None, waiting=None, error=None)
         self._emit_live(cid)
-        self._log("you_sent", cid, "\n".join(msgs), "через Двойника")
+        self._log("you_sent", cid, "\n".join(msgs + ([f"[реакция {reacted}]"] if reacted else [])), "через Двойника")
 
     def dismiss(self, cid: str) -> None:
         self._live(cid).update(suggest=None, waiting=None, error=None)

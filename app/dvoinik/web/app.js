@@ -789,7 +789,7 @@ function msgHtml(m, fresh) {
     ? `<span class="remind-opts">Напомнить: ${REMIND.map(([n, lbl]) => `<button class="chip" data-act="remind" data-id="${esc(m.id)}" data-m="${n}">${lbl}</button>`).join('')}<button class="linkbtn" data-act="remind-menu" data-id="">отмена</button></span>`
     : `<button class="rmbtn" data-act="remind-menu" data-id="${esc(m.id)}" title="Напомнить про это сообщение" aria-label="Напомнить">${ICON.alarm}</button>`) : '';
   const stickerOnly = m.media === 'sticker' && !m.text && !m.deleted ? ' sticker' : '';
-  return out + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}${stickerOnly}" data-mid="${esc(m.id)}">${remind}${who}${photo}${media}${esc(m.text)}${heard}${trHtml}${editsHtml(m)}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span></div>`;
+  return out + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}${stickerOnly}" data-mid="${esc(m.id)}">${remind}${who}${photo}${media}${esc(m.text)}${heard}${trHtml}${editsHtml(m)}${m.my_reaction ? `<span class="myreact" title="Твоя реакция">${esc(m.my_reaction)}</span>` : ''}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span></div>`;
 }
 
 // Как было до правки — под сообщением, по кнопке «изменено»
@@ -884,7 +884,8 @@ function jobHtml(j) {
   const sending = j.status === 'sending';
   return `<div class="variant job">
     <div class="vlabel">${sending ? (j.manual ? 'Печатаю и отправляю…' : 'Отправляю…') : `${j.manual ? 'Отправлю через' : 'Отвечу сам через'} <span data-countdown="${j.send_at}">…</span>`}</div>
-    ${j.messages.map((t) => `<div class="b out ghost">${esc(t)}</div>`).join('')}
+    ${j.reaction ? reactionHtml(j.reaction, j.react_to) : ''}
+    ${j.messages.map(ghostMsg).join('')}
     <div class="timer"><i data-from="${j.created}" data-to="${j.send_at}"></i></div>
     ${j.why ? `<div class="vwhy">${esc(j.why)}</div>` : ''}
     ${sending ? '' : `<div class="vacts">
@@ -900,6 +901,19 @@ const weakHtml = (s) => (s && s.weak_points && s.weak_points.length
   ? `<div class="argue-box"><div class="ab-title">${ICON.swords}<b>Разбор спора</b><span>— где собеседник уязвим</span></div>
       <ul>${s.weak_points.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : '');
 
+// «[стикер 😂]» — черновик-стикер; реакция — что Двойник поставит на сообщение собеседника
+const STICKER_RE = /^\[\s*(?:стикер|sticker)\s*([^\]]*?)\s*\]$/i;
+function ghostMsg(t) {
+  const m = STICKER_RE.exec(String(t).trim());
+  return m ? `<div class="b out ghost stk-ghost" title="Твой стикер с этим эмодзи">${esc(m[1] || '🙂')}<span>стикер</span></div>`
+    : `<div class="b out ghost">${esc(t)}</div>`;
+}
+function reactionHtml(emoji, mid) {
+  const m = mid && S.view ? S.view.messages.find((x) => x.id === mid) : null;
+  const what = m ? (m.text || mediaLabel(m.media, m.emoji)) : '';
+  return `<div class="vreact"><b>${esc(emoji)}</b><span>реакция${what ? ` на «${esc(what.length > 40 ? what.slice(0, 40) + '…' : what)}»` : ' на последнее сообщение'}</span></div>`;
+}
+
 function suggestHtml(s) {
   let h = '';
   if (s.needs_you) h += `<div class="dnote warn"><span><b>Лучше ответь сам.</b> ${esc(s.reason || 'Тут нужно твоё решение.')}</span></div>`;
@@ -911,9 +925,10 @@ function suggestHtml(s) {
     const editing = S.editing && S.editing.id === s.id && S.editing.i === i;
     const body = editing
       ? `<textarea class="inp vedit" id="vedit-${i}" rows="${Math.min(6, v.messages.length + 1)}" aria-label="Текст ответа">${esc(v.messages.join('\n'))}</textarea><div class="help">Каждая строка уйдёт отдельным сообщением</div>`
-      : v.messages.map((t) => `<div class="b out ghost">${esc(t)}</div>`).join('');
+      : v.messages.map(ghostMsg).join('');
     return `<div class="variant">
       ${v.label ? `<div class="vlabel">${esc(v.label)}</div>` : ''}
+      ${v.reaction && !editing ? reactionHtml(v.reaction, s.react_to) : ''}
       ${body}
       ${v.why && !editing ? `<div class="vwhy">${esc(v.why)}</div>` : ''}
       <div class="vacts">${editing ? '<button class="btn small" data-act="edit-cancel">Отмена</button>' : `<button class="btn small" data-act="edit-variant" data-i="${i}">Изменить</button>`}
@@ -1084,10 +1099,10 @@ async function doSuggest(opts = {}) {
   }
 }
 
-async function sendMessages(msgs, replyTo = null) {
+async function sendMessages(msgs, replyTo = null, extra = null) {
   if (S.sending) return false;
   S.sending = true;
-  const body = replyTo ? { messages: msgs, reply_to: replyTo } : { messages: msgs };
+  const body = { messages: msgs, ...(replyTo ? { reply_to: replyTo } : {}), ...(extra || {}) };
   try { return await run(() => api(`/api/chats/${enc(S.cur)}/send`, body)); } finally { S.sending = false; }
 }
 
@@ -1835,6 +1850,8 @@ function renderSettings() {
       ${field('consider_person', 'Учитывать собеседника', sw('consider_person'), 'Какой это человек: его характер, что для него важно, что его задевает (карточка собеседника), и как он пишет. Пишет Двойник всё равно в твоём общем стиле. Если выключить, Двойник отвечает всем одинаково.')}
       ${field('see_photos', 'Смотреть фото', sw('see_photos'), 'Фото из свежих сообщений собеседника (до 4 за раз) уходят в Claude вместе с перепиской: он видит, что на них, и отвечает с учётом этого.')}
       ${field('see_videos', 'Смотреть видео', sw('see_videos'), 'Видео, гифки и кружки: Двойник берёт из ролика несколько кадров (Claude видит их картинками), а речь из видео расшифровывает распознаватель на этом компьютере. Видео больше 40 МБ — только обложка. По ссылкам Двойник не переходит никогда.')}
+      ${field('react_on', 'Ставить реакции', sw('react_on'), 'Двойник может ответить реакцией (😂, 👍, ❤…) — или поставить её вместе с ответом, — если ты сам так делаешь в этой переписке. Видит, где ты ставил реакции раньше.')}
+      ${field('stickers_on', 'Отвечать твоими стикерами', sw('stickers_on'), 'Только твоими: Двойник берёт стикеры, которые ты сам отправлял (из выученных переписок и новых), и выбирает по эмодзи. Чужих и выдуманных не бывает.')}
       ${field('see_stickers', 'Смотреть стикеры', sw('see_stickers'), 'Claude видит сам стикер картинкой (у анимированных — первый кадр), а не только эмодзи, — и понимает, что им хотели сказать.')}
       ${field('hear_voice', 'Слушать голосовые', sw('hear_voice'), voiceHelp())}
       ${st.demo ? '' : `<div class="row"><label>Распознавание речи</label><div id="stt-box">${sttHtml()}</div></div>`}
@@ -2266,9 +2283,10 @@ const ACT = {
     const i = +a.dataset.i;
     const ta = $('#vedit-' + i);
     const msgs = ta ? ta.value.split('\n').map((x) => x.trim()).filter(Boolean) : s.variants[i].messages;
-    if (!msgs.length) { toast('Пустое сообщение', 'err'); return; }
+    const reaction = ta ? '' : (s.variants[i].reaction || '');
+    if (!msgs.length && !reaction) { toast('Пустое сообщение', 'err'); return; }
     S.editing = null;
-    await sendMessages(msgs, s.to ? s.to.id : null);
+    await sendMessages(msgs, s.to ? s.to.id : null, reaction ? { reaction, react_to: s.react_to } : null);
   },
   'job-cancel': (a) => run(() => api(`/api/jobs/${enc(a.dataset.id)}/cancel`, {})),
   'job-now': (a) => run(() => api(`/api/jobs/${enc(a.dataset.id)}/now`, {})),

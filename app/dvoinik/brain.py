@@ -7,7 +7,7 @@ import json
 import re
 import time
 
-from . import llm
+from . import llm, reacts
 from .config import UserError
 from .style import StyleModel, format_pairs, msg_text, polish, stats_text
 
@@ -47,8 +47,10 @@ SYSTEM_TEMPLATE = """Ты — «Двойник». Ты пишешь сообще
 В needs_you_reason — коротко, по-русски, почему.
 10. Учитывай, какой человек собеседник. Если в запросе есть блок <person> — там его портрет: характер, что для него важно, чем он живёт, на что обижается, что любит и не любит. Решай, что и как сказать, исходя из того, кто он: обидчивому — без резких подколов, тому, кто ценит прямоту, — без увиливаний, тому, кто переживает, — поддержка, а не отмашка; вспоминай его интересы и обстоятельства, если к месту. Человек один и тот же в личке и в группах: что он писал в группе — это тоже он, но в группе собеседников несколько, и у каждого участника свой характер — отвечай тому, кто обратился, с оглядкой на то, какой это человек, и помни, что группу читают все. Манера письма при этом остаётся твоей — из общего портрета стиля, а не из того, как ты раньше писал именно этому человеку. Подстраивайся под настроение и темп собеседника в последних сообщениях: торопится — короче, расстроен — без шуток. В "considered" — одна короткая фраза по-русски: что ты учёл о том, какой это человек.
 
+12. Реакции и стикеры — только если в запросе есть блок «Реакции и стикеры». «reaction» — одна реакция-эмодзи на последнее сообщение собеседника (из списка в том блоке) или null. Его стикер — отдельным сообщением вида «[стикер 😂]» в messages, только с эмодзи из его списка стикеров. Ответить можно и одной реакцией (messages: []) — если он сам так делает, например на мем, фото, «спасибо» или «ок». Не больше одной реакции и одного стикера в варианте; ставь их так же часто, как он, — не чаще.
+
 Формат ответа — только JSON, без пояснений и без ```:
-{{"variants":[{{"label":"1–3 слова о подходе","messages":["сообщение 1","сообщение 2"],"why":"одно предложение: почему такой ответ"}}],"considered":"что учёл о собеседнике","needs_you":false,"needs_you_reason":""}}"""
+{{"variants":[{{"label":"1–3 слова о подходе","messages":["сообщение 1","сообщение 2"],"reaction":null,"why":"одно предложение: почему такой ответ"}}],"considered":"что учёл о собеседнике","needs_you":false,"needs_you_reason":""}}"""
 
 ARGUE_RULES = """Это спор или словесная перепалка, и он хочет победить. Сначала разбери последние слова собеседника: где он неправ или уязвим — подмена темы, противоречие (в том числе с тем, что он писал раньше), преувеличение, обобщение без примеров, нет доводов, переход на личности.
 Пиши в его манере: коротко, как он сам спорит в переписке, без оправданий и простыней. Побеждай умом, точностью и юмором — спокойный и точный ответ сильнее крика.
@@ -144,7 +146,8 @@ def format_history(msgs: list[dict], now: float | None = None) -> str:
         else:
             stamp = d.strftime("%d.%m %H:%M")
         who = "Я" if m.get("out") else (m.get("who") or "Собеседник")
-        lines.append(f"[{stamp}] {who}: {msg_text(m) or '[пусто]'}")
+        mine = f" (Я поставил реакцию {m['my_reaction']})" if m.get("my_reaction") else ""
+        lines.append(f"[{stamp}] {who}: {msg_text(m) or '[пусто]'}{mine}")
     return "\n".join(lines)
 
 
@@ -177,7 +180,9 @@ def _extract_json(text: str):
     raise ValueError("в ответе нет JSON")
 
 
-def parse_reply(text: str, n: int) -> dict:
+def parse_reply(text: str, n: int, stickers: set | None = None, react: bool = False) -> dict:
+    """stickers — эмодзи его стикеров, которые можно отправить (None — стикеры выключены);
+    react — можно ли ставить реакции."""
     obj = _extract_json(text)
     if not isinstance(obj, dict):
         raise ValueError("ответ не объект")
@@ -198,9 +203,18 @@ def parse_reply(text: str, n: int) -> dict:
         if not isinstance(msgs, list):
             continue
         msgs = [str(x).strip() for x in msgs if str(x).strip()][:4]
-        if msgs:
+        keep = []
+        for t in msgs:  # стикер — только из его собственных; выдуманный или чужой — выбрасываем
+            e = reacts.sticker_emoji(t)
+            if e is None:
+                keep.append(t)
+            elif stickers and e in stickers and not any(reacts.sticker_emoji(k) for k in keep):
+                keep.append(reacts.sticker_token(e))
+        msgs = keep
+        reaction = reacts.reaction_ok(str(v.get("reaction") or "")) if react else ""
+        if msgs or reaction:
             out.append({"label": str(v.get("label") or "").strip()[:40], "messages": msgs,
-                        "why": str(v.get("why") or "").strip()[:400]})
+                        "why": str(v.get("why") or "").strip()[:400], "reaction": reaction})
     if not out:
         raise ValueError("пустой список вариантов")
     weak = obj.get("weak_points")
@@ -219,6 +233,25 @@ def _considered(value) -> str:
     text = str(value or "").strip()
     text = re.sub(r"^(?:я\s+)?уч(?:ёл|ел|ла|ли|итываю|итываем|тено)\b[\s:,—–-]*", "", text, flags=re.I).strip()
     return text[:240]
+
+
+def reactions_block(history: list[dict], extras: dict) -> str:
+    """«Реакции и стикеры»: что можно и как часто он сам так делает в этой переписке."""
+    react, stickers = bool(extras.get("react")), list(extras.get("stickers") or [])
+    if not react and not stickers:
+        return ""
+    lines = ["Реакции и стикеры (необязательно — только если он сам так сделал бы):"]
+    if react:
+        mine = [m["my_reaction"] for m in history if m.get("my_reaction")]
+        if mine:
+            top = sorted(set(mine), key=lambda e: -mine.count(e))[:4]
+            lines.append(f"— В этой переписке он ставил реакции {len(mine)} раз (чаще всего {' '.join(top)}).")
+        else:
+            lines.append("— Реакций в этой переписке он не ставил — ставь реакцию, только если она очень к месту.")
+        lines.append("— Реакции, которые можно поставить: " + " ".join(reacts.REACTIONS[:40]))
+    if stickers:
+        lines.append("— Его стикеры, которые можно отправить (сообщением «[стикер эмодзи]»): " + " ".join(stickers))
+    return "\n".join(lines)
 
 
 def query_from(history: list[dict]) -> str:
@@ -344,7 +377,8 @@ class Brain:
 
     def _reply_prompt(self, *, chat_title: str, chat_kind: str, note: str, history: list[dict],
                       similar: list[dict], tone: dict, hint: str, n: int, for_auto: bool,
-                      person: dict | None = None, target: dict | None = None, photos: int = 0) -> str:
+                      person: dict | None = None, target: dict | None = None, photos: int = 0,
+                      extras: dict | None = None) -> str:
         now = dt.datetime.now()
         parts = [f"Сейчас: {WEEKDAYS[now.weekday()]}, {now:%d.%m}, {now:%H:%M}.",
                  f"Чат: {chat_title} ({'личная переписка' if chat_kind == 'private' else 'группа'})."]
@@ -368,6 +402,9 @@ class Brain:
                          "с учётом увиденного — как ответил бы он сам: отреагируй на то, что там на самом деле, без "
                          "пересказа картинки «как робот». Голосовые и речь в видео даны расшифровкой — это то, "
                          "что человек сказал вслух.")
+        block = reactions_block(history, extras or {})
+        if block:
+            parts.append(block)
         parts.append(f"Режим ответа: {tone.get('emoji', '')} {tone['name']} — {tone['prompt']}")
         if hint.strip():
             parts.append(f"Что он хочет сказать по смыслу: «{hint.strip()}». Передай именно этот смысл — "
@@ -412,7 +449,7 @@ class Brain:
     async def generate(self, *, chat_title: str, chat_kind: str, note: str, history: list[dict], tone: dict,
                        hint: str = "", n: int = 3, for_auto: bool = False, effort: str | None = None,
                        person: dict | None = None, target: dict | None = None,
-                       images: list[dict] | None = None) -> dict:
+                       images: list[dict] | None = None, extras: dict | None = None) -> dict:
         """images — фото из переписки, которые ИИ увидит (см. media.py); их номера уже стоят в истории."""
         query = msg_text(target) if target else query_from(history)
         # С учётом собеседника похожие ситуации берутся из других чатов: ответ строится на том, какой он
@@ -423,12 +460,15 @@ class Brain:
         images = images or []
         user = self._reply_prompt(chat_title=chat_title, chat_kind=chat_kind, note=note, history=history,
                                   similar=similar, tone=tone, hint=hint, n=n, for_auto=for_auto, person=person,
-                                  target=target, photos=len(images))
+                                  target=target, photos=len(images), extras=extras)
+        extras = extras or {}
+        allowed = set(extras.get("stickers") or []) or None
+        react = bool(extras.get("react"))
         system = self.system_prompt()
         text, usage, model, used = await llm.complete(self.settings, system, user, "reply", effort, images)
         cost = self.usage.add(model, usage)
         try:
-            result = parse_reply(text, n)
+            result = parse_reply(text, n, allowed, react)
         except ValueError:
             text, usage, model, used = await llm.complete(
                 self.settings, system,
@@ -436,13 +476,16 @@ class Brain:
                 "reply", effort, images)
             cost += self.usage.add(model, usage)
             try:
-                result = parse_reply(text, n)
+                result = parse_reply(text, n, allowed, react)
             except ValueError:
                 raise llm.LLMError("ИИ ответил в неправильном формате — попробуй ещё раз", kind="format")
         if self.settings["style_polish"]:
-            for v in result["variants"]:
-                v["messages"] = polish(v["messages"], self.style.stats)
-        result["variants"] = [v for v in result["variants"] if v["messages"]]
+            for v in result["variants"]:  # стикеры не трогаем — это не текст
+                texts = polish([t for t in v["messages"] if reacts.sticker_emoji(t) is None], self.style.stats)
+                it = iter(texts)
+                v["messages"] = [t if reacts.sticker_emoji(t) is not None else next(it, "") for t in v["messages"]]
+                v["messages"] = [t for t in v["messages"] if t]
+        result["variants"] = [v for v in result["variants"] if v["messages"] or v.get("reaction")]
         if not result["variants"]:
             raise llm.LLMError("ИИ не предложил ни одного варианта — попробуй ещё раз", kind="format")
         result["cost"] = round(cost, 5)

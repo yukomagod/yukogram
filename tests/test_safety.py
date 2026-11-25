@@ -246,6 +246,56 @@ class AutoReplySafety(EngineCase):
         self.assertEqual(self.engine.live[cid]["job"]["chat_id"], cid)
 
 
+class ReactionsAndStickers(EngineCase):
+    """Реакции и твои стикеры в ответах."""
+
+    def test_parse_keeps_only_allowed(self) -> None:
+        text = json.dumps({"variants": [
+            {"label": "a", "messages": ["[стикер 😂]", "ахах"], "reaction": "❤️", "why": ""},
+            {"label": "b", "messages": ["[стикер 🦖]"], "reaction": "🖕", "why": ""},  # чужой стикер, грубая реакция
+            {"label": "c", "messages": [], "reaction": "👍", "why": ""}]}, ensure_ascii=False)
+        r = brain.parse_reply(text, 3, {"😂"}, True)
+        self.assertEqual([(v["messages"], v["reaction"]) for v in r["variants"]],
+                         [(["[стикер 😂]", "ахах"], "❤"), ([], "👍")])
+        r = brain.parse_reply(text, 3, None, False)  # всё выключено
+        self.assertEqual([v["messages"] for v in r["variants"]], [["ахах"]])
+
+    def test_history_shows_my_reactions(self) -> None:
+        text = brain.format_history([{"t": time.time(), "out": False, "who": "Аня", "text": "смотри мем",
+                                      "my_reaction": "😂"}])
+        self.assertIn("(Я поставил реакцию 😂)", text)
+
+    async def test_auto_answers_with_reaction_only(self) -> None:
+        self.fake.reply = {"variants": [{"label": "Реакция", "messages": [], "reaction": "👍", "why": "так он делает"}],
+                           "needs_you": False}
+        self.set_chat(mode="auto")
+        await self.incoming("спасибо!")
+        mid = self.engine.tg._next
+        self.assertTrue(await until(lambda: getattr(self.engine.tg, "reactions", None)))
+        self.assertEqual(self.engine.tg.reactions, [(self.CHAT, mid, "👍")])
+        self.assertTrue(await until(lambda: any(e["text"] == "[реакция 👍]" for e in self.journal("auto_sent"))))
+        self.assertEqual(self.outs(), [])  # текста не было
+
+    async def test_auto_sends_my_sticker(self) -> None:
+        self.engine._stickers_live["😂"] = (self.CHAT, 1, int(time.time()))
+        self.fake.reply = {"variants": [{"label": "Стикер", "messages": ["[стикер 😂]", "[стикер 🦖]"], "why": ""}],
+                           "needs_you": False}
+        self.set_chat(mode="auto")
+        await self.incoming("смотри что нашёл")
+        self.assertTrue(await until(lambda: len(self.outs()) == 1))
+        self.assertEqual((self.outs()[0]["media"], self.outs()[0]["emoji"]), ("sticker", "😂"))
+        self.assertIn("😂", self.fake.users[0])  # Claude знал, какие стикеры можно
+        await asyncio.sleep(0.2)
+        self.assertNotIn(self.CHAT, self.engine._pause_until)  # свой стикер — не «ты ответил сам»
+
+    async def test_manual_send_with_reaction(self) -> None:
+        await self.incoming("я сдал экзамен")
+        mid = self.engine.tg._next
+        await self.engine.send(self.CHAT, ["красава"], reaction="🔥", react_to=mid)
+        self.assertEqual(self.engine.tg.reactions, [(self.CHAT, mid, "🔥")])
+        self.assertEqual(self.outs()[-1]["text"], "красава")
+
+
 class StickersSeen(EngineCase):
     """Стикеры: Claude видит саму картинку, окно показывает стикеры и обложки."""
 
