@@ -2993,18 +2993,6 @@ async function newChatCreate() {
     toast(e.message, 'err');
   }
 }
-Object.assign(ACT, {
-  'new-menu': (a) => {
-    if ($('#ctxmenu')) { closeMenu(); return; }
-    if (S.state.tg.state !== 'ready') { toast('Сначала подключи Telegram в настройках'); return; }
-    const r = a.getBoundingClientRect();
-    popMenu(r.left, r.bottom + 4, `<button class="ctx-item ic" role="menuitem" data-act="new-chat" data-v="group">${ICON.group}<span>Новая группа</span></button>
-      <button class="ctx-item ic" role="menuitem" data-act="new-chat" data-v="channel">${ICON.megaphone}<span>Новый канал</span></button>`);
-  },
-  'new-chat': (a) => { closeMenu(); openNewChat(a.dataset.v === 'channel' ? 'channel' : 'group'); },
-  'new-close': () => closeNewChat(),
-  'new-create': () => newChatCreate(),
-});
 document.addEventListener('input', (e) => {
   const nc = S.newChat, t = e.target;
   if (!nc) return;
@@ -4934,6 +4922,19 @@ Object.assign(ACT, {
   'chat-mute-open': () => { if (S.menu) { S.menu.muteOpen = !S.menu.muteOpen; renderChatMenu('chat-mute-open'); } },
   'ask-yes': () => answerDanger({ both: !!$('#ask-both')?.checked }),
   'ask-no': () => answerDanger(null),
+});
+// Новая группа и канал
+Object.assign(ACT, {
+  'new-menu': (a) => {
+    if ($('#ctxmenu')) { closeMenu(); return; }
+    if (S.state.tg.state !== 'ready') { toast('Сначала подключи Telegram в настройках'); return; }
+    const r = a.getBoundingClientRect();
+    popMenu(r.left, r.bottom + 4, `<button class="ctx-item ic" role="menuitem" data-act="new-chat" data-v="group">${ICON.group}<span>Новая группа</span></button>
+      <button class="ctx-item ic" role="menuitem" data-act="new-chat" data-v="channel">${ICON.megaphone}<span>Новый канал</span></button>`);
+  },
+  'new-chat': (a) => { closeMenu(); openNewChat(a.dataset.v === 'channel' ? 'channel' : 'group'); },
+  'new-close': () => closeNewChat(),
+  'new-create': () => newChatCreate(),
 });
 // Панель закрывается щелчком мимо (поле ввода — не мимо: можно печатать и вставлять эмодзи) и по Esc
 document.addEventListener('click', (e) => {
