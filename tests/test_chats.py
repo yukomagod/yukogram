@@ -529,7 +529,7 @@ class EngineChats(T.EngineCase):
     async def test_menu_by_kind_and_service_chat(self):
         e = self.engine
         self.assertEqual(await e.chat_menu("101"),
-                         {"can": ["mute", "pin", "archive", "readmark", "clear", "delete", "block"], "blocked": False})
+                         {"can": ["mute", "pin", "archive", "readmark", "clear", "delete", "block"], "blocked": False, "contact": True})
         self.assertEqual((await e.chat_menu("-1004"))["can"], ["mute", "pin", "archive", "readmark", "clear", "delete"])
         self.assertEqual((await e.chat_menu("-1001000000001"))["can"], ["mute", "pin", "archive", "readmark", "leave"])
         self.assertEqual((await e.chat_menu("888"))["can"], ["block"])              # человек из поиска, чата нет
@@ -537,7 +537,7 @@ class EngineChats(T.EngineCase):
         await e.join("-1001000000002")
         self.assertEqual((await e.chat_menu("-1001000000002"))["can"],
                          ["mute", "pin", "archive", "readmark", "clear", "leave"])
-        self.assertEqual(await e.chat_menu("777000"), {"can": [], "blocked": False})
+        self.assertEqual(await e.chat_menu("777000"), {"can": [], "blocked": False, "contact": False})
         for do in ("mute", "block", "clear", "delete"):
             with self.assertRaises(UserError) as cm:
                 await e.chat_do("777000", do, seconds=0)

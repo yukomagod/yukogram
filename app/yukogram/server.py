@@ -310,6 +310,65 @@ def create_app(engine: Engine, port: int) -> Starlette:
         return await engine.create_chat(str(body.get("kind", "")), str(body.get("title", "")),
                                         str(body.get("about", "")), members if isinstance(members, list) else [])
 
+    async def contacts_get(request, body):
+        return {"contacts": await engine.contacts_list()}
+
+    async def contact_add(request, body):
+        return await engine.contact_add(str(body.get("phone") or ""), str(body.get("first_name") or ""),
+                                        str(body.get("last_name") or ""))
+
+    async def contact_save(request, body):
+        return await engine.contact_save(request.path_params["uid"], str(body.get("first_name") or ""),
+                                         str(body.get("last_name") or ""))
+
+    async def contact_delete(request, body):
+        return await engine.contact_delete(request.path_params["uid"])
+
+    async def me_get(request, body):
+        return await engine.me_profile()
+
+    async def me_save(request, body):
+        return await engine.me_save(str(body.get("first_name") or ""), str(body.get("last_name") or ""),
+                                    str(body.get("about") or ""))
+
+    async def me_username_check(request, body):
+        return await engine.me_username_check(str(body.get("username") or ""))
+
+    async def me_username_save(request, body):
+        return await engine.me_username_save(str(body.get("username") or ""))
+
+    async def me_photo_set(request, body):
+        from starlette.requests import ClientDisconnect
+        name = urllib.parse.unquote(request.headers.get("x-filename", "") or "photo")
+        mime = request.headers.get("x-mime", "")
+        try:
+            length = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            length = 0
+        try:
+            return await engine.me_photo_set(request.stream(), name, mime, length=length)
+        except ClientDisconnect:
+            raise UserError("Загрузку прервали")
+
+    async def me_photo_delete(request, body):
+        return await engine.me_photo_delete()
+
+    async def me_photo_get(request: Request):
+        """Своё фото профиля (нет фото — 404, окно покажет буквы)."""
+        if not allowed(request):
+            return Response(status_code=403)
+        got = await engine.me_photo()
+        if not got:
+            return Response(status_code=404)
+        mime, data = got
+        return Response(data, media_type=mime, headers={"Cache-Control": "private, no-cache"})
+
+    async def me_privacy_get(request, body):
+        return {"rules": await engine.tg_privacy()}
+
+    async def me_privacy_set(request, body):
+        return await engine.tg_privacy_set(body.get("key"), body.get("value"))
+
     async def chat_dismiss(request, body):
         engine.dismiss(cid(request))
         return {"ok": True}
@@ -766,6 +825,19 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/chats/{cid}/menu", chat_menu),
         r("/api/chats/{cid}/do", chat_do, P),
         r("/api/new_chat", new_chat, P),
+        r("/api/contacts", contacts_get),
+        r("/api/contacts/add", contact_add, P),
+        r("/api/contacts/{uid}/save", contact_save, P),
+        r("/api/contacts/{uid}/delete", contact_delete, P),
+        r("/api/me", me_get),
+        r("/api/me/save", me_save, P),
+        r("/api/me/username/check", me_username_check, P),
+        r("/api/me/username/save", me_username_save, P),
+        Route("/api/me/photo", me_photo_get),
+        r("/api/me/photo/set", me_photo_set, P),
+        r("/api/me/photo/delete", me_photo_delete, P),
+        r("/api/me/privacy", me_privacy_get),
+        r("/api/me/privacy/set", me_privacy_set, P),
         r("/api/chats/{cid}/dismiss", chat_dismiss, P),
         r("/api/chats/{cid}/read", chat_read, P),
         r("/api/chats/{cid}/translate", chat_translate, P),

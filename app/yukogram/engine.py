@@ -3243,7 +3243,10 @@ class Engine:
     async def profile(self, pid: str) -> dict:
         if not self.tg.ready():
             raise UserError("Telegram не подключён")
-        return await self.tg.profile(str(pid))
+        p = await self.tg.profile(str(pid))
+        if p.get("kind") == "private" and not p.get("bot"):
+            p["contact"] = await self.tg.is_contact(p["id"], known=p.get("contact"))
+        return p
 
     async def join(self, cid: str) -> dict:
         await self.tg.join(cid)
@@ -3973,7 +3976,8 @@ class Engine:
         cid = str(cid)
         kind, joined = self._chat_kind(cid)
         can = self.chat_can(cid, kind, joined)
-        return {"can": can, "blocked": await self.tg.is_blocked(cid) if "block" in can else False}
+        return {"can": can, "blocked": await self.tg.is_blocked(cid) if "block" in can else False,
+                "contact": await self.tg.is_contact(cid) if "block" in can else False}
 
     async def chat_do(self, cid: str, do: str, seconds=None, both: bool = False) -> dict:
         cid = str(cid)
@@ -4108,6 +4112,182 @@ class Engine:
         self._log("info", got["id"], f"Создана группа «{title}»" if kind == "group" else f"Создан канал «{title}»",
                   note, trigger="chat", do="create")
         return {"chat": {"id": got["id"], "name": got["name"], "kind": got["kind"]}, "missing": missing}
+
+    # ---- контакты и свой профиль ----
+
+    PRIVACY_CHOICES = {"last_seen": ("all", "contacts", "nobody"), "phone": ("all", "contacts", "nobody"),
+                       "photo": ("all", "contacts", "nobody"), "forwards": ("all", "contacts", "nobody"),
+                       "calls": ("all", "contacts", "nobody"), "invites": ("all", "contacts")}
+
+    @staticmethod
+    async def _ask_tg(coro):
+        """Запрос профиля или контактов: просьбу Telegram подождать — человеку по-русски (авто-ответы не трогаем)."""
+        try:
+            return await coro
+        except FloodWait as e:
+            raise UserError(f"Telegram просит подождать {e.seconds} сек — попробуй позже") from e
+
+    @staticmethod
+    def _names(first, last) -> tuple[str, str]:
+        first, last = " ".join(str(first or "").split()), " ".join(str(last or "").split())
+        if not first:
+            raise UserError("Напиши имя")
+        if len(first) > 64:
+            raise UserError("Имя — не длиннее 64 знаков")
+        if len(last) > 64:
+            raise UserError("Фамилия — не длиннее 64 знаков")
+        return first, last
+
+    @staticmethod
+    def _phone(phone) -> str:
+        digits = re.sub(r"\D", "", str(phone or ""))
+        if digits.startswith("00"):
+            digits = digits[2:]
+        if not 7 <= len(digits) <= 15 or digits.startswith("0"):
+            raise UserError("Введи номер полностью, с кодом страны: +972…")
+        return "+" + digits
+
+    @staticmethod
+    def _username_problem(name: str) -> str:
+        if len(name) < 5:
+            return "Имя пользователя — не короче 5 знаков"
+        if len(name) > 32:
+            return "Имя пользователя — не длиннее 32 знаков"
+        if not re.fullmatch(r"[A-Za-z0-9_]+", name):
+            return "Можно только латинские буквы, цифры и _"
+        if not name[0].isalpha():
+            return "Имя пользователя начинается с латинской буквы"
+        if name.endswith("_"):
+            return "Имя пользователя не может кончаться на _"
+        return ""
+
+    @staticmethod
+    def _with_max(p: dict) -> dict:
+        return {**p, "about_max": 140 if p.get("premium") else 70}
+
+    def _drop_my_avatar(self) -> None:
+        """Своё фото сменилось: старое в кеше списка чатов не остаётся."""
+        me = str((self.tg.me or {}).get("id") or "")
+        if re.fullmatch(r"\d+", me):
+            for ext in ("jpg", "none"):
+                (DATA_DIR / "avatars" / f"{me}.{ext}").unlink(missing_ok=True)
+
+    async def contacts_list(self) -> list[dict]:
+        got = await self._ask_tg(self.tg.contacts())
+        return sorted(got, key=lambda c: (not c["online"], -c["seen"], c["name"].lower()))
+
+    async def contact_add(self, phone, first_name, last_name="") -> dict:
+        phone = self._phone(phone)
+        first, last = self._names(first_name, last_name)
+        item = await self._ask_tg(self.tg.import_contact(phone, first, last))
+        if item is None:
+            raise UserError("Такого номера нет в Telegram — или человек не даёт находить себя по номеру")
+        return {"contact": item}
+
+    async def contact_save(self, uid, first_name, last_name="") -> dict:
+        from .tg import person_id
+        uid = person_id(uid, (self.tg.me or {}).get("id"))
+        first, last = self._names(first_name, last_name)
+        return {"contact": await self._ask_tg(self.tg.save_contact(uid, first, last))}
+
+    async def contact_delete(self, uid) -> dict:
+        from .tg import person_id
+        uid = person_id(uid, (self.tg.me or {}).get("id"))
+        return await self._ask_tg(self.tg.delete_contact(uid))
+
+    async def me_profile(self) -> dict:
+        return self._with_max(await self._ask_tg(self.tg.my_profile()))
+
+    async def me_save(self, first_name, last_name, about) -> dict:
+        first, last = self._names(first_name, last_name)
+        about = " ".join(str(about or "").split())
+        premium = bool((self.tg.me or {}).get("premium"))
+        limit = 140 if premium else 70
+        if len(about) > limit:
+            raise UserError(f"«О себе» — не длиннее {limit} знаков" + ("" if premium else " (с Telegram Premium — до 140)"))
+        return self._with_max(await self._ask_tg(self.tg.update_profile(first, last, about)))
+
+    def _username_step(self, name) -> tuple[str, str, str]:
+        """Общая проверка имени пользователя для check и save: (имя без @, итог, текст).
+
+        Итог: "empty" (убрать @), "mine" (то же, что сейчас), "bad" (текст — что не так), "ask" (спросить Telegram)."""
+        name = str(name or "").strip().removeprefix("@")
+        mine = str((self.tg.me or {}).get("username") or "")
+        if not name:
+            return name, "empty" if mine else "mine", "Без имени пользователя тебя не найдут по @"
+        if name.lower() == mine.lower():
+            return name, "mine", "Это твоё имя пользователя"
+        problem = self._username_problem(name)
+        return (name, "bad", problem) if problem else (name, "ask", "")
+
+    async def me_username_check(self, name) -> dict:
+        name, how, text = self._username_step(name)
+        if how != "ask":
+            return {"ok": how != "bad", "text": text}
+        try:
+            free = await self.tg.check_username(name)
+        except FloodWait as e:
+            return {"ok": False, "text": f"Telegram просит подождать {e.seconds} сек — проверь позже"}
+        except UserError as e:
+            return {"ok": False, "text": str(e)}
+        return {"ok": bool(free), "text": "Свободно" if free else "Это имя уже занято"}
+
+    async def me_username_save(self, name) -> dict:
+        name, how, text = self._username_step(name)
+        if how == "mine":
+            return await self.me_profile()
+        if how == "bad":
+            raise UserError(text)
+        return self._with_max(await self._ask_tg(self.tg.set_username(name)))
+
+    async def me_photo_set(self, chunks, name: str, mime: str, length: int = 0) -> dict:
+        from .tg import image_mime
+        if length > outbox.PHOTO_MAX:
+            raise UserError("Фото — не больше 10 МБ")
+        up = await self.uploads.save(chunks, name, mime, outbox.PHOTO_MAX)
+        try:
+            path = self.uploads.get(up["id"])["path"]
+            try:
+                with open(path, "rb") as f:
+                    kind = image_mime(f.read(16))
+            except OSError as e:
+                raise UserError("Не получилось открыть эту картинку — выбери другую") from e
+            if kind not in ("image/jpeg", "image/png"):
+                raise UserError("Фото профиля — картинка JPG или PNG")
+            got = self._with_max(await self._ask_tg(self.tg.set_photo(str(path))))
+        finally:
+            self.uploads.drop(up["id"])
+        self._drop_my_avatar()
+        return got
+
+    async def me_photo_delete(self) -> dict:
+        got = self._with_max(await self._ask_tg(self.tg.delete_photo()))
+        self._drop_my_avatar()
+        return got
+
+    async def me_photo(self) -> tuple[str, bytes] | None:
+        try:
+            return await self.tg.my_photo()
+        except Exception:
+            return None
+
+    def _privacy_rule(self, key: str, rule: dict) -> dict:
+        choices = list(self.PRIVACY_CHOICES[key])
+        if rule["value"] not in choices:  # так поставили на телефоне — окно покажет, что стоит
+            choices.append(rule["value"])
+        return {"key": key, "value": rule["value"], "exceptions": rule["exceptions"], "choices": choices}
+
+    async def tg_privacy(self) -> list[dict]:
+        got = await self._ask_tg(self.tg.privacy())
+        return [self._privacy_rule(k, got[k]) for k in self.PRIVACY_CHOICES]
+
+    async def tg_privacy_set(self, key, value) -> dict:
+        if not isinstance(key, str) or key not in self.PRIVACY_CHOICES:
+            raise UserError("Не понял, какую настройку поменять")
+        if not isinstance(value, str) or value not in self.PRIVACY_CHOICES[key]:
+            raise UserError("Такого варианта здесь нет")
+        rule = await self._ask_tg(self.tg.set_privacy(key, value))
+        return {"rule": self._privacy_rule(key, rule)}
 
     def job_action(self, job_id: str, action: str) -> None:
         job = self._jobs.get(job_id)

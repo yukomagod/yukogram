@@ -2369,12 +2369,10 @@ class TG:
         try:
             with open(path, "rb") as f:
                 ext = "png" if image_mime(f.read(16)) == "image/png" else "jpg"
-        except OSError:
-            ext = "jpg"  # не открылся — об этом скажет сама загрузка
-        try:  # Telegram берёт тип по имени файла, а у временного файла имя ".bin"
-            f = await self._run(self.client.upload_file(path, file_name="photo." + ext), "загрузил фото")
         except OSError as e:
             raise UserError("Не получилось открыть эту картинку — выбери другую") from e
+        # Telegram берёт тип по имени файла, а у временного файла имя ".bin"; обрыв связи тут — не «плохая картинка»
+        f = await self._run(self.client.upload_file(path, file_name="photo." + ext), "загрузил фото")
         await self._ask(functions.photos.UploadProfilePhotoRequest(file=f), "поставил фото")
         return await self.my_profile()
 

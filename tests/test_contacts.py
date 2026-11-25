@@ -347,9 +347,11 @@ class TgProfile(TgCase):
         async def download_profile_photo(who, file=None, download_big=False):
             return demo.demo_png(16, 16) if who == "me" and file is bytes and download_big else None
         t.client.upload_file, t.client.download_profile_photo = upload_file, download_profile_photo
-        self.assertTrue((await t.set_photo("C:/tmp/me.jpg"))["photo"])
+        jpg = T.DATA / "me.jpg"
+        jpg.write_bytes(bytes([0xFF, 0xD8, 0xFF]) + b"0" * 32)
+        self.assertTrue((await t.set_photo(str(jpg)))["photo"])
         up = next(r for r in asked if isinstance(r, functions.photos.UploadProfilePhotoRequest))
-        self.assertEqual((uploaded, up.file.id, up.video, bool(up.fallback)), (["C:/tmp/me.jpg"], 9, None, False))
+        self.assertEqual((uploaded, up.file.id, up.video, bool(up.fallback)), ([str(jpg)], 9, None, False))
         png = T.DATA / "me2.png"
         png.write_bytes(demo.demo_png(16, 16))
         await t.set_photo(str(png))
@@ -364,8 +366,17 @@ class TgProfile(TgCase):
         self.assertEqual(str(cm.exception), "Фото профиля и так нет")
         t.client.replies[functions.photos.UploadProfilePhotoRequest] = errors.PhotoCropSizeSmallError(request=None)
         with self.assertRaises(UserError) as cm:
-            await t.set_photo("C:/tmp/tiny.jpg")
+            await t.set_photo(str(jpg))
         self.assertEqual(str(cm.exception), "Фото слишком маленькое — выбери побольше")
+        with self.assertRaises(UserError) as cm:                                # файла нет — «не открыть»
+            await t.set_photo(str(T.DATA / "нет.jpg"))
+        self.assertEqual(str(cm.exception), "Не получилось открыть эту картинку — выбери другую")
+
+        async def lost(path, **kw):
+            raise ConnectionError("нет связи")
+        t.client.upload_file = lost
+        with self.assertRaises(ConnectionError):                                # обрыв связи — не «плохая картинка»
+            await t.set_photo(str(jpg))
 
         async def broken(*a, **kw):
             raise ConnectionError("нет связи")
@@ -458,3 +469,222 @@ class DemoProfile(T.EngineCase):
         self.assertEqual(t.profile_calls, [])
         await t.update_profile("Ты", "", "")
         self.assertEqual(t.profile_calls, [("profile", "Ты", "", "")])
+
+
+class EngineContacts(T.EngineCase):
+    async def test_contacts_sorted_like_telegram(self):
+        self.assertEqual([c["id"] for c in await self.engine.contacts_list()], ["101", "102", "301", "103", "302"])
+
+    async def test_add_contact_normalizes_phone_and_checks(self):
+        e = self.engine
+        for phone, first, last in (("12345", "Вася", ""), ("050 123 4567", "Вася", ""), ("+12345678901234567", "Вася", ""),
+                                   ("+972500000401", "  ", ""), ("+972500000401", "я" * 65, ""),
+                                   ("+972500000401", "Вася", "я" * 65)):
+            with self.assertRaises(UserError, msg=(phone, first, last)):
+                await e.contact_add(phone, first, last)
+        self.assertEqual(e.tg.contact_calls, [])                                # к Telegram с этим не ходили
+        with self.assertRaises(UserError) as cm:
+            await e.contact_add("+972 50 000-99-99", "Никто", "")
+        self.assertEqual(str(cm.exception), "Такого номера нет в Telegram — или человек не даёт находить себя по номеру")
+        r = await e.contact_add(" 00972 (50) 000-04-01 ", " Серёжа ", " Волков ")
+        self.assertEqual(e.tg.contact_calls[-1], ("import", "+972500000401", "Серёжа", "Волков"))
+        self.assertEqual((r["contact"]["id"], r["contact"]["name"]), ("401", "Серёжа Волков"))
+        self.assertIn("401", {c["id"] for c in await e.contacts_list()})
+        self.assertNotIn("500000401", json.dumps(list(e.journal.recent), ensure_ascii=False))    # номер — не в журнал
+
+    async def test_rename_delete_and_refusals(self):
+        e = self.engine
+        r = await e.contact_save("102", " Максим ", "")
+        self.assertEqual((r["contact"]["name"], e.tg.chat_info("102")["name"]), ("Максим", "Максим"))
+        self.assertEqual(next(c for c in await e.chats_list() if c["id"] == "102")["name"], "Максим")
+        self.assertEqual(await e.contact_delete("102"), {"id": "102", "name": "Макс"})
+        for bad in ("777000", "0777000", "-1004", "1", "abc", ""):
+            with self.assertRaises(UserError, msg=bad):
+                await e.contact_delete(bad)
+            with self.assertRaises(UserError, msg=bad):
+                await e.contact_save(bad, "Имя", "")
+        self.assertEqual([c[0] for c in e.tg.contact_calls], ["save", "delete"])
+        demo.CHAOS["flood_wait"] = 45
+        before = e._flood_until
+        with self.assertRaises(UserError) as cm:
+            await e.contact_save("101", "Аня", "")
+        self.assertEqual(str(cm.exception), "Telegram просит подождать 45 сек — попробуй позже")
+        self.assertEqual(e._flood_until, before)                                # авто-ответы не встают
+
+    async def test_menu_and_profile_know_contacts(self):
+        e = self.engine
+        self.assertTrue((await e.chat_menu("101"))["contact"])
+        self.assertFalse((await e.chat_menu("888"))["contact"])                 # человек из поиска
+        self.assertFalse((await e.chat_menu("-1004"))["contact"])               # группа — не человек
+        self.assertFalse((await e.profile("888"))["contact"])
+        await e.contact_save("888", "Кира", "")
+        self.assertTrue((await e.profile("888"))["contact"])
+        menu = await e.chat_menu("888")
+        self.assertTrue(menu["contact"] and "mute" in menu["can"])              # контакт — можно писать и всё остальное
+        await e.contact_delete("101")
+        self.assertFalse((await e.chat_menu("101"))["contact"])
+        self.assertFalse((await e.profile("101"))["contact"])
+
+    async def test_my_profile_checks(self):
+        e = self.engine
+        p = await e.me_profile()
+        self.assertEqual((p["first_name"], p["about_max"]), ("Ты", 70))
+        for first, last, about in (("", "", ""), ("я" * 65, "", ""), ("Ты", "я" * 65, "")):
+            with self.assertRaises(UserError):
+                await e.me_save(first, last, about)
+        with self.assertRaises(UserError) as cm:
+            await e.me_save("Ты", "", "я" * 71)
+        self.assertEqual(str(cm.exception), "«О себе» — не длиннее 70 знаков (с Telegram Premium — до 140)")
+        p = await e.me_save("  Ты  ", "Новый", "  люблю \n  доту  ")
+        self.assertEqual((p["first_name"], p["last_name"], p["about"]), ("Ты", "Новый", "люблю доту"))
+        self.assertEqual(e.tg.status()["me"]["name"], "Ты Новый")
+        e.tg.me["premium"] = True
+        self.assertEqual((await e.me_profile())["about_max"], 140)
+        self.assertEqual(len((await e.me_save("Ты", "", "я" * 140))["about"]), 140)
+        with self.assertRaises(UserError) as cm:
+            await e.me_save("Ты", "", "я" * 141)
+        self.assertEqual(str(cm.exception), "«О себе» — не длиннее 140 знаков")
+
+    async def test_username_rules(self):
+        e = self.engine
+        rules = {"abc": "Имя пользователя — не короче 5 знаков", "a" * 33: "Имя пользователя — не длиннее 32 знаков",
+                 "кирилл": "Можно только латинские буквы, цифры и _",
+                 "1kirill": "Имя пользователя начинается с латинской буквы",
+                 "_kirill": "Имя пользователя начинается с латинской буквы",
+                 "kirill_": "Имя пользователя не может кончаться на _"}
+        for name, text in rules.items():
+            self.assertEqual(await e.me_username_check(name), {"ok": False, "text": text})
+            with self.assertRaises(UserError) as cm:
+                await e.me_username_save(name)
+            self.assertEqual(str(cm.exception), text)
+        self.assertEqual(await e.me_username_check("@Demo"), {"ok": True, "text": "Это твоё имя пользователя"})
+        self.assertEqual(await e.me_username_check(""), {"ok": True, "text": "Без имени пользователя тебя не найдут по @"})
+        self.assertEqual(e.tg.profile_calls, [])                                # с этим к Telegram не ходили
+        self.assertEqual(await e.me_username_check("max_dota"), {"ok": False, "text": "Это имя уже занято"})
+        self.assertEqual(await e.me_username_check("yukogram"),
+                         {"ok": False, "text": "Это имя продаётся на Fragment — его можно только купить"})
+        self.assertEqual(await e.me_username_check("new_name"), {"ok": True, "text": "Свободно"})
+        self.assertEqual((await e.me_username_save("@New_Name"))["username"], "new_name")   # демо хранит строчными
+        n = len(e.tg.profile_calls)
+        await e.me_username_save("new_name")                                    # то же имя в другом регистре — без запроса
+        self.assertEqual(len(e.tg.profile_calls), n)
+        demo.CHAOS["flood_wait"] = 90
+        self.assertEqual(await e.me_username_check("other_name"),
+                         {"ok": False, "text": "Telegram просит подождать 90 сек — проверь позже"})
+        self.assertEqual(e._flood_until, 0)
+        self.assertEqual((await e.me_username_save(""))["username"], "")        # пустое — убрать @
+
+    async def test_photo_upload_checks_and_cleanup(self):
+        e = self.engine
+        uploads = T.DATA / "tmp" / "uploads"
+
+        async def body(data):
+            yield data
+        png = demo.demo_png(64, 64)
+        self.assertTrue((await e.me_photo_set(body(png), "я.png", "image/png", len(png)))["photo"])
+        self.assertEqual(await e.me_photo(), ("image/png", png))
+        self.assertEqual(list(uploads.iterdir()), [])                           # временный файл стёрт
+        gif = b"GIF89a" + b"\0" * 64
+        with self.assertRaises(UserError) as cm:
+            await e.me_photo_set(body(gif), "кот.jpg", "image/jpeg", len(gif))  # тип — по самим байтам
+        self.assertEqual(str(cm.exception), "Фото профиля — картинка JPG или PNG")
+        with self.assertRaises(UserError) as cm:
+            await e.me_photo_set(body(b""), "big.png", "image/png", 11 * 2**20)
+        self.assertEqual(str(cm.exception), "Фото — не больше 10 МБ")
+        demo.CHAOS["flood_wait"] = 30
+        with self.assertRaises(UserError):
+            await e.me_photo_set(body(png), "я.png", "image/png", len(png))      # Telegram отказал — файл всё равно стёрт
+        self.assertEqual(list(uploads.iterdir()), [])
+        avatars = T.DATA / "avatars"
+        avatars.mkdir(exist_ok=True)
+        (avatars / "1.jpg").write_bytes(b"old")
+        self.assertFalse((await e.me_photo_delete())["photo"])
+        self.assertFalse((avatars / "1.jpg").exists())                         # старое фото не останется в кеше
+        self.assertIsNone(await e.me_photo())
+
+    async def test_privacy(self):
+        e = self.engine
+        rules = await e.tg_privacy()
+        self.assertEqual([r["key"] for r in rules], ["last_seen", "phone", "photo", "forwards", "calls", "invites"])
+        self.assertEqual(rules[1], {"key": "phone", "value": "nobody", "exceptions": True,
+                                    "choices": ["all", "contacts", "nobody"]})
+        self.assertEqual(rules[5]["choices"], ["all", "contacts"])              # в группы — без «Никто», как в Telegram
+        self.assertEqual((await e.tg_privacy_set("last_seen", "nobody"))["rule"]["value"], "nobody")
+        for key, value in (("invites", "nobody"), ("voice", "all"), ("phone", "friends"), ("phone", None)):
+            with self.assertRaises(UserError):
+                await e.tg_privacy_set(key, value)
+        self.assertEqual([c for c in e.tg.profile_calls if c[0] == "privacy"], [("privacy", "last_seen", "nobody")])
+        e.tg._pv["invites"] = {"value": "nobody", "exceptions": False}         # так поставили на телефоне
+        self.assertEqual((await e.tg_privacy())[5]["choices"], ["all", "contacts", "nobody"])  # окно его покажет
+
+
+class ContactRoutes(T.EngineCase):
+    PORT = 8799
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        import re
+        from yukogram import server
+        self.app = server.create_app(self.engine, self.PORT)
+        self.token = ""
+        _, html = await self.call("GET", "/")
+        self.token = re.search(r'DV_TOKEN = "([^"]+)"', html.decode("utf-8")).group(1)
+
+    async def call(self, method, path, headers=None, body=b""):
+        heads = {"host": f"127.0.0.1:{self.PORT}", "x-token": self.token, **(headers or {})}
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
+                 "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+                 "headers": [(k.encode(), str(v).encode()) for k, v in heads.items()],
+                 "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", self.PORT)}
+        inbox = [{"type": "http.request", "body": body, "more_body": False}]
+
+        async def receive():
+            return inbox.pop(0) if inbox else {"type": "http.disconnect"}
+
+        out = []
+
+        async def send(m):
+            out.append(m)
+
+        await self.app(scope, receive, send)
+        status = next(m["status"] for m in out if m["type"] == "http.response.start")
+        return status, b"".join(m.get("body", b"") for m in out if m["type"] == "http.response.body")
+
+    async def test_contact_and_profile_routes(self):
+        js = {"content-type": "application/json"}
+        st, body = await self.call("GET", "/api/contacts")
+        self.assertEqual((st, json.loads(body)["contacts"][0]["id"]), (200, "101"))
+        st, body = await self.call("POST", "/api/contacts/add", js,
+                                   json.dumps({"phone": "+972500000401", "first_name": "Серёжа"}).encode())
+        self.assertEqual((st, json.loads(body)["contact"]["id"]), (200, "401"))
+        st, body = await self.call("POST", "/api/contacts/401/save", js,
+                                   json.dumps({"first_name": "Сергей", "last_name": "Волков"}).encode())
+        self.assertEqual(json.loads(body)["contact"]["name"], "Сергей Волков")
+        st, body = await self.call("POST", "/api/contacts/401/delete", js, b"{}")
+        self.assertEqual((st, json.loads(body)["id"]), (200, "401"))
+        st, body = await self.call("POST", "/api/contacts/777000/delete", js, b"{}")
+        self.assertEqual((st, json.loads(body)["error"]), (400, "Со служебным чатом Telegram Yukogram ничего не делает"))
+        st, body = await self.call("GET", "/api/me")
+        self.assertEqual((st, json.loads(body)["about_max"]), (200, 70))
+        st, body = await self.call("POST", "/api/me/save", js,
+                                   json.dumps({"first_name": "Ты", "last_name": "", "about": "привет"}).encode())
+        self.assertEqual(json.loads(body)["about"], "привет")
+        st, body = await self.call("POST", "/api/me/username/check", js, json.dumps({"username": "max_dota"}).encode())
+        self.assertEqual(json.loads(body), {"ok": False, "text": "Это имя уже занято"})
+        st, body = await self.call("POST", "/api/me/username/save", js, json.dumps({"username": "new_name"}).encode())
+        self.assertEqual(json.loads(body)["username"], "new_name")
+        png = demo.demo_png(32, 32)
+        st, body = await self.call("POST", "/api/me/photo/set", {"content-type": "application/octet-stream",
+                                                                 "x-filename": "me.png", "x-mime": "image/png",
+                                                                 "content-length": len(png)}, png)
+        self.assertEqual((st, json.loads(body)["photo"]), (200, True))
+        self.assertEqual(await self.call("GET", "/api/me/photo"), (200, png))
+        st, _ = await self.call("POST", "/api/me/photo/delete", js, b"{}")
+        self.assertEqual(st, 200)
+        self.assertEqual((await self.call("GET", "/api/me/photo"))[0], 404)
+        st, body = await self.call("GET", "/api/me/privacy")
+        self.assertEqual(len(json.loads(body)["rules"]), 6)
+        st, body = await self.call("POST", "/api/me/privacy/set", js, json.dumps({"key": "calls", "value": "nobody"}).encode())
+        self.assertEqual(json.loads(body)["rule"]["value"], "nobody")
+        st, body = await self.call("GET", "/api/chats/101/menu")
+        self.assertTrue(json.loads(body)["contact"])
