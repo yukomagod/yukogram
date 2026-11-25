@@ -172,12 +172,16 @@ def _archived_msg(r: dict) -> dict:
     return m
 
 
-def quote_of(m: dict) -> dict:
+def quote_of(m: dict, hidden: bool = False) -> dict:
     """Цитата сообщения (для ответа на него и полосы закреплённого): кто, текст в одну строку до 100 знаков, вид
-    вложения; удалено ли. Годится и для сообщения из Telegram, и для строки своей копии."""
-    return {"id": int(m.get("id") or 0), "who": "" if m.get("out") else str(m.get("who") or ""),
-            "out": bool(m.get("out")), "text": " ".join(str(m.get("text") or "").split())[:100],
-            "media": str(m.get("media") or ""), "emoji": str(m.get("emoji") or ""), "deleted": bool(m.get("deleted"))}
+    вложения; удалено ли. Годится и для сообщения из Telegram, и для строки своей копии. hidden — сообщение скрыто
+    фильтром: ни текста, ни вложения цитата не показывает."""
+    q = {"id": int(m.get("id") or 0), "who": "" if m.get("out") else str(m.get("who") or ""),
+         "out": bool(m.get("out")), "text": " ".join(str(m.get("text") or "").split())[:100],
+         "media": str(m.get("media") or ""), "emoji": str(m.get("emoji") or ""), "deleted": bool(m.get("deleted"))}
+    if hidden:
+        q.update(text="скрыто фильтром", media="", emoji="")
+    return q
 
 
 def escalation_hit(text: str, setting: str) -> str:
@@ -4433,7 +4437,7 @@ class Engine:
             if src is None:
                 missing.add(int(rt))
             else:
-                m["reply"] = quote_of(src)
+                m["reply"] = quote_of(src, self.filtered(src))  # скрытое фильтром цитата не выдаёт
         return sorted(missing)
 
     async def _attach_quotes(self, cid: str, msgs: list[dict]) -> None:
@@ -4446,7 +4450,7 @@ class Engine:
         except Exception as e:
             log.info("Цитаты ответов не подгрузились: %s", type(e).__name__)
             return
-        found = {m["id"]: quote_of(m) for m in got if m.get("id")}
+        found = {m["id"]: quote_of(m, self.filtered(m)) for m in got if m.get("id")}
         for m in msgs:
             if m.get("reply_to") and "reply" not in m and m["reply_to"] in found:
                 m["reply"] = found[m["reply_to"]]
@@ -4628,7 +4632,8 @@ class Engine:
         """Закреплённые сообщения чата для полосы над перепиской: цитаты, новые сверху."""
         cid = str(cid)
         self._closed(cid)
-        return {"pins": [quote_of(m) for m in await self._ask_tg(self.tg.pinned(cid, self.PIN_LIST))]}
+        got = await self._ask_tg(self.tg.pinned(cid, self.PIN_LIST))
+        return {"pins": [quote_of(m, self.filtered(m)) for m in got]}
 
     async def msg_react(self, cid, mid, emoji) -> dict:
         """Поставить свою реакцию ("" — снять). Отдаёт реакции сообщения после этого."""

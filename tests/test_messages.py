@@ -442,6 +442,26 @@ class EngineMessages(T.EngineCase):
         msg = next(x for x in self.drain() if x["type"] == "message")["msg"]
         self.assertEqual(msg["reply"]["text"], "ну что, заходишь?")
 
+    async def test_quote_of_filtered_message_hides_it(self):
+        e = self.engine
+        hidden = {"text": "скрыто фильтром", "media": "", "emoji": ""}
+        await e.chat_view(self.CHAT)                                       # своя копия знает переписку
+        e.settings.update({"filters": "заходишь\nАня"})
+        q = self.mid(self.CHAT, "ну что, заходишь?")
+        self.drain()
+        await e._on_message({"chat_id": self.CHAT, "name": "Макс", "kind": "private", "mentioned": False,
+                             "reply_to_me": False, "contact": True, "tg_scam": False},
+                            {"id": 990011, "out": False, "t": int(time.time()), "who": "Макс", "text": "ну?",
+                             "media": "", "emoji": "", "fwd": False, "sid": "102", "reply_to": q})
+        msg = next(x for x in self.drain() if x["type"] == "message")["msg"]
+        self.assertEqual(msg["reply"], {"id": q, "who": "Макс", "out": False, "deleted": False, **hidden})
+        page = [{"id": 800, "t": 1, "out": False, "who": "Аня", "text": "", "media": "photo", "emoji": ""},
+                {"id": 801, "t": 2, "out": True, "who": "", "text": "класс", "reply_to": 800}]
+        await e._attach_quotes("101", page)                                 # фото Ани — фильтр по имени
+        self.assertEqual({k: page[1]["reply"][k] for k in hidden}, hidden)
+        pins = (await e.chat_pins("-1005"))["pins"]                         # и в полосе закреплённого
+        self.assertEqual([{k: p[k] for k in hidden} for p in pins], [hidden, hidden])
+
     async def test_edit_own_message(self):
         e = self.engine
         sent = await e.tg.send(self.CHAT, ["приду в 7"])
@@ -789,3 +809,18 @@ class MsgRoutes(T.EngineCase):
         self.assertEqual((st, json.loads(body)["error"]),
                          (400, "Служебный чат Telegram Yukogram не открывает: туда приходят коды входа"))
         self.assertEqual([c[0] for c in self.engine.tg.msg_calls], ["edit", "react", "pin", "unpin", "forward", "delete"])
+
+    async def test_unpin_all_only_on_explicit_null(self):
+        js = {"content-type": "application/json"}
+        t = self.engine.tg
+        mid = (await t.send("101", ["закреплённое"]))[0]["id"]
+        await t.pin("101", mid)
+        for body in (b"{}", b'{"notify": true}'):
+            st, out = await self.call("POST", "/api/chats/101/msgs/unpin", js, body)
+            self.assertEqual((st, json.loads(out)["error"]), (400, "Не понял, что открепить"))
+        st, out = await self.call("POST", "/api/chats/101/msgs/unpin")                   # и вовсе без тела
+        self.assertEqual((st, json.loads(out)["error"]), (400, "Не понял, что открепить"))
+        self.assertEqual([c for c in t.msg_calls if c[0] == "unpin"], [])                # ничего не откреплено
+        self.assertEqual([m["id"] for m in await t.pinned("101")], [mid])
+        st, _ = await self.call("POST", "/api/chats/101/msgs/unpin", js, json.dumps({"mid": None}).encode())
+        self.assertEqual((st, t.msg_calls[-1], await t.pinned("101")), (200, ("unpin", "101", None), []))

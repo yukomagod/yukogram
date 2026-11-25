@@ -384,6 +384,8 @@ def create_app(engine: Engine, port: int) -> Starlette:
                                     body.get("both") is not False)
 
     async def msg_unpin(request, body):
+        if "mid" not in body:  # «открепить все» — только если окно прямо попросило: {"mid": null}
+            raise UserError("Не понял, что открепить")
         return await engine.msg_unpin(cid(request), body.get("mid"))
 
     async def msg_react(request, body):
