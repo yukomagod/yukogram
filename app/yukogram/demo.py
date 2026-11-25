@@ -365,7 +365,8 @@ class DemoTG:
         if not c:
             return {"name": str(cid), "kind": "private"}
         return {"name": c["name"], "kind": c["kind"], "can_post": c.get("can_post", True),
-                "joined": not c.get("hidden"), "username": c.get("username", "")}
+                "joined": not c.get("hidden"), "username": c.get("username", ""),
+                "bot": bool(c.get("bot")), "deleted": bool(c.get("deleted"))}
 
     async def search_global(self, q: str, limit: int = 20) -> list[dict]:
         q = q.strip().lstrip("@").lower()
@@ -406,7 +407,7 @@ class DemoTG:
                 "joined": not c.get("hidden"), "kind": c["kind"]}
         if c["kind"] == "private":
             base.update(bio="Демо-профиль: тут было бы «о себе»", phone="", status="был(а) недавно",
-                        premium=False, bot=False, common=1, contact=not c.get("hidden"))
+                        premium=False, bot=bool(c.get("bot")), deleted=bool(c.get("deleted")), common=1, contact=not c.get("hidden"))
         else:
             base.update(bio="Демо: описание группы или канала", members=1200, online=37)
         return base
@@ -1160,7 +1161,7 @@ def _demo_chat_flags() -> dict[str, dict]:
     """Закреп, архив и звук у демо-чатов — как если бы их так настроили в Telegram."""
     from .tg import MUTE_FOREVER
     return {"103": {"pinned": True, "contact": True}, "-1004": {"muted_until": MUTE_FOREVER},
-            "-1001000000001": {"archived": True}, "101": {"contact": True}, "102": {"contact": True}}
+            "-1001000000001": {"archived": True}, "101": {"contact": True}, "102": {"contact": True}, "104": {"contact": True}}
 
 
 _DEMO_FOLDERS = [
@@ -1178,6 +1179,7 @@ _DEMO_CONTACTS = {
     "101": {"first": "Аня", "last": "", "phone": "+972500000101", "username": "", "seen": "online", "mutual": True},
     "102": {"first": "Макс", "last": "", "phone": "+972500000102", "username": "max_dota", "seen": 13, "mutual": True},
     "103": {"first": "Мама", "last": "", "phone": "+972500000103", "username": "", "seen": 600, "mutual": True},
+    "104": {"first": "Света", "last": "", "phone": "+972500000104", "username": "", "seen": 60, "mutual": True},
     "301": {"first": "Лена", "last": "Смирнова", "phone": "+972500000301", "username": "lena_s", "seen": 180,
             "mutual": True},
     "302": {"first": "Катя", "last": "", "phone": "+972500000302", "username": "", "seen": "week", "mutual": False},

@@ -335,7 +335,7 @@ class TgActions(TgCase):
         self.assertEqual((mk.title, bool(mk.megagroup), bool(mk.broadcast)), ("Дача", True, False))
         self.assertEqual([u.user_id for u in asked[-1].users], [101, 102])
         self.assertEqual(t.chat_info(r["id"]), {"name": "Дача", "kind": "group", "can_post": True, "joined": True,
-                                                "username": ""})
+                                                "username": "", "bot": False, "deleted": False})
         self.assertEqual(t._dialogs_cache[0], 0.0)
         t.client.replies[functions.channels.InviteToChannelRequest] = errors.PeerFloodError(request=None)
         with self.assertLogs(tg.log, "WARNING"):
@@ -537,7 +537,7 @@ class EngineChats(T.EngineCase):
         await e.join("-1001000000002")
         self.assertEqual((await e.chat_menu("-1001000000002"))["can"],
                          ["mute", "pin", "archive", "readmark", "clear", "leave"])
-        self.assertEqual(await e.chat_menu("777000"), {"can": [], "blocked": False, "contact": False})
+        self.assertEqual(await e.chat_menu("777000"), {"can": [], "blocked": False, "contact": None})
         for do in ("mute", "block", "clear", "delete"):
             with self.assertRaises(UserError) as cm:
                 await e.chat_do("777000", do, seconds=0)

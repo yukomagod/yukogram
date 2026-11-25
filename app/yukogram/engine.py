@@ -3244,9 +3244,18 @@ class Engine:
         if not self.tg.ready():
             raise UserError("Telegram не подключён")
         p = await self.tg.profile(str(pid))
-        if p.get("kind") == "private" and not p.get("bot"):
-            p["contact"] = await self.tg.is_contact(p["id"], known=p.get("contact"))
+        if p.get("kind") == "private":
+            if self._contactable(p["id"], p):
+                p["contact"] = await self.tg.is_contact(p["id"], known=p.get("contact"))
+            else:
+                p["contact"] = None  # себя, ботов и удалённые аккаунты в контакты не добавляют
         return p
+
+    def _contactable(self, cid, info: dict) -> bool:
+        """Можно ли человека добавить в контакты: не ты сам, не бот, не удалённый аккаунт, не служебный «Telegram»."""
+        cid = str(cid)
+        return not (cid == "777000" or cid == str((self.tg.me or {}).get("id") or "")
+                    or info.get("bot") or info.get("deleted"))
 
     async def join(self, cid: str) -> dict:
         await self.tg.join(cid)
@@ -3976,8 +3985,9 @@ class Engine:
         cid = str(cid)
         kind, joined = self._chat_kind(cid)
         can = self.chat_can(cid, kind, joined)
+        ok = "block" in can and self._contactable(cid, self.tg.chat_info(cid))
         return {"can": can, "blocked": await self.tg.is_blocked(cid) if "block" in can else False,
-                "contact": await self.tg.is_contact(cid) if "block" in can else False}
+                "contact": await self.tg.is_contact(cid) if ok else None}
 
     async def chat_do(self, cid: str, do: str, seconds=None, both: bool = False) -> dict:
         cid = str(cid)
@@ -4179,6 +4189,9 @@ class Engine:
     async def contact_add(self, phone, first_name, last_name="") -> dict:
         phone = self._phone(phone)
         first, last = self._names(first_name, last_name)
+        own = re.sub(r"\D", "", str(self.tg.status().get("phone") or ""))
+        if own and own == phone.lstrip("+"):
+            raise UserError("Это ты сам — себя в контакты не добавляют")
         item = await self._ask_tg(self.tg.import_contact(phone, first, last))
         if item is None:
             raise UserError("Такого номера нет в Telegram — или человек не даёт находить себя по номеру")

@@ -146,7 +146,7 @@ function avatar(name, id, mode) {
   for (const ch of String(name)) h = (h * 31 + ch.codePointAt(0)) >>> 0;
   // Настоящее фото профиля поверх букв: не скачалось — картинка убирается, видно буквы
   const img = id && S.state?.settings?.ui_avatars && !S.state?.demo
-    ? `<img alt="" data-ava loading="lazy" src="/api/avatar/${enc(id)}?token=${enc(TOKEN || '')}">` : '';
+    ? `<img alt="" data-ava loading="lazy" src="/api/avatar/${enc(id)}?token=${enc(TOKEN || '')}${S.avaV?.[id] ? `&v=${S.avaV[id]}` : ''}">` : '';
   const badge = mode === 'auto' ? '<i class="ava-mode auto" title="Yukogram отвечает сам">A</i>'
     : mode === 'suggest' ? '<i class="ava-mode suggest" title="Yukogram подсказывает">✦</i>' : '';
   return `<span class="ava" style="background:${AVA[h % AVA.length]}" aria-hidden="true">${esc(ini)}${img}${badge}</span>`;
@@ -328,6 +328,7 @@ function onTg(status) {
   if (S.loginShown) { renderTgBlock(); return; }
   if (S.page === 'settings') renderTgBlock();
   if (S.page === 'style') renderLearn();
+  if (before !== status.state && S.page === 'contacts') loadContacts();
   if (before !== status.state && S.page === 'chats') {
     S.chatsLoaded = false;
     loadChats();
@@ -3256,7 +3257,7 @@ async function openChatMenu(cid, x, y, from) {
     return;
   }
   if (seq !== menuSeq || !$('#ctxmenu')) return;
-  S.menu = { cid, from, can: r.can || [], blocked: !!r.blocked, contact: !!r.contact, muteOpen: false, x, y, right: from === 'head' };
+  S.menu = { cid, from, can: r.can || [], blocked: !!r.blocked, contact: r.contact == null ? null : !!r.contact, muteOpen: false, x, y, right: from === 'head' };
   renderChatMenu();
 }
 function muteNote(c) {
@@ -3292,7 +3293,7 @@ function renderChatMenu(focusAct) {
       else danger.push(doIt('Заблокировать', 'block', 'danger'));
     }
   }
-  if (s.can.includes('block')) { // человек, не группа и не канал
+  if (s.can.includes('block') && s.contact !== null) { // человек, не группа и не канал; себе, ботам и удалённым — нет
     if (s.contact) danger.push(item('Удалить из контактов', 'contact-del', `data-name="${esc(chatName(s.cid))}"`, '', 'danger'));
     else safe.push(item('Добавить в контакты', 'contact-add', `data-name="${esc(chatName(s.cid))}"`));
   }
@@ -3490,7 +3491,7 @@ document.addEventListener('change', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (!S.newChat || !$('#newmodal:not(.closing)')) return;
-  if (e.key === 'Escape' && !$('#ctxmenu')) { e.preventDefault(); e.stopImmediatePropagation(); closeNewChat(); }
+  if (e.key === 'Escape' && !$('#ctxmenu') && !$('#fcmodal') && !S.askDone) { e.preventDefault(); e.stopImmediatePropagation(); closeNewChat(); }
   else if (e.key === 'Enter' && e.target.id === 'new-title' && !e.isComposing) { e.preventDefault(); newChatCreate(); }
 });
 
@@ -3537,16 +3538,17 @@ function renderContactList() {
     el.innerHTML = '<div class="empty-list">Контакты появятся, когда подключишь Telegram.</div>';
     return;
   }
-  if (S.contacts === null) {
+  const err = S.contactsErr ? `<div class="empty-list ct-load-err" role="alert">Не получилось загрузить контакты: ${esc(S.contactsErr)} <button class="btn small" data-act="contacts-retry">Ещё раз</button></div>` : '';
+  if (!S.contacts) {
     if (cnt) cnt.textContent = '';
-    el.innerHTML = '<div class="loading"><span class="spin"></span> Загружаю контакты…</div>';
+    el.innerHTML = err || '<div class="loading"><span class="spin"></span> Загружаю контакты…</div>';
     return;
   }
   const n = S.contacts.length;
   if (cnt) cnt.textContent = `${fmtNum(n)} ${plural(n, 'контакт', 'контакта', 'контактов')}`;
-  if (!n) { el.innerHTML = '<div class="empty-list">Контактов пока нет. Добавь первого — по номеру телефона.</div>'; return; }
+  if (!n) { el.innerHTML = err || '<div class="empty-list">Контактов пока нет. Добавь первого — по номеру телефона.</div>'; return; }
   const list = S.contacts.filter((c) => contactMatches(c, S.contactsQ));
-  el.innerHTML = list.length ? list.map(contactRow).join('') : '<div class="empty-list">Никого не нашлось.</div>';
+  el.innerHTML = err + (list.length ? list.map(contactRow).join('') : '<div class="empty-list">Никого не нашлось.</div>');
 }
 
 async function loadContacts() {
@@ -3554,9 +3556,10 @@ async function loadContacts() {
   try {
     const r = await api('/api/contacts');
     S.contacts = r.contacts || [];
+    S.contactsErr = '';
   } catch (e) {
-    toast(e.message, 'err');
-    S.contacts = S.contacts || [];
+    S.contactsErr = e.message;
+    if (S.contacts === null) S.contacts = undefined;  // списка нет совсем: покажем ошибку, а не «пусто»
   }
   renderContactList();
 }
@@ -3683,7 +3686,7 @@ document.addEventListener('input', (e) => {
 document.addEventListener('keydown', (e) => {
   if (!S.ctForm || !$('#contactmodal:not(.closing)')) return;
   if (e.key === 'Escape') {
-    if ($('#dgrmodal') || $('#ctxmenu')) return; // их закроет общий обработчик
+    if ($('#dgrmodal') || $('#ctxmenu') || $('#fcmodal') || S.askDone) return; // их закроет общий обработчик
     e.preventDefault(); e.stopImmediatePropagation(); closeContactForm();
   } else if (e.key === 'Enter' && !e.isComposing && ['ct-phone', 'ct-first', 'ct-last'].includes(e.target.id)) {
     e.preventDefault();
@@ -3721,9 +3724,11 @@ function contactChanged(id, contact, name) {
   renderNav();
   if ($('#profmodal [data-act="prof-open"]')?.dataset.id === id) openProfile(id);
   scheduleReloadChats();
+  // человек из поиска стал контактом: чат открывали «только читать» — открываем заново, теперь можно писать
+  if (contact && S.view && S.view.chat.id === id && S.view.chat.joined === false) openChat(id);
 }
 function contactBtn(p) {
-  if (String(p.id) === '777000') return '';
+  if (String(p.id) === '777000' || p.contact == null) return '';
   const at = `data-id="${esc(p.id)}" data-name="${esc(p.name)}"`;
   return p.contact
     ? `<button class="btn danger-text" data-act="contact-del" ${at}>Удалить из контактов</button>`
@@ -3788,7 +3793,6 @@ function meMainHtml() {
   const acts = me.photoBusy ? '<span class="help">Загружаю фото…</span>'
     : `<label class="btn small">${ICON.camera}<span>Поставить фото</span><input type="file" id="me-photo-in" accept="image/jpeg,image/png" hidden></label>`
       + (p.photo ? '<button class="btn small danger-text" data-act="me-photo-del">Удалить фото</button>' : '');
-  const max = Number(p.about_max) || 70;
   return `<div class="me-top"><div class="me-photo">${avatar(name)}${photo}</div><div class="me-photo-acts">${acts}</div></div>
     <div class="me-fields">
       <div class="me-field"><label class="me-label" for="me-first">Имя</label>
@@ -3796,7 +3800,7 @@ function meMainHtml() {
       <div class="me-field"><label class="me-label" for="me-last">Фамилия</label>
         <input class="inp" id="me-last" maxlength="64" autocomplete="off" value="${esc(me.last)}"></div>
       <div class="me-field"><label class="me-label" for="me-about"><span>О себе</span><em class="me-count" id="me-about-n"></em></label>
-        <textarea class="inp" id="me-about" rows="2" maxlength="${max}">${esc(me.about)}</textarea>
+        <textarea class="inp" id="me-about" rows="2">${esc(me.about)}</textarea>
         <span class="help">Пара слов о себе — их видят в твоём профиле.</span></div>
       <div><button class="btn primary" id="me-save" data-act="me-save" disabled>Сохранить</button></div>
       <div class="me-field"><label class="me-label" for="me-user">Имя пользователя</label>
@@ -3819,8 +3823,9 @@ function syncMe() {
   const me = S.me;
   if (!me || !me.p) return;
   const sv = $('#me-save'), n = $('#me-about-n'), st = $('#me-user-st'), us = $('#me-user-save');
-  if (sv) { sv.disabled = !(meDirty() && meNorm(me.first) && !me.busy); sv.textContent = me.busy ? 'Сохраняю…' : 'Сохранить'; }
-  if (n) n.textContent = `${meNorm(me.about).length} / ${Number(me.p.about_max) || 70}`;
+  const aboutN = [...meNorm(me.about)].length, aboutMax = Number(me.p.about_max) || 70;  // Telegram считает знаки, а не половинки эмодзи
+  if (sv) { sv.disabled = !(meDirty() && meNorm(me.first) && aboutN <= aboutMax && !me.busy); sv.textContent = me.busy ? 'Сохраняю…' : 'Сохранить'; }
+  if (n) { n.textContent = `${aboutN} / ${aboutMax}`; n.classList.toggle('over', aboutN > aboutMax); }
   if (st) { st.textContent = me.userSt?.text || ''; st.className = 'me-user-st' + (me.userSt?.ok === true ? ' ok' : me.userSt?.ok === false ? ' bad' : ''); }
   if (us) { us.disabled = !(meUserDirty() && me.userSt?.ok === true && !me.userBusy); us.textContent = me.userBusy ? 'Сохраняю…' : 'Сохранить имя пользователя'; }
 }
@@ -3872,8 +3877,13 @@ async function meUserSave() {
 // Своё фото сменилось: перекачать картинку для списков и перерисовать меню
 async function meAvatarRefresh() {
   const id = S.me?.p?.id || S.state?.tg?.me?.id;
-  if (id) { try { await fetch(`/api/avatar/${enc(id)}?token=${enc(TOKEN || '')}`, { cache: 'reload' }); } catch (e) { /* не страшно: останутся прежние */ } }
+  if (id) {
+    // у адреса картинки новая версия: Chromium не отдаст старое фото из кеша
+    (S.avaV ||= {})[String(id)] = Date.now();
+    try { await fetch(`/api/avatar/${enc(id)}?token=${enc(TOKEN || '')}`, { cache: 'reload' }); } catch (e) { /* не страшно: останутся прежние */ }
+  }
   if (S.drawer) renderDrawer();
+  renderChatList();
 }
 async function mePhotoApply(call, okText) {
   const me = S.me;
@@ -3962,7 +3972,7 @@ document.addEventListener('change', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || !S.me || !$('#memodal:not(.closing)')) return;
-  if ($('#askmodal') || $('#dgrmodal') || $('#ctxmenu') || $('#contactmodal')) return; // их закроет общий обработчик
+  if ($('#askmodal') || $('#dgrmodal') || $('#ctxmenu') || $('#contactmodal') || $('#fcmodal') || S.askDone) return; // их закроет общий обработчик
   e.preventDefault(); e.stopImmediatePropagation();
   if (S.me.view === 'privacy') { S.me.view = 'main'; renderMe(); } else closeMe();
 });
@@ -6034,6 +6044,7 @@ Object.assign(ACT, {
     openContactForm('edit', c ? { id, name, first: c.first_name, last: c.last_name } : { id, name });
   },
   'contact-del': (a) => { closeMenu(); contactDelete(a.dataset.id, a.dataset.name || chatName(a.dataset.id)); },
+  'contacts-retry': () => { S.contactsErr = ''; loadContacts(); },
   'contact-add': (a) => { closeMenu(); openContactForm('add', { id: a.dataset.id, name: a.dataset.name || chatName(a.dataset.id) }); },
   'contact-new': () => openContactForm('new'),
   'ct-close': () => closeContactForm(),

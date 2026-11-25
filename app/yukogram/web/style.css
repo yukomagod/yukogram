@@ -729,6 +729,12 @@ input[type="color"] { width: 44px; height: 30px; border: 1px solid var(--line); 
 :root.streamer .cname, :root.streamer .clast, :root.streamer .ava img, :root.streamer .ctitle, :root.streamer .dr-head b,
 :root.streamer .dr-head span, :root.streamer .msgs .b, :root.streamer .pinbar .note, :root.streamer .person-body,
 :root.streamer .arow .atext, :root.streamer .arow .chat-name, :root.streamer .jtext { filter: blur(6px); transition: filter .15s; }
+/* «Мой профиль» и форма контакта: номер, имя, «о себе», @ и фото */
+:root.streamer .me-phone, :root.streamer .me-fields .inp, :root.streamer .me-user-in input, :root.streamer .me-photo > img,
+:root.streamer .ct-fields .inp { filter: blur(6px); transition: filter .15s; }
+:root.streamer .me-phone:hover, :root.streamer .me-fields .inp:hover, :root.streamer .me-fields .inp:focus,
+:root.streamer .me-user-in input:hover, :root.streamer .me-user-in input:focus, :root.streamer .me-photo:hover > img,
+:root.streamer .ct-fields .inp:hover, :root.streamer .ct-fields .inp:focus { filter: none; }
 :root.streamer .citem:hover .cname, :root.streamer .citem:hover .clast, :root.streamer .citem:hover .ava img,
 :root.streamer .msgs .b:hover, :root.streamer .ctitle:hover, :root.streamer .pinbar:hover .note, :root.streamer .person-body:hover,
 :root.streamer .arow:hover .atext, :root.streamer .arow:hover .chat-name, :root.streamer .jtext:hover,
@@ -1694,6 +1700,8 @@ body.send-dragging::after { content: "Отпусти — отправлю в э�
 .me-field { display: grid; gap: 4px; }
 .me-label { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; color: var(--muted); }
 .me-count { font-style: normal; }
+.me-count.over { color: var(--red); }
+.ct-load-err .btn { margin-left: 8px; }
 .me-field textarea.inp { resize: none; }
 .me-user-in { display: flex; align-items: center; gap: 2px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px; }
 .me-user-in:focus-within { border-color: var(--double); box-shadow: 0 0 0 3px var(--double-soft); }

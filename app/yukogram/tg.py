@@ -472,7 +472,8 @@ class TG:
         if not info:
             return {"name": str(chat_id), "kind": "private"}
         return {"name": info["name"], "kind": info["kind"], "can_post": info.get("can_post", True),
-                "joined": info.get("joined", True), "username": info.get("username", "")}
+                "joined": info.get("joined", True), "username": info.get("username", ""),
+                "bot": bool(info.get("bot")), "deleted": bool(info.get("deleted"))}
 
     # ---- запуск и вход ----
 
@@ -886,7 +887,8 @@ class TG:
         if not known or not joined:
             self._chats[pid] = {"name": name, "kind": kind, "entity": utils.get_input_peer(ent),
                                 "can_post": can_post(ent, kind) if joined else False, "joined": joined,
-                                "username": getattr(ent, "username", None) or ""}
+                                "username": getattr(ent, "username", None) or "",
+                                "bot": bool(getattr(ent, "bot", False)), "deleted": bool(getattr(ent, "deleted", False))}
         return {"id": pid, "name": name, "kind": kind, "username": getattr(ent, "username", None) or "",
                 "joined": joined, "members": getattr(ent, "participants_count", None),
                 "verified": bool(getattr(ent, "verified", False)), "bot": bool(getattr(ent, "bot", False))}
@@ -1035,7 +1037,7 @@ class TG:
             fu = full.full_user
             out.update(kind="private", bio=fu.about or "", phone=f"+{ent.phone}" if ent.phone else "",
                        status=status_text(ent.status), premium=bool(getattr(ent, "premium", False)),
-                       bot=bool(ent.bot), common=int(getattr(fu, "common_chats_count", 0) or 0),
+                       bot=bool(ent.bot), deleted=bool(getattr(ent, "deleted", False)), common=int(getattr(fu, "common_chats_count", 0) or 0),
                        contact=bool(getattr(ent, "contact", False)))
         elif isinstance(ent, types.Channel):
             full = await self._guard(self.client(functions.channels.GetFullChannelRequest(ent)))

@@ -77,7 +77,7 @@ class TgContacts(TgCase):
         self.assertEqual((items["301"]["name"], items["301"]["mutual"], items["101"]["phone"]),
                          ("Лена Смирнова", False, "+972500000101"))
         self.assertEqual(t.chat_info("301"), {"name": "Лена Смирнова", "kind": "private", "can_post": True,
-                                              "joined": True, "username": ""})  # написать можно и без переписки
+                                              "joined": True, "username": "", "bot": False, "deleted": False})  # написать можно и без переписки
         n = len(asked)
         self.assertTrue(await t.is_contact("301") and await t.is_contact("102"))
         self.assertEqual(len(asked), n)                                         # уже знаем — без запросов
@@ -213,7 +213,7 @@ class DemoContacts(T.EngineCase):
     async def test_demo_contacts(self):
         t = self.engine.tg
         items = {c["id"]: c for c in await t.contacts()}
-        self.assertEqual(set(items), {"101", "102", "103", "301", "302"})
+        self.assertEqual(set(items), {"101", "102", "103", "104", "301", "302"})
         self.assertEqual((items["301"]["name"], items["101"]["status"], items["101"]["online"]),
                          ("Лена Смирнова", "в сети", True))
         self.assertTrue(t.chat_info("301")["joined"])                          # написать можно, хоть переписки нет
@@ -473,7 +473,7 @@ class DemoProfile(T.EngineCase):
 
 class EngineContacts(T.EngineCase):
     async def test_contacts_sorted_like_telegram(self):
-        self.assertEqual([c["id"] for c in await self.engine.contacts_list()], ["101", "102", "301", "103", "302"])
+        self.assertEqual([c["id"] for c in await self.engine.contacts_list()], ["101", "102", "104", "301", "103", "302"])
 
     async def test_add_contact_normalizes_phone_and_checks(self):
         e = self.engine
@@ -524,6 +524,26 @@ class EngineContacts(T.EngineCase):
         await e.contact_delete("101")
         self.assertFalse((await e.chat_menu("101"))["contact"])
         self.assertFalse((await e.profile("101"))["contact"])
+
+    async def test_contact_does_not_apply_to_self_bots_deleted(self):
+        e = self.engine
+        e.tg._chats["1"] = {**demo._chat("Ты", "private", [])}                  # свой аккаунт
+        e.tg._chats["901"] = {**demo._chat("Бот", "private", []), "bot": True}
+        e.tg._chats["902"] = {**demo._chat("Удалённый аккаунт", "private", []), "deleted": True}
+        e.tg._chats["777000"] = {**demo._chat("Telegram", "private", [])}
+        for cid in ("1", "901", "902", "777000"):
+            self.assertIsNone((await e.chat_menu(cid))["contact"], cid)
+            self.assertIsNone((await e.profile(cid))["contact"], cid)
+        self.assertIsNotNone((await e.chat_menu("101"))["contact"])             # у обычного человека — да/нет
+        self.assertFalse((await e.profile("888"))["contact"])
+
+    async def test_add_own_number_refused(self):
+        e = self.engine
+        e.tg.status = lambda: {"state": "ready", "phone": "+972 50 000-01-01", "me": e.tg.me}
+        with self.assertRaises(UserError) as cm:
+            await e.contact_add("00972500000101", "Я", "")
+        self.assertEqual(str(cm.exception), "Это ты сам — себя в контакты не добавляют")
+        self.assertEqual(e.tg.contact_calls, [])
 
     async def test_my_profile_checks(self):
         e = self.engine
