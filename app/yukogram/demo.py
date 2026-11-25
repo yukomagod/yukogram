@@ -339,8 +339,9 @@ class DemoTG:
     async def password_enabled(self) -> bool:
         return False
 
-    async def report_and_block(self, cid: str, user_id) -> None:
+    async def report_and_block(self, cid: str, user_id) -> dict:
         self.blocked.append((str(cid), str(user_id)))
+        return {"blocked": True, "reported": str(cid) == str(user_id)}
 
     async def latest_login_code(self) -> str:
         return "12345"

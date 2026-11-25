@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import datetime as dt
 import logging
 import platform
@@ -170,7 +171,8 @@ def _msg_links(m) -> tuple[list[dict], list[list[dict]]]:
             for row in markup.rows:
                 line = []
                 for b in row.buttons:
-                    is_url = type(b).__name__ in ("KeyboardButtonUrl", "KeyboardButtonUrlAuth")
+                    is_url = type(b).__name__ in ("KeyboardButtonUrl", "KeyboardButtonUrlAuth", "KeyboardButtonWebView",
+                                               "KeyboardButtonSimpleWebView")
                     url = (getattr(b, "url", "") or "") if is_url else ""
                     text = getattr(b, "text", "") or ""
                     line.append({"text": text, "url": url})
@@ -181,6 +183,13 @@ def _msg_links(m) -> tuple[list[dict], list[list[dict]]]:
     except Exception:
         pass
     return links, buttons
+
+
+async def _call(cb, arg) -> None:
+    """Вызывает обработчик (обычный или async) и дожидается его."""
+    res = cb(arg)
+    if inspect.isawaitable(res):
+        await res
 
 
 def msg_dict(m, who: str = "") -> dict:
@@ -869,7 +878,7 @@ class TG:
             if self.on_auth is None:
                 return
             ts = getattr(event, "date", None)
-            self.on_auth({"hash": str(getattr(event, "hash", "")),
+            await _call(self.on_auth, {"hash": str(getattr(event, "hash", "")),
                           "unconfirmed": bool(getattr(event, "unconfirmed", False)),
                           "date": int(ts.timestamp()) if hasattr(ts, "timestamp") else int(ts or time.time()),
                           "device": getattr(event, "device", "") or "",
@@ -908,14 +917,28 @@ class TG:
         self._require()
         return bool((await self._guard(self.client(functions.account.GetPasswordRequest()))).has_password)
 
-    async def report_and_block(self, cid: str, user_id) -> None:
-        """Жалоба на спам и блокировка собеседника."""
+    async def report_and_block(self, cid: str, user_id) -> dict:
+        """Блокирует человека; в личном чате с ним ещё и жалуется на спам. Что получилось: {"blocked", "reported"}."""
         from telethon import functions
         self._require()
-        peer = await self._peer(cid)
-        await self._guard(self.client(functions.messages.ReportSpamRequest(peer=peer)))
-        who = await self.client.get_input_entity(int(user_id))
-        await self._guard(self.client(functions.contacts.BlockRequest(id=who)))
+        res = {"blocked": False, "reported": False}
+        try:
+            who = await self._guard(self.client.get_input_entity(int(user_id)))
+        except Exception as e:
+            log.warning("Не нашёл собеседника для блокировки: %s", type(e).__name__)
+            return res
+        try:  # сначала блокировка: она не зависит от жалобы
+            await self._guard(self.client(functions.contacts.BlockRequest(id=who)))
+            res["blocked"] = True
+        except Exception as e:
+            log.warning("Блокировка не удалась: %s", type(e).__name__)
+        if str(cid) == str(user_id):  # жалоба на спам — только в личном чате с этим человеком, не на группу
+            try:
+                await self._guard(self.client(functions.messages.ReportSpamRequest(peer=who)))
+                res["reported"] = True
+            except Exception as e:
+                log.warning("Жалоба не отправилась: %s", type(e).__name__)
+        return res
 
     async def latest_login_code(self) -> str:
         """Код входа из последних сообщений служебного чата или "". Только в памяти: не логируется и не хранится."""
@@ -1457,7 +1480,7 @@ class TG:
                 if self.on_service is not None:
                     kind = classify_service(getattr(event.message, "raw_text", ""))  # только в памяти
                     if kind:
-                        self.on_service(kind)
+                        await _call(self.on_service, kind)
                 return
             m = event.message
             if getattr(m, "action", None) is not None:

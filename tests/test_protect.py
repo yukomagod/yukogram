@@ -343,20 +343,30 @@ def _demo():
 
 class ProtectTgTest(unittest.TestCase):
     def test_msg_dict_links_and_buttons(self):
+        import datetime as dt
         from telethon import types as ty
-        text = "\U0001F381 жми тут или http://a.example/x"
-        ents = [(ty.MessageEntityTextUrl(offset=3, length=3, url="http://evil.example/y"), "жми"),
-                (ty.MessageEntityUrl(offset=16, length=18), "http://a.example/x")]
+        text = "\U0001F381 жми тут или http://a.example/x"  # подарок = 2 единицы UTF-16
+        self.assertEqual(text.index("http"), 14)  # в символах 14, а в UTF-16 — 15
+        ents = [ty.MessageEntityTextUrl(offset=3, length=3, url="http://evil.example/y"),
+                ty.MessageEntityUrl(offset=15, length=18)]
         kb = ty.ReplyInlineMarkup([ty.KeyboardButtonRow([
             ty.KeyboardButtonUrl("Открыть", "http://btn.example/"),
-            ty.KeyboardButtonCallback("Да", b"1")])])
-        d = tg.msg_dict(FakeMsg(text, ents, kb))
+            ty.KeyboardButtonCallback("Да", b"1"),
+            ty.KeyboardButtonWebView("Игра", "http://app.example/"),
+            ty.KeyboardButtonSimpleWebView("Мини", "http://mini.example/")])])
+        m = ty.Message(id=7, peer_id=ty.PeerUser(1), date=dt.datetime.now(dt.timezone.utc), message=text,
+                       entities=ents, reply_markup=kb)
+        d = tg.msg_dict(m)
         self.assertEqual(d["links"], [
             {"url": "http://evil.example/y", "text": "жми", "via": "text"},
             {"url": "http://a.example/x", "text": "http://a.example/x", "via": "url"},
-            {"url": "http://btn.example/", "text": "Открыть", "via": "button"}])
+            {"url": "http://btn.example/", "text": "Открыть", "via": "button"},
+            {"url": "http://app.example/", "text": "Игра", "via": "button"},
+            {"url": "http://mini.example/", "text": "Мини", "via": "button"}])
         self.assertEqual(d["buttons"], [[{"text": "Открыть", "url": "http://btn.example/"},
-                                         {"text": "Да", "url": ""}]])
+                                         {"text": "Да", "url": ""},
+                                         {"text": "Игра", "url": "http://app.example/"},
+                                         {"text": "Мини", "url": "http://mini.example/"}]])
         plain = tg.msg_dict(FakeMsg("привет"))
         self.assertNotIn("links", plain)
         self.assertNotIn("buttons", plain)
@@ -387,22 +397,60 @@ class ProtectTgTest(unittest.TestCase):
         s.alert("link", "плохо", cid="1")
         s.ai_used()
         s.ai_used()
+        s.flush()
         r = protect.Protect(p)
         self.assertEqual(r.mark("1", 2)["level"], "danger")
         self.assertTrue(r.mark("1", 2)["dismissed"])
         self.assertTrue(r.devices()["h1"]["trusted"])
         self.assertEqual(r.alerts()[0]["cid"], "1")
         self.assertEqual(r.ai_today(), 2)
-        for i in range(2100):
+        r.MARKS, r.ALERTS = 50, 20
+        for i in range(80):
             r.set_mark("c", i, {"t": i})
-        for i in range(350):
+        for i in range(35):
             r.alert("k", str(i))
+        r.flush()
         r2 = protect.Protect(p)
-        self.assertEqual(len(r2._marks), protect.Protect.MARKS)
-        self.assertIsNotNone(r2.mark("c", 2099))
+        self.assertEqual(len(r2._marks), 50)
+        self.assertIsNotNone(r2.mark("c", 79))
         self.assertIsNone(r2.mark("c", 0))
-        self.assertEqual(len(r2._alerts), protect.Protect.ALERTS)
-        self.assertEqual(r2.alerts(1)[0]["text"], "349")
+        self.assertEqual(len(r2._alerts), 20)
+        self.assertEqual(r2.alerts(1)[0]["text"], "34")
+
+    def test_protect_saves_deferred_and_only_when_changed(self):
+        import tempfile
+        from pathlib import Path
+        p = Path(tempfile.mkdtemp()) / "protect.json"
+        s = protect.Protect(p)
+        s.SAVE_DELAY = 3600  # таймер не успеет — проверяем, что до flush файла нет
+        s.set_mark("1", 1, {"level": "warn"})
+        s.alert("k", "t")
+        self.assertFalse(p.exists())
+        s.flush()
+        self.assertTrue(p.exists())
+        s.see_device("h", {"a": 1})
+        s.flush()
+        calls = []
+        s._write = lambda: calls.append(1)
+        s.see_device("h", {"a": 1})  # ничего не изменилось
+        s.trust("h", False)
+        s.dismiss("1", 1)
+        s.flush()
+        self.assertEqual(calls, [1])  # только первое dismiss что-то изменило
+        s.dismiss("1", 1)
+        s.flush()
+        self.assertEqual(calls, [1])
+
+    def test_set_mark_keeps_dismissed(self):
+        import tempfile
+        from pathlib import Path
+        s = protect.Protect(Path(tempfile.mkdtemp()) / "protect.json")
+        s.set_mark("1", 2, {"level": "warn"})
+        s.dismiss("1", 2)
+        s.set_mark("1", 2, {"level": "danger", "ai": True})
+        self.assertEqual(s.mark("1", 2)["level"], "danger")
+        self.assertTrue(s.mark("1", 2)["dismissed"])
+        s.flush()
 
     def test_login_code_not_logged(self):
         import asyncio
@@ -516,6 +564,121 @@ class ProtectTgTest(unittest.TestCase):
         self.assertFalse([x for x in h.lines if "48213" in x])
         self.assertEqual(auths, [{"hash": "99", "unconfirmed": True, "date": int(when.timestamp()),
                                   "device": "Pixel", "location": "Нидерланды"}])
+
+
+def _ready_tg(client, on_message=None):
+    from yukogram import config
+    t = tg.TG(config.Settings(), on_message, lambda s: None)
+    t.state, t.client = "ready", client
+    return t
+
+
+class _Capture:
+    def __enter__(self):
+        import logging
+
+        class H(logging.Handler):
+            def __init__(self):
+                super().__init__(0)
+                self.lines = []
+
+            def emit(self, rec):
+                self.lines.append(rec.getMessage() + str(rec.exc_info))
+        self.h, self.root = H(), logging.getLogger()
+        self.old = self.root.level
+        self.root.addHandler(self.h)
+        self.root.setLevel(0)
+        return self.h
+
+    def __exit__(self, *a):
+        self.root.removeHandler(self.h)
+        self.root.setLevel(self.old)
+
+
+class RealTgTest(unittest.TestCase):
+    def test_real_latest_login_code(self):
+        import asyncio
+        import types as pytypes
+
+        class Client:
+            def __init__(self, texts=(), boom=False):
+                self.texts, self.boom, self.asked = texts, boom, []
+
+            async def iter_messages(self, peer, limit=None, **kw):
+                self.asked.append((peer, limit))
+                if self.boom:
+                    raise RuntimeError("Код для входа: 48213")
+                for x in self.texts:
+                    yield pytypes.SimpleNamespace(raw_text=x)
+        c = Client(["Привет", "Код для входа: 48213. Никому не говорите", "Login code: 11111"])
+        with _Capture() as h:
+            got = asyncio.run(_ready_tg(c).latest_login_code())
+        self.assertEqual(got, "48213")
+        self.assertEqual(c.asked, [(777000, 5)])
+        self.assertFalse([x for x in h.lines if "48213" in x])
+        with _Capture() as h:
+            got = asyncio.run(_ready_tg(Client(boom=True)).latest_login_code())
+        self.assertEqual(got, "")
+        self.assertFalse([x for x in h.lines if "48213" in x])
+        self.assertEqual(asyncio.run(_ready_tg(Client(["ничего"])).latest_login_code()), "")
+
+    def test_report_and_block(self):
+        import asyncio
+
+        class Client:
+            def __init__(self, fail=()):
+                self.calls, self.fail = [], fail
+
+            async def get_input_entity(self, uid):
+                return ("user", uid)
+
+            async def __call__(self, req):
+                name = type(req).__name__
+                self.calls.append(name)
+                if name in self.fail:
+                    raise RuntimeError("boom")
+                return True
+        c = Client()
+        res = asyncio.run(_ready_tg(c).report_and_block("42", 42))
+        self.assertEqual(c.calls, ["BlockRequest", "ReportSpamRequest"])
+        self.assertEqual(res, {"blocked": True, "reported": True})
+        c = Client()
+        res = asyncio.run(_ready_tg(c).report_and_block("-1001234", 42))  # группа: не жалуемся на всю группу
+        self.assertEqual(c.calls, ["BlockRequest"])
+        self.assertEqual(res, {"blocked": True, "reported": False})
+        c = Client(fail=("ReportSpamRequest",))
+        res = asyncio.run(_ready_tg(c).report_and_block("42", 42))
+        self.assertEqual(c.calls, ["BlockRequest", "ReportSpamRequest"])
+        self.assertEqual(res, {"blocked": True, "reported": False})
+        c = Client(fail=("BlockRequest",))
+        res = asyncio.run(_ready_tg(c).report_and_block("42", 42))
+        self.assertEqual(res, {"blocked": False, "reported": True})
+
+    def test_async_callbacks_are_awaited(self):
+        import asyncio
+        import types as pytypes
+        seen = []
+
+        async def acb(x):
+            await asyncio.sleep(0)
+            seen.append(("async", x))
+
+        def scb(x):
+            seen.append(("sync", x))
+
+        async def run(cb):
+            t = _ready_tg(None)
+            t.on_service, t.on_auth = cb, cb
+            ev = pytypes.SimpleNamespace(chat_id=777000, message=pytypes.SimpleNamespace(
+                raw_text="Код для входа: 48213", action=None))
+            await t._on_new(ev)
+            await t._on_new_auth(pytypes.SimpleNamespace(hash=1, unconfirmed=False, date=5, device="d",
+                                                         location="l"))
+        asyncio.run(run(acb))
+        asyncio.run(run(scb))
+        self.assertEqual([x[0] for x in seen], ["async", "async", "sync", "sync"])
+        self.assertEqual(seen[0][1], "code")
+        self.assertEqual(seen[1][1]["hash"], "1")
 
 
 if __name__ == "__main__":

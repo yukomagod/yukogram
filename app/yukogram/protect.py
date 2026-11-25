@@ -1,6 +1,7 @@
 """Защита (Yukogram 2.3.0): что Yukogram помнит о проверках — пометки сообщений, журнал тревог, известные устройства."""
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 
@@ -10,6 +11,7 @@ class Protect:
 
     MARKS = 2000
     ALERTS = 300
+    SAVE_DELAY = 2.0  # сек: запись на диск откладывается и объединяется — сообщения не ждут файл
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -25,8 +27,31 @@ class Protect:
         except (TypeError, ValueError):
             n = 0
         self._ai = {"day": str(ai.get("day", "")), "n": n}
+        self._dirty = False
+        self._timer: threading.Timer | None = None
+        self._lock = threading.RLock()
 
     def save(self) -> None:
+        """Что-то изменилось: записать не сразу, а через SAVE_DELAY (не чаще). flush() — записать сейчас."""
+        with self._lock:
+            self._dirty = True
+            if self._timer is None:
+                self._timer = threading.Timer(self.SAVE_DELAY, self.flush)
+                self._timer.daemon = True
+                self._timer.start()
+
+    def flush(self) -> None:
+        """Записать на диск, если есть что (при выходе из программы и в тестах)."""
+        with self._lock:
+            t, self._timer = self._timer, None
+            if t is not None:
+                t.cancel()
+            if not self._dirty:
+                return
+            self._dirty = False
+            self._write()
+
+    def _write(self) -> None:
         from .config import save_json
         if len(self._marks) > self.MARKS:
             old = sorted(self._marks, key=lambda k: self._marks[k].get("t", 0))
@@ -49,15 +74,19 @@ class Protect:
         return self._marks.get(self._key(cid, mid))
 
     def set_mark(self, cid, mid, data: dict) -> None:
+        k = self._key(cid, mid)
         d = dict(data)
         d.setdefault("t", int(time.time()))
-        self._marks[self._key(cid, mid)] = d
+        if (self._marks.get(k) or {}).get("dismissed"):
+            d["dismissed"] = True  # вердикт ИИ позже «Закрыть» плашку не возвращает
+        self._marks[k] = d
         self.save()
 
     def dismiss(self, cid, mid) -> None:
         m = self._marks.setdefault(self._key(cid, mid), {"t": int(time.time())})
-        m["dismissed"] = True
-        self.save()
+        if not m.get("dismissed"):
+            m["dismissed"] = True
+            self.save()
 
     # ---- журнал тревог ----
 
@@ -81,14 +110,15 @@ class Protect:
         new = h not in self._devices
         if new:
             self._devices[h] = {"first_seen": int(time.time()), "trusted": False, "info": dict(info or {})}
-        elif info:
+            self.save()
+        elif info and self._devices[h].get("info") != info:
             self._devices[h]["info"] = dict(info)
-        self.save()
+            self.save()
         return new
 
     def trust(self, h, yes: bool = True) -> None:
         d = self._devices.get(str(h))
-        if d is not None:
+        if d is not None and d.get("trusted") != bool(yes):
             d["trusted"] = bool(yes)
             self.save()
 
