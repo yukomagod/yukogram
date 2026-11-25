@@ -28,7 +28,7 @@ class LinksTest(unittest.TestCase):
 
     def test_official_and_subdomains_are_clean(self):
         for u in ("https://t.me/x", "https://web.telegram.org", "https://www.ozon.ru/a", "https://госуслуги.рф/x",
-                  "https://xn--c1aapkosapc.xn--p1ai/", "https://telegram.org/dl/setup.exe"):
+                  "https://xn--c1aapkosapc.xn--p1ai/", "https://telegram.org/dl/setup.png"):
             self.assertEqual(self.level(u), "", u)
 
     def test_lookalikes(self):
@@ -49,6 +49,17 @@ class LinksTest(unittest.TestCase):
                   "https://paypalobjects.com", "https://youtube-nocookie.com", "https://i.ytimg.com", "https://facebook.net",
                   "https://static.xx.fbcdn.net", "https://ozon.travel", "https://live-stream.ru", "https://кофе.рф", "ftp://x.ru", "https://ya.cc"):
             self.assertIn(self.level(u), ("", "info"), u)
+
+    def test_user_hosting_is_not_official(self):
+        for u in ("https://paypal-login.github.io", "https://avito-dostavka.github.io", "https://steam-gift.windows.net",
+                  "https://telegram-gift.s3.amazonaws.com/x.exe", "https://paypal-login.pages.dev"):
+            self.assertEqual(self.level(u), "danger", u)
+        for u in ("https://x.blob.core.windows.net/a.apk", "http://amazonaws.com/a.exe", "https://github.com/a.exe",
+                  "https://telegram.org/dl/setup.exe", "https://steamdb.github.io/x"):
+            self.assertEqual(self.level(u), "warn", u)
+        for u in ("https://my-blog.github.io", "https://github.io", "https://bucket.s3.amazonaws.com/f.png",
+                  "https://sites.google.com/view/x", "https://github.com/a/b"):
+            self.assertEqual(self.level(u), "", u)
 
     def test_cyrillic_domains(self):
         self.assertEqual(self.level("https://госуслуги.рф"), "")

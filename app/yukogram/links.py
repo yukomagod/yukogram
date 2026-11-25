@@ -89,6 +89,12 @@ _SECOND_LEVEL = frozenset({
     "net.ua", "org.ua", "in.ua", "kiev.ua", "com.kz", "org.kz", "com.by", "com.br", "com.au", "co.jp", "co.il", "com.tr",
     "com.cn", "co.in", "co.nz", "co.za", "com.mx", "com.ar", "com.sg", "com.hk", "com.tw", "gov.ru",
 })
+# Площадки, где поддомен может занять кто угодно: сам адрес площадки чистый, а поддомен проверяем как чужой сайт
+SHARED_HOSTING = frozenset({
+    "github.io", "githubusercontent.com", "amazonaws.com", "windows.net", "googleusercontent.com", "sites.google.com",
+    "pages.dev", "vercel.app", "netlify.app", "web.app", "firebaseapp.com", "herokuapp.com", "blogspot.com", "glitch.me",
+    "workers.dev", "azurewebsites.net", "onrender.com", "repl.co", "weebly.com", "wixsite.com", "000webhostapp.com",
+})
 # Слишком обычные слова: ищем бренд по ним только целым адресом
 _COMMON_WORDS = frozenset({"mail", "telegra", "live", "windows", "azure", "office", "bing", "msn", "gstatic", "ytimg",
                            "fbcdn"})
@@ -175,6 +181,15 @@ def _official_brand(host: str):
         i = _OFFICIAL.get(".".join(labels[k:]))
         if i is not None:
             return i
+    return None
+
+
+def _hosting_prefix(host: str):
+    """Для адреса на площадке — метки поддомена (пусто для самой площадки), иначе None."""
+    labels = host.split(".")
+    for k in range(len(labels)):
+        if ".".join(labels[k:]) in SHARED_HOSTING:
+            return labels[:k]
     return None
 
 
@@ -362,25 +377,28 @@ def _check(url, shown, db) -> dict:
     sh = _shown_host(shown)
     if sh and not _same_place(sh, uhost):
         return out("danger", f"подписано {shown.strip()}, а ведёт на {uhost}", "shown")
-    if _official_brand(uhost) is not None:
-        return out("", "", "")
+    last = p.path.rsplit("/", 1)[-1]
+    ext = last.rsplit(".", 1)[-1].lower() if "." in last else ""
+    exe = ("warn", f"ссылка скачивает программу (.{ext})", "exe") if ext in DOWNLOAD_EXT else ("", "", "")
+    sub = _hosting_prefix(uhost)
+    if (sub is None and _official_brand(uhost) is not None) or sub == []:
+        # свой сайт бренда или сама площадка: подделок тут нет, программу отмечаем, но «.js» на их CDN — обычное дело
+        return out(*(exe if ext != "js" else ("", "", "")))
     for lab in uhost.split("."):
         if len(_scripts(lab) - {"OTHER"}) > 1:
             return out("danger", "в названии сайта перемешаны буквы разных алфавитов — это подделка", "mixed")
-    hit = _brand_in_host(uhost)
+    hit = _brand_in_host(uhost if sub is None else ".".join(sub + ["_"]))
     if hit:
         name = BRANDS[hit[0]][0]
         if hit[1] == "lookalike":
             return out("danger", f"похоже на подделку {name}", "lookalike")
-        if hit[1] == "chain" or _has_phish_word(uhost):
+        if hit[1] == "chain" or _has_phish_word(uhost if sub is None else ".".join(sub)):
             return out("danger", f"в адресе есть «{hit[2]}», но это не сайт {name}", "brand")
         return out("warn", f"в адресе есть «{hit[2]}», но это не сайт {name}", "brand")
     if _is_ip(host):
         return out("warn", "ссылка на голый IP-адрес, а не на сайт", "ip")
-    last = p.path.rsplit("/", 1)[-1]
-    ext = last.rsplit(".", 1)[-1].lower() if "." in last else ""
-    if ext in DOWNLOAD_EXT:
-        return out("warn", f"ссылка скачивает программу (.{ext})", "exe")
+    if exe[0]:
+        return out(*exe)
     if uhost in SHORTENERS or site_of(uhost) in SHORTENERS:
         return out("info", "сокращённая ссылка: не видно, куда она ведёт", "short")
     return out("", "", "")
