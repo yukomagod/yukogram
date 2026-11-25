@@ -34,7 +34,7 @@ class LinksTest(unittest.TestCase):
     def test_lookalikes(self):
         for u in ("https://telegrarn.org", "https://teleqram.com", "https://steamcommunlty.com",
                   "https://avito-dostavka.ru", "https://telegram.org.verify-login.site", "https://ok.ru.login.site",
-                  "https://tinkoff-bonus.ru", "https://sberbank-online.xyz"):
+                  "https://tinkoff-bonus.ru", "https://sberbank-login.xyz"):
             r = links.check(u)
             self.assertEqual(r["level"], "danger", u)
             self.assertTrue(r["why"] and r["rule"], u)
@@ -107,16 +107,42 @@ class LinksTest(unittest.TestCase):
         t = time.perf_counter()
         out = links.check_message(many)
         self.assertLess(time.perf_counter() - t, 0.5)
-        self.assertEqual(len(out), 30)
-        self.assertTrue(all("verdict" in o and "level" in o["verdict"] for o in out))
+        self.assertEqual(len(out), 300)
+        self.assertEqual([o["url"] for o in out], [m["url"] for m in many])
+        self.assertTrue(all("level" in o["verdict"] for o in out))
+        self.assertFalse(any(o["verdict"].get("unchecked") for o in out[:30]))
+        for o in out[30:]:
+            self.assertEqual(o["verdict"]["level"], "")
+            self.assertIs(o["verdict"]["unchecked"], True)
         self.assertNotIn("verdict", many[0])  # входной список не портим
+
+    def test_cap_does_not_lose_links_and_reuses_duplicates(self):
+        db = FakeDB()
+        rows = [{"url": "https://telegrarn.org"}] * 3 + [{"url": f"https://s{i}.example.com"} for i in range(4)]
+        out = links.check_message(rows, db=db, cap=2)
+        self.assertEqual(len(out), 7)
+        self.assertEqual([o["verdict"]["level"] for o in out[:3]], ["danger"] * 3)
+        self.assertFalse(any(o["verdict"].get("unchecked") for o in out[:4]))
+        self.assertTrue(all(o["verdict"].get("unchecked") for o in out[4:]))
+        self.assertEqual(len(db.asked), 2)  # дальше базу не спрашиваем
+
+    def test_brand_word_alone_is_only_a_warning(self):
+        for u in ("https://steamdb.info", "https://telegramchannels.net"):
+            r = links.check(u)
+            self.assertEqual(r["level"], "warn", u)
+            self.assertEqual(r["rule"], "brand", u)
+        self.assertIn("«steam»", links.check("https://steamdb.info")["why"])
+        for u in ("https://avito-dostavka.ru", "https://telegram.org.verify-login.site", "https://steam-gift.com",
+                  "https://sberbankonline-login.ru"):
+            self.assertEqual(links.check(u)["level"], "danger", u)
 
     def test_check_message_dedupes_and_uses_shown(self):
         out = links.check_message([{"url": "https://telegrarn.org", "shown": "telegram.org"},
                                    {"url": "https://telegrarn.org", "shown": "telegram.org"},
                                    {"url": "https://t.me/x"}], cap=5)
-        self.assertEqual(len(out), 2)
+        self.assertEqual(len(out), 3)
         self.assertEqual(out[0]["verdict"]["rule"], "shown")
+        self.assertEqual(out[1]["verdict"], out[0]["verdict"])
 
 
 if __name__ == "__main__":

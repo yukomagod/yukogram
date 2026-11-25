@@ -10,8 +10,9 @@ check() смотрит только на сам адрес: подделки п�
 - «слова бренда» берутся из названий его сайтов (telegram, sberbank, avito…). Слово короче 4 букв (vk, ok, ya, wb, mts)
   и «mail» как слишком обычные в метках не ищем — их ловим только целым адресом цепочкой меток
   (`ok.ru.login.site`, `vk.com.pay.site`);
-- слово ровно между «-» или «_» — подделка («avito-dostavka»); внутри слитной метки ищем только слова от 8 букв
-  («sberbankonline»), иначе пострадают обычные сайты;
+- слово бренда в чужом адресе («steamdb.info») само по себе — только «warn»: так живут и честные сайты. «danger» — если
+  рядом «фишинговое» слово (login, gift, bonus, dostavka…) или в чужом адресе целиком записан официальный домен
+  бренда (`telegram.org.verify-login.site`). Слово ищем целым между «-»/«_» и внутри метки (от 5 букв);
 - «почти такое же»: подмены rn→m, 0→o, 1→l/i, vv→w, а для слов от 6 букв ещё одна опечатка (Дамерау–Левенштейн ≤ 1).
   Пятибуквенные (avito, tbank) — только по подменам: «apply» не должен быть похож на «apple».
 """
@@ -32,7 +33,7 @@ BRANDS: list[tuple[str, tuple[str, ...]]] = [
     ("Сбер", ("sberbank.ru", "sber.ru", "sberbank.com", "сбербанк.рф", "сбер.рф")),
     ("Госуслуги", ("gosuslugi.ru", "госуслуги.рф")),
     ("ВКонтакте", ("vk.com", "vk.ru", "vk.me", "vk.cc", "vkontakte.ru")),
-    ("Яндекс", ("yandex.ru", "ya.ru", "yandex.com", "yandex.net", "yandex.kz", "yandex.by", "yandex.ua", "ya.cc")),
+    ("Яндекс", ("yandex.ru", "ya.ru", "yandex.com", "yandex.net", "yandex.kz", "yandex.by", "yandex.ua", "ya.cc", "yandexcloud.net", "yastatic.net")),
     ("Ozon", ("ozon.ru", "ozon.by", "ozon.kz", "ozon.com")),
     ("Wildberries", ("wildberries.ru", "wb.ru", "wildberries.by", "wildberries.kz")),
     ("Авито", ("avito.ru", "avito.st")),
@@ -87,9 +88,16 @@ _SECOND_LEVEL = frozenset({
     "com.cn", "co.in", "co.nz", "co.za", "com.mx", "com.ar", "com.sg", "com.hk", "com.tw", "gov.ru",
 })
 # Слишком обычные слова: ищем бренд по ним только целым адресом
-_COMMON_WORDS = frozenset({"mail"})
+_COMMON_WORDS = frozenset({"mail", "telegra"})
 # Слова, которые «почти такие же» у честных сайтов (poshta.ua): только точные подмены
 _NO_TYPO = frozenset({"pochta"})
+# Слова-приманки: вместе со словом бренда в чужом адресе — уже подделка
+PHISH_WORDS = frozenset({
+    "login", "signin", "verify", "secure", "auth", "account", "support", "help", "gift", "premium", "bonus", "promo",
+    "free", "prize", "nft", "stars", "wallet", "pay", "oplata", "dostavka", "delivery", "vote", "golos",
+})
+# Названия брендов, которых нет среди меток их официальных доменов (магазин Steam — steampowered)
+_EXTRA_WORDS = {"steam": "Steam"}
 _SUBST = (("rn", "m"), ("vv", "w"), ("0", "o"), ("1", "l"), ("1", "i"))
 _LOOK = str.maketrans({  # кириллица и греческий, неотличимые от латиницы → латиница
     "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "к": "k", "м": "m", "н": "h", "т": "t",
@@ -150,6 +158,8 @@ for _i, (_name, _doms) in enumerate(BRANDS):
         _w = site_of(_d).split(".")[0]
         if len(_w) >= 4 and _w not in _COMMON_WORDS:
             _WORDS[_w] = _i
+for _w, _n in _EXTRA_WORDS.items():
+    _WORDS[_w] = next(i for i, b in enumerate(BRANDS) if b[0] == _n)
 _BY_LEN: dict = {}
 for _w in _WORDS:
     _BY_LEN.setdefault(len(_w), []).append(_w)
@@ -208,7 +218,8 @@ def _tokens(labels) -> list:
 
 
 def _brand_in_host(uhost: str):
-    """(индекс бренда, "lookalike" | "brand") для подделки в названии сайта или None."""
+    """(индекс бренда, вид, слово) для подделки в названии сайта или None.
+    Вид: "lookalike" (подмена букв, опечатка), "chain" (чужой адрес с целым официальным доменом), "word" (слово бренда)."""
     labels = uhost.split(".")
     body = labels[:-1] or labels  # без зоны
     # официальный адрес целиком цепочкой меток, не в конце: telegram.org.verify.site, ok.ru.login.site
@@ -217,32 +228,37 @@ def _brand_in_host(uhost: str):
             if k + n < len(labels):
                 i = _OFFICIAL.get(".".join(labels[k:k + n]))
                 if i is not None:
-                    return i, "brand"
+                    return i, "chain", ".".join(labels[k:k + n])
     for lab in body:  # подмена букв: в «латинском» виде это слово бренда
         if not lab.isascii():
             sk = lab.translate(_LOOK)
             if sk != lab:
                 for tok in _tokens([sk]):
                     if tok in _WORDS:
-                        return _WORDS[tok], "lookalike"
+                        return _WORDS[tok], "lookalike", tok
     toks = _tokens(body)
     for tok in toks:
         if tok in _WORDS:
-            return _WORDS[tok], "brand"
-    for lab in body:
-        for w, i in _WORDS.items():
-            if len(w) >= 8 and w in lab:
-                return i, "brand"
+            return _WORDS[tok], "word", tok
     for tok in toks:
         for v in _variants(tok):
             if v != tok and v in _WORDS:
-                return _WORDS[v], "lookalike"
+                return _WORDS[v], "lookalike", v
             if len(v) >= 6:
                 for n in (len(v) - 1, len(v), len(v) + 1):
                     for w in _BY_LEN.get(n, ()):
                         if len(w) >= 6 and w not in _NO_TYPO and _dl(v, w) <= 1:
-                            return _WORDS[w], "lookalike"
+                            return _WORDS[w], "lookalike", w
+    for lab in body:  # слово бренда внутри слитной метки (steamdb, telegramchannels)
+        for w, i in _WORDS.items():
+            if len(w) >= 5 and w in lab:
+                return i, "word", w
     return None
+
+
+def _has_phish_word(uhost: str) -> bool:
+    toks = _tokens(uhost.split("."))
+    return any(t in PHISH_WORDS or any(len(w) >= 5 and w in t for w in PHISH_WORDS) for t in toks)
 
 
 def _shown_host(shown: str) -> str:
@@ -353,7 +369,9 @@ def _check(url, shown, db) -> dict:
         name = BRANDS[hit[0]][0]
         if hit[1] == "lookalike":
             return out("danger", f"похоже на подделку {name}", "lookalike")
-        return out("danger", f"в названии сайта есть «{name}», но это не его сайт", "brand")
+        if hit[1] == "chain" or _has_phish_word(uhost):
+            return out("danger", f"в адресе есть «{hit[2]}», но это не сайт {name}", "brand")
+        return out("warn", f"в адресе есть «{hit[2]}», но это не сайт {name}", "brand")
     if _is_ip(host):
         return out("warn", "ссылка на голый IP-адрес, а не на сайт", "ip")
     last = p.path.rsplit("/", 1)[-1]
@@ -366,18 +384,21 @@ def _check(url, shown, db) -> dict:
 
 
 def check_message(links: list[dict], db=None, cap: int = 30) -> list[dict]:
-    """Ссылки сообщения с вердиктом: копии словарей + `verdict`. Повторы убираем, берём первые `cap`.
+    """Все ссылки сообщения, копии словарей + `verdict`. Настоящий вердикт получают первые `cap` разных пар
+    (url, shown); повтор берёт готовый вердикт, остальные — `{"level": "", "unchecked": True}` без проверки.
     Подпись берётся из `shown` (или `text`)."""
-    out, seen = [], set()
+    out, done = [], {}
     for ln in links or []:
         if not isinstance(ln, dict):
             continue
         url = ln.get("url") or ""
         shown = ln.get("shown") or ln.get("text") or ""
-        if (url, shown) in seen:
-            continue
-        seen.add((url, shown))
-        out.append({**ln, "verdict": check(url, shown, db)})
-        if len(out) >= cap:
-            break
+        key = (url, shown)
+        if key in done:
+            v = done[key]
+        elif len(done) < cap:
+            v = done[key] = check(url, shown, db)
+        else:
+            v = {**_res(), "unchecked": True}
+        out.append({**ln, "verdict": v})
     return out
