@@ -226,5 +226,129 @@ class VerdictLearns(unittest.TestCase):
         self.assertTrue(inner[0]["tlsh"].startswith("T1"))
 
 
+class ThreatStore(unittest.TestCase):
+    """Хранилище: свежие базы, выученное, отметки, ±реп, счёт по приметам."""
+
+    def setUp(self) -> None:
+        import shutil
+        import tempfile
+        from pathlib import Path
+        from yukogram import threatdb
+        self.dir = Path(tempfile.mkdtemp(prefix="yukogram-db-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.db = threatdb.ThreatDB(self.dir / "threats.db")
+        self.addCleanup(self.db.close)
+
+    def test_db_samples_and_similar(self) -> None:
+        a = _rand(21, 20000)
+        b = bytearray(a)
+        b[100:300] = _rand(22, 200)
+        sha = hashlib.sha256(a).hexdigest()
+        n = self.db.add_samples([{"sha256": sha, "family": "Lumma Stealer", "ftype": "exe", "fname": "a.exe",
+                                  "first_seen": int(time.time()), "imphash": "", "tlsh": fuzzy.tlsh(a)},
+                                 {"sha256": "00" * 32, "family": "AgentTesla", "ftype": "exe", "fname": "b.exe",
+                                  "first_seen": int(time.time()), "imphash": "", "tlsh": fuzzy.tlsh(_rand(23, 20000))}],
+                                "malwarebazaar")
+        self.assertEqual(n, 2)
+        self.assertEqual(self.db.sample(sha)["family"], "Lumma Stealer")
+        self.assertIsNone(self.db.sample("ff" * 32))
+        hits = self.db.similar(fuzzy.tlsh(bytes(b)))
+        self.assertTrue(hits)
+        dist, row = hits[0]
+        self.assertLessEqual(dist, 30)
+        self.assertEqual(row["sha256"], sha)
+        self.assertEqual(self.db.counts()["samples"], 2)
+
+    def test_db_iocs(self) -> None:
+        now = int(time.time())
+        self.db.add_iocs([{"value": "evil-c2.top", "kind": "host", "family": "Lumma Stealer", "first_seen": now,
+                           "last_seen": now},
+                          {"value": "http://x.example/a.exe", "kind": "url", "family": "", "first_seen": now,
+                           "last_seen": now}], "threatfox")
+        hits = self.db.ioc_hits(urls=["http://x.example/a.exe"], hosts=["evil-c2.top", "good.example"], ipports=[])
+        self.assertEqual({h["value"] for h in hits}, {"evil-c2.top", "http://x.example/a.exe"})
+        self.assertEqual(self.db.counts()["servers"], 2)
+
+    def test_db_learn_forget(self) -> None:
+        ids = self.db.learn("tg:1:5", [("bot", "123:abc"), ("sha", "aa" * 32)], "full",
+                            {"name": "фото.scr", "kind": "stealer"})
+        self.assertEqual(len(ids), 2)
+        self.assertTrue(all(i.startswith("L") for i in ids))
+        got = self.db.learned_matches("bot", ["123:abc", "999:zzz"])
+        self.assertEqual([g["value"] for g in got], ["123:abc"])
+        self.assertEqual(got[0]["info"]["name"], "фото.scr")
+        self.assertEqual(self.db.learned_matches("bot", ["123:abc"], exclude_key="tg:1:5"), [])
+        s = self.db.flag_sender("u:42", "Макс", True, "tg:1:5", int(time.time()))
+        self.assertTrue(s.startswith("S"))
+        self.assertEqual(len(self.db.sender_flags("u:42")), 1)
+        self.assertEqual(self.db.learned_list()[0]["key"], "tg:1:5")
+        gone = self.db.forget("tg:1:5")
+        self.assertEqual(set(gone), set(ids) | {s})
+        self.assertEqual(self.db.learned_matches("bot", ["123:abc"]), [])
+        self.assertEqual(self.db.sender_flags("u:42"), [])
+
+    def test_db_marks_rep_rules(self) -> None:
+        self.db.set_mark("ab" * 32, "safe", "tg:1:5")
+        self.assertEqual(self.db.mark_of("ab" * 32)["mark"], "safe")
+        self.db.set_mark("ab" * 32, "", "")
+        self.assertIsNone(self.db.mark_of("ab" * 32))
+        self.db.set_rep("u:42", "user", "Макс", 1)
+        self.assertEqual(self.db.rep_of("u:42"), 1)
+        self.assertEqual(self.db.rep_list()[0]["name"], "Макс")
+        self.db.set_rep("u:42", "user", "Макс", 0)
+        self.assertEqual(self.db.rep_of("u:42"), 0)
+        self.db.rule_count(["r1"], bad=2)
+        self.db.rule_count(["r2"], bad=1)
+        self.db.rule_count(["r3"], good=1, bad=2)
+        self.db.rule_count(["r4"], good=3, bad=2)
+        tune = self.db.tune()
+        self.assertEqual(tune["r1"], 0.5)
+        self.assertNotIn("r2", tune)
+        self.assertEqual(tune["r3"], 0.5)
+        self.assertAlmostEqual(tune["r4"], 0.667, places=3)
+        self.db.rule_count(["r1"], bad=-2)
+        self.assertNotIn("r1", self.db.tune())
+
+    def test_db_prune(self) -> None:
+        now = int(time.time())
+        day = 86400
+        self.db.add_samples([{"sha256": "01" * 32, "family": "x", "first_seen": now - 200 * day},
+                             {"sha256": "02" * 32, "family": "y", "first_seen": now - 10 * day}], "malwarebazaar")
+        self.db.add_iocs([{"value": "old.example", "kind": "host", "first_seen": now - 300 * day,
+                           "last_seen": now - 190 * day},
+                          {"value": "fresh.example", "kind": "host", "first_seen": now - 300 * day, "last_seen": now}],
+                         "threatfox")
+        self.db.add_iocs([{"value": "http://old.example/a", "kind": "url", "first_seen": now - 40 * day,
+                           "last_seen": now - 40 * day},
+                          {"value": "http://new.example/a", "kind": "url", "first_seen": now - day, "last_seen": now}],
+                         "urlhaus")
+        self.db.prune(now)
+        self.assertIsNone(self.db.sample("01" * 32))
+        self.assertIsNotNone(self.db.sample("02" * 32))
+        left = {h["value"] for h in self.db.ioc_hits(urls=["http://old.example/a", "http://new.example/a"],
+                                                     hosts=["old.example", "fresh.example"], ipports=[])}
+        self.assertEqual(left, {"fresh.example", "http://new.example/a"})
+
+    def test_db_threads(self) -> None:
+        import threading
+        errors = []
+
+        def work(n: int) -> None:
+            try:
+                for i in range(50):
+                    self.db.learn(f"k{n}-{i}", [("bot", f"{n}:{i}")], "full", {"name": "x"})
+                    self.db.learned_matches("bot", [f"{n}:{i}"])
+            except Exception as e:  # pragma: no cover — сообщение в тест
+                errors.append(e)
+
+        threads = [threading.Thread(target=work, args=(n,)) for n in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(self.db.counts()["learned"], 200)
+
+
 if __name__ == "__main__":
     unittest.main()
