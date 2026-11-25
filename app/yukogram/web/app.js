@@ -50,6 +50,7 @@ const ICON = {
   back: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
   person: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.6"/><path d="M4.8 20c.8-3.8 3.6-5.9 7.2-5.9s6.4 2.1 7.2 5.9"/></svg>',
   close: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>',
+  more: '<svg viewBox="0 0 24 24"><path d="M12 5.5h.01M12 12h.01M12 18.5h.01"/></svg>',
   menu: '<svg viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h16"/></svg>',
   user: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.8 20c.8-3.8 3.6-5.9 7.2-5.9s6.4 2.1 7.2 5.9"/></svg>',
   group: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5c.6-3.3 3-5.2 6-5.2s5.4 1.9 6 5.2"/><circle cx="16.8" cy="9.5" r="2.5"/><path d="M16.5 14.4c2.3.2 4 1.8 4.5 4.6"/></svg>',
@@ -2153,6 +2154,7 @@ function renderChatHead() {
       ${S.state.settings.ghost ? `<button class="iconbtn" data-act="mark-read" title="Отметить прочитанным (в режиме призрака Yukogram сам не отмечает)" aria-label="Прочитать">${ICON.eye}</button>` : ''}
       ${dv ? `<button class="iconbtn pbtn" id="pbtn" data-act="person-toggle" aria-controls="person" aria-expanded="false"
           title="Собеседник: какой это человек, его портрет и то, как он пишет">${ICON.person}</button>` : ''}
+      <button class="iconbtn" data-act="chat-menu" title="Ещё" aria-label="Действия с чатом">${ICON.more}</button>
     </div>
     ${S.csearch ? `<div class="csearch"><span class="search">${ICON.search}<input id="csearch-q" placeholder="Поиск в этом чате" value="${esc(S.csearch.q)}" autocomplete="off"></span><button class="iconbtn" data-act="chat-search" aria-label="Закрыть поиск">${ICON.close}</button></div>
       <div class="csearch-list" id="csearch-list">${csearchHtml()}</div>` : ''}`;
@@ -2710,6 +2712,210 @@ async function setChatField(field, value) {
     if (value === 'auto') toast('Авто включено: Yukogram будет отвечать в этом чате сам. Пока идёт отсчёт, ответ можно отменить.');
   }
 }
+
+// ------------------------------------------------------------------ меню чата и окно-вопрос
+
+const MENU_MUTE = [[3600, 'На 1 час'], [28800, 'На 8 часов'], [172800, 'На 2 дня'], [0, 'Навсегда']];
+const DANGER_DO = ['clear', 'delete', 'leave', 'block'];
+let menuSeq = 0;
+
+// Меню у точки (x, y); alignRight — x это правый край. Потом сдвигается внутрь окна, фокус — на первый пункт
+function popMenu(x, y, html, alignRight = false) {
+  closeMenu();
+  const m = document.createElement('div');
+  m.id = 'ctxmenu';
+  m.className = 'ctxmenu';
+  m.setAttribute('role', 'menu');
+  m.innerHTML = html;
+  document.body.appendChild(m);
+  placeMenu(m, x, y, alignRight);
+  m.querySelector('.ctx-item')?.focus();
+  return m;
+}
+function placeMenu(m, x, y, alignRight) {
+  const w = m.offsetWidth, h = m.offsetHeight, pad = 8;
+  const left = Math.max(pad, Math.min(alignRight ? x - w : x, window.innerWidth - w - pad));
+  const top = Math.max(pad, Math.min(y, window.innerHeight - h - pad));
+  m.style.left = left + 'px';
+  m.style.top = top + 'px';
+}
+function closeMenu() {
+  menuSeq++;
+  S.menu = null;
+  $('#ctxmenu')?.remove();
+}
+document.addEventListener('click', (e) => {
+  if (!$('#ctxmenu') || e.target.closest?.('#ctxmenu, [data-act="chat-menu"], [data-act="new-menu"]')) return;
+  closeMenu();
+}, true);
+document.addEventListener('scroll', (e) => { if (e.target?.id === 'clist' && $('#ctxmenu')) closeMenu(); }, true);
+window.addEventListener('resize', () => { if ($('#ctxmenu')) closeMenu(); });
+document.addEventListener('keydown', (e) => {
+  const m = $('#ctxmenu');
+  if (!m || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+  const items = [...m.querySelectorAll('.ctx-item')];
+  if (!items.length) return;
+  e.preventDefault();
+  const i = items.indexOf(document.activeElement);
+  const n = e.key === 'ArrowDown' ? (i + 1) % items.length : (i <= 0 ? items.length - 1 : i - 1);
+  items[n].focus();
+}, true);
+
+async function openChatMenu(cid, x, y, from) {
+  cid = String(cid);
+  if (from === 'list' && !x && !y) { // вызвали клавишей — под строкой чата
+    const el = $(`#clist .citem[data-id="${CSS.escape(cid)}"]`);
+    if (el) { const r = el.getBoundingClientRect(); x = r.left + 24; y = r.bottom; }
+  }
+  popMenu(x, y, '<div class="ctx-load"><span class="spin"></span></div>', from === 'head');
+  const seq = menuSeq;
+  let r;
+  try { r = await api(`/api/chats/${encodeURIComponent(cid)}/menu`); } catch (e) {
+    if (seq === menuSeq) closeMenu();
+    toast(e.message, 'err');
+    return;
+  }
+  if (seq !== menuSeq || !$('#ctxmenu')) return;
+  S.menu = { cid, from, can: r.can || [], blocked: !!r.blocked, muteOpen: false, x, y, right: from === 'head' };
+  renderChatMenu();
+}
+function muteNote(c) {
+  const t = c.muted_until || 0;
+  if (t * 1000 - Date.now() > 365 * 86400000) return 'выключен навсегда';
+  const same = new Date(t * 1000).toDateString() === new Date().toDateString();
+  return 'выключен до ' + (same ? hhmm(t) : fullTime(t));
+}
+function renderChatMenu(focusAct) {
+  const s = S.menu, m = $('#ctxmenu');
+  if (!s || !m) return;
+  const c = chatOf(s.cid) || {};
+  const item = (text, act, extra = '', note = '', cls = '') => `<button class="ctx-item ${cls}" role="menuitem" data-act="${act}" data-id="${esc(s.cid)}" ${extra}>${esc(text)}${note ? `<em>${esc(note)}</em>` : ''}</button>`;
+  const doIt = (text, d, cls = '', note = '') => item(text, 'chat-do', `data-do="${d}"`, note, cls);
+  const safe = [], danger = [];
+  for (const k of s.can) {
+    if (k === 'mute') {
+      if (isMuted(c)) safe.push(doIt('Включить звук', 'unmute', '', muteNote(c)));
+      else {
+        safe.push(item('Выключить звук ▸', 'chat-mute-open', `aria-expanded="${s.muteOpen}"`));
+        if (s.muteOpen) safe.push(`<div class="ctx-sub">${MENU_MUTE.map(([sec, name]) => item(name, 'chat-do', `data-do="mute" data-s="${sec}"`)).join('')}</div>`);
+      }
+    } else if (k === 'pin') {
+      if (s.from === 'list' && String(S.filter).startsWith('tg:')) continue;
+      safe.push(c.pinned ? doIt('Открепить', 'unpin') : doIt('Закрепить', 'pin'));
+    } else if (k === 'archive') safe.push(c.archived ? doIt('Из архива', 'unarchive') : doIt('В архив', 'archive'));
+    else if (k === 'readmark') safe.push(c.unread || c.unread_mark ? doIt('Прочитано', 'read') : doIt('Пометить непрочитанным', 'unread'));
+    else if (k === 'clear') danger.push(doIt('Очистить историю', 'clear', 'danger'));
+    else if (k === 'delete') danger.push(doIt('Удалить чат', 'delete', 'danger'));
+    else if (k === 'leave') danger.push(doIt(c.kind === 'channel' ? 'Отписаться от канала' : 'Выйти из группы', 'leave', 'danger'));
+    else if (k === 'block') {
+      if (s.blocked) safe.push(doIt('Разблокировать', 'unblock'));
+      else danger.push(doIt('Заблокировать', 'block', 'danger'));
+    }
+  }
+  m.innerHTML = safe.length + danger.length
+    ? safe.join('') + (safe.length && danger.length ? '<hr class="ctx-sep">' : '') + danger.join('')
+    : '<div class="ctx-empty">Здесь с этим чатом ничего не сделать</div>';
+  placeMenu(m, s.x, s.y, s.right);
+  (focusAct && m.querySelector(`[data-act="${focusAct}"]`) || m.querySelector('.ctx-item'))?.focus();
+}
+
+const chatKind = (cid) => chatOf(cid)?.kind || S.view?.chat.kind;
+function dangerText(act, cid) {
+  const n = chatName(cid), dm = chatKind(cid) === 'private', ch = chatKind(cid) === 'channel';
+  const both = 'Удалить и у собеседника';
+  if (act === 'clear') return { title: `Очистить историю чата «${n}»?`, ok: 'Очистить', check: dm ? both : '',
+    text: 'Все сообщения пропадут у тебя — и в Telegram, и в копии Yukogram. ' + (dm ? '' : 'У остальных участников они останутся. ') + 'Вернуть их будет нельзя.' };
+  if (act === 'delete') return dm
+    ? { title: `Удалить чат «${n}»?`, ok: 'Удалить', check: both, text: 'Чат пропадёт из списка вместе со всеми сообщениями — и в Telegram, и в копии Yukogram. Вернуть его будет нельзя.' }
+    : { title: `Удалить чат «${n}»?`, ok: 'Удалить и выйти', check: '', text: 'Ты выйдешь из группы, и она пропадёт из списка вместе с сообщениями — и в Telegram, и в копии Yukogram. Вернуться можно, только если тебя снова добавят.' };
+  if (act === 'leave') return ch
+    ? { title: `Отписаться от канала «${n}»?`, ok: 'Отписаться', check: '', text: 'Канал пропадёт из списка. Подписаться снова можно через поиск, если канал открытый, или по ссылке.' }
+    : { title: `Выйти из группы «${n}»?`, ok: 'Выйти', check: '', text: 'Группа пропадёт из списка. Вернуться можно, если тебя снова добавят, по ссылке-приглашению или через поиск, если группа открытая.' };
+  return { title: `Заблокировать «${n}»?`, ok: 'Заблокировать', check: '', text: 'Этот человек не сможет писать тебе и звонить. Разблокировать можно здесь же — в меню чата.' };
+}
+function doneText(act, cid, seconds) {
+  const n = chatName(cid);
+  switch (act) {
+    case 'mute': return { 3600: 'Звук выключен на 1 час', 28800: 'Звук выключен на 8 часов', 172800: 'Звук выключен на 2 дня' }[seconds] || 'Звук выключен';
+    case 'unmute': return 'Звук включён';
+    case 'pin': return 'Чат закреплён';
+    case 'unpin': return 'Чат откреплён';
+    case 'archive': return 'Чат в архиве';
+    case 'unarchive': return 'Чат вернулся из архива';
+    case 'unread': return 'Помечен непрочитанным';
+    case 'read': return 'Отмечено прочитанным';
+    case 'clear': return 'История очищена';
+    case 'delete': return 'Чат удалён';
+    case 'leave': return chatKind(cid) === 'channel' ? `Готово: канала «${n}» больше нет в списке` : `Готово: группы «${n}» больше нет в списке`;
+    case 'block': return `Готово: «${n}» больше не сможет тебе писать`;
+    default: return `Готово: «${n}» снова может тебе писать`;
+  }
+}
+function applyChatResult(cid, act, r) {
+  const open = S.cur === cid;
+  if (r.gone) {
+    S.chats = S.chats.filter((x) => x.id !== cid);
+    if (open) { S.cur = null; S.view = null; renderChat(); }
+  } else {
+    const c = chatOf(cid);
+    if (c) {
+      Object.assign(c, r.chat || {});
+      if (act === 'pin') S.chats = [c, ...S.chats.filter((x) => x !== c)];
+      if (act === 'read') c.unread = 0;
+    }
+    if (act === 'clear' && open) openChat(cid);
+  }
+  fixFilter();
+  renderFtabs();
+  renderChatList();
+  renderNav();
+  if (open && S.view) renderChatHead();
+}
+async function chatDo(cid, act, seconds) {
+  closeMenu();
+  let both = false;
+  if (DANGER_DO.includes(act)) {
+    const a = await askDanger(dangerText(act, cid));
+    if (!a) return;
+    both = a.both;
+  }
+  const r = await run(() => api(`/api/chats/${encodeURIComponent(cid)}/do`, { do: act, seconds, both }));
+  if (r == null) return;
+  const said = doneText(act, cid, seconds); // имя берём до того, как чат уйдёт из списка
+  applyChatResult(cid, act, r);
+  toast(said);
+  scheduleReloadChats();
+}
+function askDanger({ title, text, check, ok }) {
+  if (S.danger) { S.danger.resolve(null); S.danger = null; }
+  return new Promise((resolve) => {
+    S.danger = { resolve };
+    const m = modalHost('askmodal', 'askmodal');
+    m.innerHTML = `<div class="sm-back" data-act="ask-no"></div>
+      <div class="sm-panel ask-panel" role="alertdialog" aria-label="${esc(title)}">
+        <header class="sm-head"><b>${esc(title)}</b><span class="spacer"></span>
+          <button class="iconbtn" data-act="ask-no" aria-label="Закрыть">${ICON.close}</button></header>
+        <div class="sheet-body"><p class="ask-text">${esc(text)}</p>
+          ${check ? `<label class="sheet-opt"><input type="checkbox" id="ask-both"><span>${esc(check)}</span></label>` : ''}</div>
+        <footer class="sheet-foot"><span class="spacer"></span>
+          <button class="btn ghost" data-act="ask-no" id="ask-cancel">Отмена</button>
+          <button class="btn danger-fill" data-act="ask-yes">${esc(ok)}</button></footer>
+      </div>`;
+    $('#ask-cancel')?.focus();
+  });
+}
+function answerDanger(v) {
+  const d = S.danger;
+  S.danger = null;
+  closeModal($('#askmodal'));
+  if (d) d.resolve(v);
+}
+document.addEventListener('contextmenu', (e) => {
+  const el = e.target.closest?.('#clist .citem[data-act="open-chat"]:not(.hit)');
+  if (!el) return;
+  e.preventDefault();
+  openChatMenu(el.dataset.id, e.clientX, e.clientY, 'list');
+});
 
 // ------------------------------------------------------------------ собеседник
 
@@ -4610,6 +4816,18 @@ Object.assign(ACT, {
   'sticker-send': (a) => sendDoc(a.dataset.id, 'sticker'),
   'gif-send': (a) => sendDoc(a.dataset.id, 'gif'),
 });
+// Меню чата и окно-вопрос
+Object.assign(ACT, {
+  'chat-menu': (a) => {
+    if (S.menu?.from === 'head') { closeMenu(); return; }
+    const r = a.getBoundingClientRect();
+    if (S.cur) openChatMenu(S.cur, r.right, r.bottom + 4, 'head');
+  },
+  'chat-do': (a) => chatDo(a.dataset.id, a.dataset.do, a.dataset.do === 'mute' ? Number(a.dataset.s) : undefined),
+  'chat-mute-open': () => { if (S.menu) { S.menu.muteOpen = !S.menu.muteOpen; renderChatMenu('chat-mute-open'); } },
+  'ask-yes': () => answerDanger({ both: !!$('#ask-both')?.checked }),
+  'ask-no': () => answerDanger(null),
+});
 // Панель закрывается щелчком мимо (поле ввода — не мимо: можно печатать и вставлять эмодзи) и по Esc
 document.addEventListener('click', (e) => {
   if (!S.panel || e.target.closest?.('#epanel, [data-act="panel"], #compose')) return;
@@ -4751,6 +4969,8 @@ document.addEventListener('keydown', (e) => {
     if (t.classList?.contains('citem')) { ACT['open-chat'](t); return; }
     if (t.classList?.contains('fcard')) { ACT['fc-open'](t); return; }
   }
+  if (e.key === 'Escape' && $('#askmodal:not(.closing)')) { ACT['ask-no'](); return; }
+  if (e.key === 'Escape' && $('#ctxmenu')) { closeMenu(); return; }
   if (e.key === 'Escape' && $('#fcmodal')) { ACT['fc-close'](); return; }
   if (e.key === 'Escape' && S.limOpen) { ACT['limits-close'](); return; }
   if (e.key === 'Escape' && $('#profmodal')) { closeModal($('#profmodal')); return; }
@@ -4797,7 +5017,7 @@ document.addEventListener('input', (e) => {
 setInterval(syncSendMic, 400); // поле меняют и подсказки, и отправка — проверяем и так
 window.addEventListener('beforeunload', () => { if (S.rec) releaseRec(S.rec); });
 // Поверх чата открыто что-то своё (проверка файла, профиль, настройки, лимиты, поиск в переписке) — Esc его
-const overlayOnTop = () => !!($('.setmodal:not(#sendmodal):not(.closing)') || S.limOpen || S.csearch || S.page === 'settings');
+const overlayOnTop = () => !!($('.setmodal:not(#sendmodal):not(.closing)') || $('#ctxmenu') || S.limOpen || S.csearch || S.page === 'settings');
 const recBarShown = () => { const b = $('#recbar'); return !!(b && b.offsetParent !== null); };
 // Esc по порядку: окно «Отправить N файлов» → то, что поверх, закрывает себя само (обработчик ниже) → панель
 // эмодзи → запись голосового (только если её полоска на виду)
