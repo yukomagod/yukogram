@@ -131,6 +131,44 @@ class TgContacts(TgCase):
             await t.import_contact("+972500000402", "Вика", "")
         self.assertEqual(str(cm.exception), "Telegram сейчас не дал добавить этот номер — попробуй позже")
 
+    async def test_import_contact_filters_answer(self):
+        from telethon import functions, types
+
+        def answer(user):
+            return lambda r: types.contacts.ImportedContacts(
+                imported=[types.ImportedContact(user_id=user.id, client_id=r.contacts[0].client_id)],
+                popular_invites=[], retry_contacts=[], users=[user])
+        me = types.User(id=1, first_name="Я", is_self=True, access_hash=1)
+        t, _ = await self._tg({functions.contacts.ImportContactsRequest: answer(me)})
+        before = dict(t._chats)
+        with self.assertRaises(UserError) as cm:
+            await t.import_contact("+972500000001", "Я", "")
+        self.assertEqual(str(cm.exception), "Это ты сам — себя в контакты не добавляют")
+        self.assertEqual(t._chats, before)
+        t.client.replies[functions.contacts.ImportContactsRequest] = answer(
+            types.User(id=555, first_name="Бот", bot=True, access_hash=5))
+        self.assertIsNone(await t.import_contact("+972500000555", "Бот", ""))
+        self.assertNotIn("555", t._chats)
+
+    async def test_contacts_map_expires_and_fresh_wins(self):
+        from telethon import functions, types
+        t, asked = await self._tg({functions.contacts.GetContactsRequest: self.list_reply()})
+        await t.contacts()
+        self.assertTrue(await t.is_contact("301"))
+        t.client.replies[functions.contacts.GetContactsRequest] = types.contacts.Contacts(
+            contacts=[types.Contact(101, True)], saved_count=0,
+            users=[types.User(id=101, first_name="Аня", contact=True, access_hash=1)])
+        await t.contacts()                                                      # 301 пропал из полного списка
+        t._chats["301"].pop("contact")
+        n = len(asked)
+        self.assertFalse(await t.is_contact("301"))
+        self.assertEqual(len(asked), n)
+        self.assertTrue(await t.is_contact("101"))
+        self.assertFalse(await t.is_contact("101", known=False))                # свежий ответ побеждает устаревший
+        self.assertFalse(await t.is_contact("101"))
+        self.assertTrue(await t.is_contact("101", known=True))
+        self.assertTrue(await t.is_contact("101"))
+
     async def test_save_and_delete_contact(self):
         from telethon import functions, types
 

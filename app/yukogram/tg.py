@@ -1976,7 +1976,7 @@ class TG:
                 log.warning("Не получилось позвать участников в новую группу: %s", type(e).__name__)
         return {"id": cid, "name": title, "kind": kind, "missing": missing}
 
-    # ---- контакты ----
+    # ---- контакты и свой профиль ----
 
     def _mine(self) -> None:
         """Вошёл другой аккаунт — чужие ответы про контакты забываем."""
@@ -2022,6 +2022,9 @@ class TG:
         self._require()
         self._mine()
         r = await self._ask(functions.contacts.GetContactsRequest(hash=0), "показал контакты")
+        for k, v in self._contacts_known.items():  # полный список — окончательный ответ: кого в нём нет, тот не контакт
+            if v is not None:
+                self._contacts_known[k] = None
         users = {u.id: u for u in getattr(r, "users", None) or []}
         out = []
         for c in getattr(r, "contacts", None) or []:
@@ -2047,6 +2050,10 @@ class TG:
         got = next((i for i in getattr(r, "imported", None) or [] if i.client_id == client_id), None)
         u = next((x for x in getattr(r, "users", None) or [] if got is not None and x.id == got.user_id), None)
         if u is None:
+            return None
+        if getattr(u, "is_self", False) or str(u.id) == str((self.me or {}).get("id")):
+            raise UserError("Это ты сам — себя в контакты не добавляют")
+        if getattr(u, "deleted", False) or getattr(u, "bot", False) or u.id == SERVICE_CHAT:
             return None
         item = contact_dict(u)
         self._know_contact(item, u)
@@ -2093,10 +2100,14 @@ class TG:
         except UserError:
             return False
         self._mine()
+        if known is not None:  # свежий ответ профиля важнее всего, что помним
+            if not known:
+                self._contacts_known[cid] = None
+            elif self._contacts_known.get(cid) is None:
+                self._contacts_known[cid] = contact_item(cid, self.chat_info(cid)["name"])
+            return bool(known)
         if cid in self._contacts_known:
             return self._contacts_known[cid] is not None
-        if known is not None:
-            return bool(known)
         c = self._chats.get(cid)
         if c is not None and "contact" in c:
             return bool(c["contact"])
