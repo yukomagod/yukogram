@@ -418,3 +418,85 @@ class DemoActions(T.EngineCase):
             with self.assertRaises(UserError):
                 await call
         self.assertEqual([c[0] for c in t.chat_calls], ["clear"])
+
+    async def test_demo_service_chat_with_leading_zero(self):
+        with self.assertRaises(UserError):
+            await self.engine.tg.set_mute("0777000", 0)
+        self.assertEqual(self.engine.tg.chat_calls, [])
+
+
+class TgActionsGuards(TgCase):
+    DONE = None
+
+    def done(self):
+        from telethon import types
+        return types.messages.AffectedHistory(pts=1, pts_count=1, offset=0)
+
+    async def test_unknown_group_is_refused_not_taken_for_private(self):
+        from telethon import functions
+        t, asked = await self._tg({functions.messages.DeleteHistoryRequest: self.done()})
+        for call in (t.delete_chat("-77", both=True), t.clear_history("-77", both=True), t.leave("-77"),
+                     t.set_blocked("-77", True)):
+            with self.assertRaises(UserError) as cm:
+                await call
+            self.assertEqual(str(cm.exception), "Не нашёл этот чат в списке — обнови список чатов и попробуй снова")
+        self.assertEqual(asked, [])                                        # ничего опасного не отправлено
+
+    async def test_group_missing_from_cache_is_found_after_refresh(self):
+        from telethon import functions
+        t, asked = await self._tg({functions.messages.DeleteHistoryRequest: self.done()})
+        del t._chats["-4"]
+        await t.delete_chat("-4", both=True)                               # обычная группа: выходим, а не revoke
+        kinds = [type(r) for r in asked]
+        self.assertIn(functions.messages.DeleteChatUserRequest, kinds)
+        self.assertFalse(asked[-1].revoke)
+
+    async def test_revoke_only_for_private(self):
+        from telethon import functions
+        t, asked = await self._tg({functions.messages.DeleteHistoryRequest: self.done()})
+        await t.clear_history("-4", both=True)
+        self.assertFalse(asked[-1].revoke)
+        await t.delete_chat("101", both=True)
+        self.assertTrue(asked[-1].revoke and not asked[-1].just_clear)
+
+    async def test_delete_group_already_left_still_wipes(self):
+        from telethon import errors, functions
+        t, asked = await self._tg({
+            functions.messages.DeleteChatUserRequest: errors.UserNotParticipantError(request=None),
+            functions.messages.DeleteHistoryRequest: self.done()})
+        await t.delete_chat("-4")
+        self.assertIsInstance(asked[-1], functions.messages.DeleteHistoryRequest)
+        self.assertFalse(t.chat_info("-4")["joined"])
+
+    async def test_delete_group_left_but_wipe_failed_is_marked_left(self):
+        from telethon import errors, functions
+        t, asked = await self._tg({
+            functions.messages.DeleteHistoryRequest: errors.RPCError(request=None, message="ODD", code=400)})
+        with self.assertRaises(UserError):
+            await t.delete_chat("-4")
+        self.assertFalse(t.chat_info("-4")["joined"])                      # вышли насовсем — повтор не упрётся в «не участник»
+
+    async def test_retry_hint_names_the_pressed_button(self):
+        from telethon import functions, types
+        endless = types.messages.AffectedHistory(pts=1, pts_count=1, offset=9)
+        t, _ = await self._tg({functions.messages.DeleteHistoryRequest: endless})
+        with self.assertRaises(UserError) as cm:
+            await t.delete_chat("101")
+        self.assertIn("«Удалить чат»", str(cm.exception))
+        with self.assertRaises(UserError) as cm:
+            await t.clear_history("101")
+        self.assertIn("«Очистить историю»", str(cm.exception))
+
+    async def test_failed_notify_read_sends_no_update(self):
+        from telethon import errors, functions
+        t, asked = await self._tg({
+            functions.account.GetNotifySettingsRequest: errors.RPCError(request=None, message="ODD", code=400)})
+        with self.assertRaises(UserError):
+            await t.set_mute("101", 0)
+        self.assertFalse(any(isinstance(r, functions.account.UpdateNotifySettingsRequest) for r in asked))
+
+    async def test_service_chat_with_leading_zero(self):
+        t, asked = await self._tg()
+        with self.assertRaises(UserError):
+            await t.delete_chat("0777000")
+        self.assertEqual(asked, [])

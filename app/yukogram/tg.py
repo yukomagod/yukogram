@@ -1791,10 +1791,13 @@ class TG:
 
     async def _chat_peer(self, chat_id: str):
         """Адресат действия: Telegram подключён и это не служебный чат «Telegram»."""
-        self._require()
-        if str(chat_id) == str(SERVICE_CHAT):
-            raise UserError(SERVICE_CHAT_TEXT)
+        self._check_chat(chat_id)
         return await self._peer(chat_id)
+
+    def _check_chat(self, chat_id: str) -> None:
+        self._require()
+        if int(chat_id) == SERVICE_CHAT:
+            raise UserError(SERVICE_CHAT_TEXT)
 
     async def _run(self, coro, what: str):
         """Выполняет запрос к Telegram; отказы Telegram — по-русски («Telegram не {what}»)."""
@@ -1813,18 +1816,25 @@ class TG:
     async def _act(self, req, what: str):
         return await self._run(self.client(req), what)
 
-    def _kind_of(self, chat_id: str) -> str:
-        return chat_type(chat_id, self.chat_info(chat_id)["kind"])
+    async def _kind_of(self, chat_id: str) -> str:
+        """Вид чата для действий, которые нельзя перепутать (очистить, удалить, выйти, блок). Чата нет в списке —
+        обновляем список один раз; группу так и не нашли — отказ, а не догадка «личка»."""
+        self._check_chat(chat_id)
+        cid = str(chat_id)
+        if cid not in self._chats and int(cid) < 0:
+            await self.dialogs(force=True)
+            if cid not in self._chats:
+                raise UserError("Не нашёл этот чат в списке — обнови список чатов и попробуй снова")
+        known = self._chats.get(cid)
+        return chat_type(cid, known["kind"] if known else ("private" if int(cid) > 0 else "group"))
 
     async def set_mute(self, chat_id: str, until: int) -> int:
         """until: 0 — включить звук, MUTE_FOREVER — навсегда, иначе unix-время. Остальные настройки уведомлений не трогаем."""
-        from telethon import errors, functions, types
+        from telethon import functions, types
         peer = await self._chat_peer(chat_id)
         notify = types.InputNotifyPeer(peer)
-        try:
-            cur = await self._guard(self.client(functions.account.GetNotifySettingsRequest(notify)))
-        except (errors.FloodWaitError, errors.RPCError):
-            cur = None  # настроек как будто нет — задаём только звук
+        what = "включил звук" if not until else "выключил звук"
+        cur = await self._act(functions.account.GetNotifySettingsRequest(notify), what)  # не прочитали — не трогаем
 
         def old(name):
             return getattr(cur, name, None)
@@ -1832,8 +1842,7 @@ class TG:
             mute_until=int(until), show_previews=old("show_previews"), silent=old("silent"), sound=old("other_sound"),
             stories_muted=old("stories_muted"), stories_hide_sender=old("stories_hide_sender"),
             stories_sound=old("stories_other_sound"))
-        await self._act(functions.account.UpdateNotifySettingsRequest(notify, settings),
-                        "включил звук" if not until else "выключил звук")
+        await self._act(functions.account.UpdateNotifySettingsRequest(notify, settings), what)
         self._set_flags(chat_id, muted_until=int(until))
         return int(until)
 
@@ -1865,7 +1874,7 @@ class TG:
         if self.chat_flags(chat_id)["unread_mark"]:
             await self.set_unread_mark(chat_id, False)
 
-    async def _wipe_history(self, peer, just_clear: bool, revoke: bool, what: str) -> None:
+    async def _wipe_history(self, peer, just_clear: bool, revoke: bool, what: str, retry_hint: str) -> None:
         """Telegram чистит историю кусками: повторяем, пока он не скажет, что всё (offset == 0)."""
         from telethon import functions
         for _ in range(100):
@@ -1873,33 +1882,38 @@ class TG:
                 peer, max_id=0, just_clear=just_clear, revoke=revoke), what)
             if not (getattr(r, "offset", 0) or 0) > 0:
                 return
-        raise UserError("Telegram очистил не всё — нажми «Очистить историю» ещё раз")
+        raise UserError(f"Telegram очистил не всё — нажми «{retry_hint}» ещё раз")
 
     async def clear_history(self, chat_id: str, both: bool = False) -> None:
         """Личка, обычная группа, супергруппа; both — убрать и у собеседника (только личка)."""
         from telethon import functions
+        kind = await self._kind_of(chat_id)
         peer = await self._chat_peer(chat_id)
-        kind = self._kind_of(chat_id)
         if kind == "channel":
             raise UserError("В канале историю очистить нельзя — можно только отписаться")
         if kind == "super":
-            last = await self._guard(self.client.get_messages(peer, limit=1))
+            last = await self._run(self.client.get_messages(peer, limit=1), "очистил историю")
             await self._act(functions.channels.DeleteHistoryRequest(
                 peer, max_id=last[0].id if last else 0, for_everyone=False), "очистил историю")
         else:
-            await self._wipe_history(peer, True, both and kind == "private", "очистил историю")
+            await self._wipe_history(peer, True, both and kind == "private", "очистил историю", "Очистить историю")
 
     async def delete_chat(self, chat_id: str, both: bool = False) -> None:
         """Личка и обычная группа (из группы сначала выходим)."""
-        from telethon import functions, types
+        from telethon import errors, functions, types
+        kind = await self._kind_of(chat_id)
         peer = await self._chat_peer(chat_id)
-        kind = self._kind_of(chat_id)
         if kind == "private":
-            await self._wipe_history(peer, False, both, "удалил чат")
+            await self._wipe_history(peer, False, both, "удалил чат", "Удалить чат")
         elif kind == "basic":
-            await self._act(functions.messages.DeleteChatUserRequest(abs(int(chat_id)), types.InputUserSelf()),
-                            "вышел из группы")
-            await self._wipe_history(peer, False, False, "удалил чат")
+            try:
+                await self._act(functions.messages.DeleteChatUserRequest(abs(int(chat_id)), types.InputUserSelf()),
+                                "вышел из группы")
+            except UserError as e:
+                if not isinstance(e.__cause__, errors.UserNotParticipantError):  # уже вышел раньше — просто чистим
+                    raise
+            self._set_flags(chat_id, joined=False)
+            await self._wipe_history(peer, False, False, "удалил чат", "Удалить чат")
         else:
             raise UserError("Из этого чата можно только выйти")
         self._set_flags(chat_id, joined=False)
@@ -1907,17 +1921,17 @@ class TG:
     async def leave(self, chat_id: str) -> None:
         """Супергруппа и канал."""
         from telethon import functions
-        peer = await self._chat_peer(chat_id)
-        if self._kind_of(chat_id) not in ("super", "channel"):
+        if await self._kind_of(chat_id) not in ("super", "channel"):
             raise UserError("Из обычной группы выходят через «Удалить чат»")
+        peer = await self._chat_peer(chat_id)
         await self._act(functions.channels.LeaveChannelRequest(peer), "вышел из чата")
         self._set_flags(chat_id, joined=False)
 
     async def set_blocked(self, chat_id: str, blocked: bool) -> None:
         from telethon import functions
-        peer = await self._chat_peer(chat_id)
-        if self._kind_of(chat_id) != "private":
+        if await self._kind_of(chat_id) != "private":
             raise UserError("Заблокировать можно только человека")
+        peer = await self._chat_peer(chat_id)
         req = functions.contacts.BlockRequest if blocked else functions.contacts.UnblockRequest
         await self._act(req(peer), "заблокировал" if blocked else "разблокировал")
         self._own_docs()

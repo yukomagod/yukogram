@@ -723,7 +723,7 @@ class DemoTG:
         from .tg import SERVICE_CHAT, SERVICE_CHAT_TEXT, FloodWait, chat_type
         if not self.ready():
             raise UserError("Сначала подключи Telegram в настройках")
-        if cid is not None and str(cid) == str(SERVICE_CHAT):
+        if cid is not None and int(cid) == SERVICE_CHAT:
             raise UserError(SERVICE_CHAT_TEXT)
         if CHAOS["flood_wait"]:
             seconds, CHAOS["flood_wait"] = CHAOS["flood_wait"], 0
