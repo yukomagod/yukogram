@@ -1,0 +1,383 @@
+"""Проверка одной ссылки на месте, без сети (Yukogram 2.3.0).
+
+check() смотрит только на сам адрес: подделки под известные сайты, хитрости с «@» и подписью, голый IP, программы,
+сокращатели и (если дали базу) списки угроз. Сайт никогда не открывается.
+
+Как отличаем подделку от настоящего сайта:
+- сайт бренда и его поддомены (BRANDS) всегда чистые, в том числе кириллические (госуслуги.рф);
+- метка, где перемешаны латиница с кириллицей/греческим, — подмена букв; полностью кириллический адрес сам по себе
+  не подозрителен;
+- «слова бренда» берутся из названий его сайтов (telegram, sberbank, avito…). Слово короче 4 букв (vk, ok, ya, wb, mts)
+  и «mail» как слишком обычные в метках не ищем — их ловим только целым адресом цепочкой меток
+  (`ok.ru.login.site`, `vk.com.pay.site`);
+- слово ровно между «-» или «_» — подделка («avito-dostavka»); внутри слитной метки ищем только слова от 8 букв
+  («sberbankonline»), иначе пострадают обычные сайты;
+- «почти такое же»: подмены rn→m, 0→o, 1→l/i, vv→w, а для слов от 6 букв ещё одна опечатка (Дамерау–Левенштейн ≤ 1).
+  Пятибуквенные (avito, tbank) — только по подменам: «apply» не должен быть похож на «apple».
+"""
+from __future__ import annotations
+
+import ipaddress
+import re
+import unicodedata
+import urllib.parse
+
+from .filecheck import norm_url
+from .learning import GENERIC_HOSTS
+
+# (название, официальные домены). Поддомены тоже официальные.
+BRANDS: list[tuple[str, tuple[str, ...]]] = [
+    ("Telegram", ("telegram.org", "t.me", "telegram.me", "telegra.ph", "telegram.dog")),
+    ("Т-Банк", ("tbank.ru", "tinkoff.ru", "tinkoff.com")),
+    ("Сбер", ("sberbank.ru", "sber.ru", "sberbank.com", "сбербанк.рф", "сбер.рф")),
+    ("Госуслуги", ("gosuslugi.ru", "госуслуги.рф")),
+    ("ВКонтакте", ("vk.com", "vk.ru", "vk.me", "vk.cc", "vkontakte.ru")),
+    ("Яндекс", ("yandex.ru", "ya.ru", "yandex.com", "yandex.net", "yandex.kz", "yandex.by", "yandex.ua", "ya.cc")),
+    ("Ozon", ("ozon.ru", "ozon.by", "ozon.kz", "ozon.com")),
+    ("Wildberries", ("wildberries.ru", "wb.ru", "wildberries.by", "wildberries.kz")),
+    ("Авито", ("avito.ru", "avito.st")),
+    ("Steam", ("steampowered.com", "steamcommunity.com", "steamstatic.com", "steamgames.com")),
+    ("Discord", ("discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media")),
+    ("Roblox", ("roblox.com",)),
+    ("Mail.ru", ("mail.ru",)),
+    ("Одноклассники", ("ok.ru", "odnoklassniki.ru")),
+    ("Google", ("google.com", "google.ru", "gmail.com")),
+    ("YouTube", ("youtube.com", "youtu.be")),
+    ("Microsoft", ("microsoft.com", "live.com", "outlook.com")),
+    ("WhatsApp", ("whatsapp.com", "whatsapp.net", "wa.me")),
+    ("Instagram", ("instagram.com",)),
+    ("Facebook", ("facebook.com", "fb.com")),
+    ("TikTok", ("tiktok.com",)),
+    ("PayPal", ("paypal.com",)),
+    ("Binance", ("binance.com",)),
+    ("Amazon", ("amazon.com",)),
+    ("Netflix", ("netflix.com",)),
+    ("GitHub", ("github.com", "githubusercontent.com")),
+    ("Альфа-Банк", ("alfabank.ru",)),
+    ("ВТБ", ("vtb.ru",)),
+    ("Райффайзен", ("raiffeisen.ru",)),
+    ("Газпромбанк", ("gazprombank.ru",)),
+    ("Почта России", ("pochta.ru",)),
+    ("РЖД", ("rzd.ru",)),
+    ("Мос.ру", ("mos.ru",)),
+    ("ФНС", ("nalog.gov.ru", "nalog.ru")),
+    ("СДЭК", ("cdek.ru",)),
+    ("Boxberry", ("boxberry.ru",)),
+    ("МегаФон", ("megafon.ru",)),
+    ("МТС", ("mts.ru",)),
+    ("Билайн", ("beeline.ru",)),
+    ("Tele2", ("tele2.ru",)),
+    ("AliExpress", ("aliexpress.com", "aliexpress.ru")),
+    ("Lamoda", ("lamoda.ru",)),
+    ("Кинопоиск", ("kinopoisk.ru",)),
+    ("hh.ru", ("hh.ru",)),
+    ("RuTube", ("rutube.ru",)),
+]
+
+SHORTENERS = frozenset({
+    "bit.ly", "clck.ru", "tinyurl.com", "t.co", "cutt.ly", "is.gd", "goo.gl", "ow.ly", "rb.gy", "tiny.cc",
+    "u.to", "shorturl.at", "clc.to", "bitly.com", "s.id", "v.gd", "t.ly", "qr.net", "shorturl.asia", "tr.im", "lnkd.in",
+})
+DOWNLOAD_EXT = frozenset({"exe", "scr", "apk", "bat", "cmd", "msi", "js", "vbs", "ps1", "lnk", "hta", "jar"})
+
+# Вторые уровни, под которыми «сайт» — три метки (shop.example.co.uk → example.co.uk)
+_SECOND_LEVEL = frozenset({
+    "co.uk", "org.uk", "me.uk", "ac.uk", "com.ru", "msk.ru", "spb.ru", "org.ru", "net.ru", "pp.ru", "nov.ru", "com.ua",
+    "net.ua", "org.ua", "in.ua", "kiev.ua", "com.kz", "org.kz", "com.by", "com.br", "com.au", "co.jp", "co.il", "com.tr",
+    "com.cn", "co.in", "co.nz", "co.za", "com.mx", "com.ar", "com.sg", "com.hk", "com.tw", "gov.ru",
+})
+# Слишком обычные слова: ищем бренд по ним только целым адресом
+_COMMON_WORDS = frozenset({"mail"})
+# Слова, которые «почти такие же» у честных сайтов (poshta.ua): только точные подмены
+_NO_TYPO = frozenset({"pochta"})
+_SUBST = (("rn", "m"), ("vv", "w"), ("0", "o"), ("1", "l"), ("1", "i"))
+_LOOK = str.maketrans({  # кириллица и греческий, неотличимые от латиницы → латиница
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "к": "k", "м": "m", "н": "h", "т": "t",
+    "в": "b", "і": "i", "ј": "j", "ѕ": "s", "ԁ": "d", "ӏ": "l", "ο": "o", "α": "a", "ν": "v", "ρ": "p", "ι": "i",
+    "κ": "k", "τ": "t", "ε": "e", "υ": "u", "χ": "x",
+})
+_NUMERIC_HOST = re.compile(r"^(0x[0-9a-f]+|\d+)$")
+# Подпись «report.pdf» — имя файла, а не сайт
+_FILEISH_TLD = DOWNLOAD_EXT | {"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "zip", "rar", "7z", "txt", "jpg",
+                               "jpeg", "png", "gif", "mp3", "mp4", "csv", "html", "htm"}
+
+
+def _decode(host: str) -> str:
+    """Сайт в читаемом виде: метки xn-- раскрываем в юникод."""
+    out = []
+    for lab in host.split("."):
+        if lab.startswith("xn--"):
+            try:
+                lab = lab.encode("ascii").decode("idna")
+            except (UnicodeError, ValueError):
+                pass
+        out.append(lab)
+    return ".".join(out)
+
+
+def _ascii(host: str) -> str:
+    try:
+        return host.encode("idna").decode("ascii")
+    except (UnicodeError, ValueError):
+        return host
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return bool(_NUMERIC_HOST.match(host))
+
+
+def site_of(host: str) -> str:
+    """Регистрируемая часть: последние 2 метки, 3 для co.uk, com.ru, msk.ru и подобных."""
+    host = (host or "").strip().lower().strip(".")
+    if not host or _is_ip(host):
+        return host
+    labels = host.split(".")
+    if len(labels) <= 2:
+        return host
+    n = 3 if ".".join(labels[-2:]) in _SECOND_LEVEL else 2
+    return ".".join(labels[-n:])
+
+
+_OFFICIAL: dict = {}      # официальный домен → индекс бренда
+_WORDS: dict = {}         # слово бренда → индекс бренда
+for _i, (_name, _doms) in enumerate(BRANDS):
+    for _d in _doms:
+        _OFFICIAL[_d] = _i
+        _w = site_of(_d).split(".")[0]
+        if len(_w) >= 4 and _w not in _COMMON_WORDS:
+            _WORDS[_w] = _i
+_BY_LEN: dict = {}
+for _w in _WORDS:
+    _BY_LEN.setdefault(len(_w), []).append(_w)
+
+
+def _official_brand(host: str):
+    """Индекс бренда, если сайт — его официальный домен или поддомен."""
+    labels = host.split(".")
+    for k in range(len(labels)):
+        i = _OFFICIAL.get(".".join(labels[k:]))
+        if i is not None:
+            return i
+    return None
+
+
+def _dl(a: str, b: str) -> int:
+    """Расстояние Дамерау–Левенштейна (с соседними перестановками)."""
+    if a == b:
+        return 0
+    prev2, prev = None, list(range(len(b) + 1))
+    for i in range(1, len(a) + 1):
+        cur = [i] + [0] * len(b)
+        for j in range(1, len(b) + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            if prev2 is not None and i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                cur[j] = min(cur[j], prev2[j - 2] + 1)
+        prev2, prev = prev, cur
+    return prev[-1]
+
+
+def _variants(tok: str) -> set:
+    out = {tok}
+    for a, b in _SUBST:
+        out.add(tok.replace(a, b))
+    both = tok
+    for a, b in _SUBST:
+        if (a, b) != ("1", "i"):
+            both = both.replace(a, b)
+    out.add(both)
+    return out
+
+
+def _scripts(label: str) -> set:
+    s = set()
+    for ch in label:
+        if ch.isalpha():
+            n = unicodedata.name(ch, "")
+            s.add("LATIN" if n.startswith("LATIN") else "CYRILLIC" if n.startswith("CYRILLIC")
+                  else "GREEK" if n.startswith("GREEK") else "OTHER")
+    return s
+
+
+def _tokens(labels) -> list:
+    return [t for lab in labels for t in re.split(r"[-_]", lab) if t]
+
+
+def _brand_in_host(uhost: str):
+    """(индекс бренда, "lookalike" | "brand") для подделки в названии сайта или None."""
+    labels = uhost.split(".")
+    body = labels[:-1] or labels  # без зоны
+    # официальный адрес целиком цепочкой меток, не в конце: telegram.org.verify.site, ok.ru.login.site
+    for k in range(len(labels)):
+        for n in (2, 3):
+            if k + n < len(labels):
+                i = _OFFICIAL.get(".".join(labels[k:k + n]))
+                if i is not None:
+                    return i, "brand"
+    for lab in body:  # подмена букв: в «латинском» виде это слово бренда
+        if not lab.isascii():
+            sk = lab.translate(_LOOK)
+            if sk != lab:
+                for tok in _tokens([sk]):
+                    if tok in _WORDS:
+                        return _WORDS[tok], "lookalike"
+    toks = _tokens(body)
+    for tok in toks:
+        if tok in _WORDS:
+            return _WORDS[tok], "brand"
+    for lab in body:
+        for w, i in _WORDS.items():
+            if len(w) >= 8 and w in lab:
+                return i, "brand"
+    for tok in toks:
+        for v in _variants(tok):
+            if v != tok and v in _WORDS:
+                return _WORDS[v], "lookalike"
+            if len(v) >= 6:
+                for n in (len(v) - 1, len(v), len(v) + 1):
+                    for w in _BY_LEN.get(n, ()):
+                        if len(w) >= 6 and w not in _NO_TYPO and _dl(v, w) <= 1:
+                            return _WORDS[w], "lookalike"
+    return None
+
+
+def _shown_host(shown: str) -> str:
+    """Если подпись выглядит как адрес сайта — его сайт (без www.), иначе пусто."""
+    s = (shown or "").strip().strip("<>()[]\"'«».,;")
+    if not s or re.search(r"\s", s):
+        return ""
+    has_scheme = bool(re.match(r"^[a-z][a-z0-9+.-]*://", s, re.I))
+    if not has_scheme:
+        s = "//" + s
+    try:
+        host = (urllib.parse.urlsplit(s).hostname or "").lower().strip(".")
+    except ValueError:
+        return ""
+    if not has_scheme and host.rsplit(".", 1)[-1] in _FILEISH_TLD:
+        return ""
+    if "." not in host or len(host.rsplit(".", 1)[-1]) < 2:
+        return ""
+    host = _decode(host)
+    return host[4:] if host.startswith("www.") else host
+
+
+def _same_place(a: str, b: str) -> bool:
+    a = a[4:] if a.startswith("www.") else a
+    b = b[4:] if b.startswith("www.") else b
+    if a == b or site_of(a) == site_of(b):
+        return True
+    ia, ib = _official_brand(a), _official_brand(b)
+    return ia is not None and ia == ib
+
+
+def _family(row) -> str:
+    try:
+        return str(row["family"] or "").strip()
+    except (KeyError, IndexError, TypeError):
+        return ""
+
+
+def _base_hit(url: str, host: str, port, db):
+    """Семейство (может быть пустым), если ссылка есть в базах; None — если нет."""
+    hosts = [] if not host or host in GENERIC_HOSTS else [host]
+    ipports = []
+    if _is_ip(host):
+        ipports = [f"{host}:{port}"] if port else [f"{host}:80", f"{host}:443"]
+    rows = db.ioc_hits(urls=[norm_url(url)], hosts=hosts, ipports=ipports) or []
+    if not rows:
+        return None
+    for r in rows:
+        if _family(r):
+            return _family(r)
+    return ""
+
+
+def _res(level="", why="", rule="", host="", real="") -> dict:
+    return {"level": level, "why": why, "rule": rule, "host": host, "real": real}
+
+
+def check(url: str, shown: str = "", db=None) -> dict:
+    """Вердикт по одной ссылке: {"level": "danger"|"warn"|"info"|"", "why", "rule", "host", "real"}.
+
+    host — сайт в читаемом виде (кириллица как есть), real — он же в том виде, как уходит в сеть (xn--…).
+    Всё, что не http(s), — level "". Никогда не бросает исключений."""
+    try:
+        return _check(url, shown, db)
+    except Exception:  # noqa: BLE001 — защита не должна ронять разбор сообщений
+        return _res()
+
+
+def _check(url, shown, db) -> dict:
+    url = url.strip() if isinstance(url, str) else ""
+    shown = shown if isinstance(shown, str) else ""
+    try:
+        p = urllib.parse.urlsplit(url)
+        host = (p.hostname or "").lower().strip(".")
+    except ValueError:
+        return _res()
+    if p.scheme.lower() not in ("http", "https") or not host:
+        return _res()
+    try:
+        port = p.port
+    except ValueError:
+        port = None
+    uhost = _decode(host)
+    real = _ascii(uhost)
+
+    def out(level, why, rule):
+        return _res(level, why, rule, uhost, real)
+
+    if db is not None:
+        try:
+            fam = _base_hit(url, host, port, db)
+        except Exception:  # noqa: BLE001 — база недоступна: проверяем по адресу
+            fam = None
+        if fam is not None:
+            return out("danger", f"ссылка из базы вирусов ({fam})" if fam else "ссылка из базы вирусов", "db")
+    if "@" in p.netloc:
+        return out("danger", f"в адресе «@»: на самом деле ссылка ведёт на {uhost}", "at")
+    sh = _shown_host(shown)
+    if sh and not _same_place(sh, uhost):
+        return out("danger", f"подписано {shown.strip()}, а ведёт на {uhost}", "shown")
+    if _official_brand(uhost) is not None:
+        return out("", "", "")
+    for lab in uhost.split("."):
+        if len(_scripts(lab) - {"OTHER"}) > 1:
+            return out("danger", "в названии сайта перемешаны буквы разных алфавитов — это подделка", "mixed")
+    hit = _brand_in_host(uhost)
+    if hit:
+        name = BRANDS[hit[0]][0]
+        if hit[1] == "lookalike":
+            return out("danger", f"похоже на подделку {name}", "lookalike")
+        return out("danger", f"в названии сайта есть «{name}», но это не его сайт", "brand")
+    if _is_ip(host):
+        return out("warn", "ссылка на голый IP-адрес, а не на сайт", "ip")
+    last = p.path.rsplit("/", 1)[-1]
+    ext = last.rsplit(".", 1)[-1].lower() if "." in last else ""
+    if ext in DOWNLOAD_EXT:
+        return out("warn", f"ссылка скачивает программу (.{ext})", "exe")
+    if uhost in SHORTENERS or site_of(uhost) in SHORTENERS:
+        return out("info", "сокращённая ссылка: не видно, куда она ведёт", "short")
+    return out("", "", "")
+
+
+def check_message(links: list[dict], db=None, cap: int = 30) -> list[dict]:
+    """Ссылки сообщения с вердиктом: копии словарей + `verdict`. Повторы убираем, берём первые `cap`.
+    Подпись берётся из `shown` (или `text`)."""
+    out, seen = [], set()
+    for ln in links or []:
+        if not isinstance(ln, dict):
+            continue
+        url = ln.get("url") or ""
+        shown = ln.get("shown") or ln.get("text") or ""
+        if (url, shown) in seen:
+            continue
+        seen.add((url, shown))
+        out.append({**ln, "verdict": check(url, shown, db)})
+        if len(out) >= cap:
+            break
+    return out
