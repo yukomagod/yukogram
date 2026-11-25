@@ -119,9 +119,19 @@ _LOOK = str.maketrans({  # кириллица и греческий, неотл�
     "κ": "k", "τ": "t", "ε": "e", "υ": "u", "χ": "x",
 })
 _NUMERIC_HOST = re.compile(r"^(0x[0-9a-f]+|\d+)$")
-# Подпись «report.pdf» — имя файла, а не сайт
-_FILEISH_TLD = DOWNLOAD_EXT | {"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "zip", "rar", "7z", "txt", "jpg",
-                               "jpeg", "png", "gif", "mp3", "mp4", "csv", "html", "htm"}
+# Подпись «report.pdf», «README.md», «main.py», «style.css» — имя файла, а не сайт (если в ней нет схемы, «www.»
+# или пути: «point.md/news» — уже адрес). Зоны, где живут настоящие сайты (.io, .ai, .me, .cc, .pl…), сюда не входят
+_FILEISH_TLD = DOWNLOAD_EXT | {
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "txt", "csv", "tsv", "epub", "djvu",
+    "fb2", "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "iso", "dmg", "deb", "rpm", "jpg", "jpeg", "png", "gif",
+    "webp", "svg", "bmp", "ico", "heic", "tif", "tiff", "psd", "mp3", "wav", "flac", "ogg", "m4a", "aac", "opus", "mp4",
+    "avi", "mkv", "webm", "mov", "wmv", "flv", "m4v",
+    "md", "rst", "html", "htm", "css", "scss", "sass", "less", "mjs", "cjs", "jsx", "ts", "tsx", "vue", "svelte",
+    "json", "yaml", "yml", "toml", "xml", "ini", "cfg", "conf", "env", "log", "lock", "sql", "sqlite", "db", "csproj",
+    "sln", "py", "pyi", "pyc", "ipynb", "go", "rs", "java", "kt", "kts", "gradle", "scala", "swift", "dart", "rb",
+    "php", "lua", "cpp", "hpp", "cxx", "hxx", "cs", "fs", "vb", "sh", "bash", "zsh", "psm1", "bak", "tmp", "diff",
+    "patch", "dll",
+}
 # «Голый» адрес без схемы — Telegram и его делает ссылкой («telegrarn.org/login»): сайт (domain.tld, в том числе
 # кириллица и xn--; точкой браузер считает и «。．｡») или IPv4 в начале, дальше — порт, путь («/» или «\»), «?» или «#».
 # Слова, mailto:, tg:// — не адрес
@@ -397,7 +407,12 @@ def _has_phish_word(uhost: str) -> bool:
 
 
 def _shown_host(shown: str) -> str:
-    """Если подпись выглядит как адрес сайта — его сайт (без www.), иначе пусто."""
+    """Если подпись выглядит как адрес сайта — его сайт (без www.), иначе пусто.
+
+    Адрес, набранный человеком: со схемой, с «www.», с путём («t.me/durov») — или «сайт.зона» с зоной строчными
+    буквами («telegram.org», «Госуслуги.рф»). «README.md», «main.py» — имена файлов; «ASP.NET», «Mr.Smith» — названия
+    и имена (зона не строчными), кроме официальных сайтов брендов («TELEGRAM.ORG», «VK.COM»); «3.14», «2.4.10» —
+    числа (сайт из цифр — только IPv4 целиком)."""
     s = (shown or "").strip().strip("<>()[]\"'«».,;").replace("\\", "/")
     if not s or re.search(r"\s", s):
         return ""
@@ -405,13 +420,27 @@ def _shown_host(shown: str) -> str:
     if not has_scheme:
         s = "//" + s
     try:
-        host = _browser_host(urllib.parse.urlsplit(s).hostname or "")  # подпись читаем так же, как адрес
+        parts = urllib.parse.urlsplit(s)
+        host = _browser_host(parts.hostname or "")  # подпись читаем так же, как адрес
     except ValueError:
         return ""
-    if not has_scheme and host.rsplit(".", 1)[-1] in _FILEISH_TLD:
+    tld = host.rsplit(".", 1)[-1]
+    if "." not in host or len(tld) < 2:
         return ""
-    if "." not in host or len(host.rsplit(".", 1)[-1]) < 2:
-        return ""
+    if tld.isdigit():
+        try:
+            if ipaddress.ip_address(host).version != 4:
+                return ""
+        except ValueError:
+            return ""
+    typed = has_scheme or host.startswith("www.") or bool(parts.path)
+    if not typed:
+        written = unicodedata.normalize("NFKC", urllib.parse.unquote(parts.netloc.rpartition("@")[2]))
+        written = re.sub(r":\d*$", "", written.translate(_DOTS).translate(_IGNORED)).strip(".")
+        if tld in _FILEISH_TLD:
+            return ""
+        if written.rsplit(".", 1)[-1] != tld and _official_brand(_decode(host)) is None:
+            return ""
     host = _decode(host)
     return host[4:] if host.startswith("www.") else host
 

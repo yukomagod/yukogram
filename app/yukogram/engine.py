@@ -31,7 +31,7 @@ from .config import DATA_DIR, Chats, Journal, Settings, Tones, Usage, UserError,
 from .limits import Limits, fetch_balance
 from .media import Media
 from .people import RECENT_LIMIT, People, user_id
-from .protect import Protect
+from .protect import LOGIN_KINDS, Protect
 from .style import StyleModel, msg_text, their_quotes
 from .tg import SERVICE_CHAT as _TG_SERVICE, FloodWait
 
@@ -182,6 +182,20 @@ _URL_QUERY = re.compile(r"(\S*?(?:://|\w\.\w)[^\s?#]*)[?#]\S*")
 def _no_query(text) -> str:
     """Из адресов в тексте убирает всё после «?» и «#» (в журнал «Защиты» параметры ссылок не попадают)."""
     return _URL_QUERY.sub(r"\1", str(text or ""))
+
+
+def wait_text(seconds) -> str:
+    """Сколько ждать (Telegram просит подождать) — словами: «40 с», «3 мин», «2 ч 5 мин»."""
+    s = int(seconds or 0)
+    if s <= 0:
+        return "немного"
+    if s < 60:
+        return f"{s} с"
+    m = (s + 59) // 60
+    if m < 60:
+        return f"{m} мин"
+    h, m = divmod(m, 60)
+    return f"{h} ч {m} мин" if m else f"{h} ч"
 
 
 def limits_low(snap: dict | None, now: float | None = None) -> bool:
@@ -715,6 +729,7 @@ class Engine:
     async def file_check(self, cid: str, mid: int, force: bool = False, auto: bool = False,
                          strict: bool = False) -> dict:
         """Проверка файла из сообщения: вирус, троян, стиллер — или безопасно, и откуда он."""
+        self._closed(cid)
         key = self._fc_key(cid, mid)
         if not force and self.fchecks.get(key):
             return self._fc_public(self.fchecks.get(key))
@@ -2163,6 +2178,14 @@ class Engine:
         if str(cid) == SERVICE_CHAT:
             raise UserError("Служебный чат Telegram Yukogram не открывает: туда приходят коды входа")
 
+    def _scam_tune(self) -> set[str]:
+        """Приметы разводов («scam:<вид>») с двумя и больше «Это не развод» — для них правила тревожат реже."""
+        try:
+            return {k for k in self.threats.tune() if str(k).startswith("scam:")}
+        except Exception:  # noqa: BLE001 — база недоступна: без поправок
+            log.info("Защита: поправки примет разводов не прочитались")
+            return set()
+
     def link_check(self, url: str, shown: str = "") -> dict:
         """Одна ссылка — перед тем как открыть её из окна. Только по адресу: сайт не открывается."""
         return links.check(str(url or ""), str(shown or ""), db=self.threats)
@@ -2198,7 +2221,8 @@ class Engine:
                 msg["scam"] = pub
             return prev
         ctx = self._scam_ctx(info, msg)
-        r = scam.rules(text, found, ctx)
+        tune = self._scam_tune()
+        r = scam.rules(text, found, ctx, tune)
         if not scam.wants_ai(r, ctx):
             return None  # чисто или слабый признак от того, кому доверяешь, — без пометки
         mark = self._put_mark(cid, mid, self._mark_of(r, None, scam.decide(r, None, ctx)))
@@ -2206,7 +2230,7 @@ class Engine:
         if pub:
             msg["scam"] = pub
         job = {"text": text, "links": found, "ctx": ctx, "r": r, "kind": kind, "name": info.get("name") or "",
-               "who": msg.get("who") or "", "filtered": bool(msg.get("filtered"))}
+               "who": msg.get("who") or "", "filtered": bool(msg.get("filtered")), "tune": tune}
         key = (cid, mid)
         task = self._spawn(self._scam_ai(cid, mid, job))
         self._scam_tasks[key] = task
@@ -2291,6 +2315,8 @@ class Engine:
             return await self._list_auths()
         except asyncio.CancelledError:
             raise
+        except FloodWait as e:
+            raise UserError(f"Telegram просит подождать {wait_text(e.seconds)}, прежде чем снова показать устройства")
         except UserError:
             raise
         except asyncio.TimeoutError:
@@ -2394,7 +2420,13 @@ class Engine:
         blob = (type(e).__name__ + " " + str(e)).upper().replace("_", "")
         return "FRESHRESETAUTHORISATIONFORBIDDEN" in blob
 
+    @staticmethod
+    def _kick_flood(e: FloodWait) -> str:
+        return f"Telegram просит подождать {wait_text(e.seconds)} — потом попробуй выкинуть снова"
+
     def _tg_kick_error(self, e: Exception) -> UserError:
+        if isinstance(e, FloodWait):
+            return UserError(self._kick_flood(e))
         if isinstance(e, UserError):
             return e
         if self._is_fresh(e):
@@ -2427,8 +2459,10 @@ class Engine:
                 "alone_if_kick_others": alone}
 
     async def protect_overview(self) -> dict:
-        """Всё для страницы «Защита»: тревоги, устройства (если Telegram подключён), счётчики."""
-        res = {"alerts": self.protect.alerts(50), "devices": [], "password": False, "password_error": False,
+        """Всё для страницы «Защита»: тревоги, устройства (если Telegram подключён), счётчики. Тревоги о входах (login)
+        — отдельно от общего хвоста: волна ссылок и разводов не прячет плашку неотвеченного входа."""
+        res = {"alerts": self.protect.alerts(50), "login": self.protect.alerts(50, kinds=LOGIN_KINDS),
+               "devices": [], "password": False, "password_error": False,
                "alone_if_kick_others": False, "devices_error": "", "account": self._account_guard(),
                "ai_today": self.protect.ai_today(), "ai_cap": int(self.settings["protect_ai_daily"])}
         try:
@@ -2476,8 +2510,8 @@ class Engine:
                 raise
             except Exception as e:  # noqa: BLE001
                 log.info("Защита: устройство не выкинулось (%s)", type(e).__name__)
-                if self._is_fresh(e):  # остальным то же самое: дальше не пробуем
-                    reason = FRESH_KICK
+                if isinstance(e, FloodWait) or self._is_fresh(e):  # остальным то же самое: дальше не пробуем
+                    reason = self._kick_flood(e) if isinstance(e, FloodWait) else FRESH_KICK
                     failed += len(others) - i
                     break
                 failed += 1
@@ -2540,16 +2574,20 @@ class Engine:
         if not why_not or private:  # без Claude предыдущие сообщения нужны только личке — первое ли это
             async with self._scam_turns.turn(first=private):
                 why_not = self._scam_ai_blocked(job)  # пока ждали очереди, мог кончиться потолок
-                if not why_not:
-                    self.protect.ai_used(group=not private)  # считаем до запроса: потолок не перешагнуть
-                older = await self._scam_older(cid, mid) if not why_not or private else None
-                if older is not None:
-                    prev = [line for line in (self._prev_line(m, job["kind"]) for m in older) if line]
-                    if private and not older:
-                        ctx["first"] = True  # раньше в этой переписке ничего не было
-                        r = scam.rules(job["text"], job["links"], ctx)
-                if not why_not:
-                    ai, why_not = await self._scam_ask(job["text"], prev, ctx, r)
+                # считаем до запроса: потолок не перешагнуть; не ответил Claude — попытку вернём
+                day = self.protect.ai_used(group=not private) if not why_not else ""
+                try:
+                    older = await self._scam_older(cid, mid) if not why_not or private else None
+                    if older is not None:
+                        prev = [line for line in (self._prev_line(m, job["kind"]) for m in older) if line]
+                        if private and not older:
+                            ctx["first"] = True  # раньше в этой переписке ничего не было
+                            r = scam.rules(job["text"], job["links"], ctx, job.get("tune"))
+                    if not why_not:
+                        ai, why_not = await self._scam_ask(job["text"], prev, ctx, r)
+                finally:
+                    if day and ai is None:  # Claude не ответил (сбой, нет Claude Code) — попытка не в счёт потолка
+                        self.protect.ai_refund(day, group=not private)
         garbled = bool(ai and ai.get("garbled"))
         mark = self._mark_of(r, ai, scam.decide(r, None if garbled else ai, ctx))  # непонятный ответ — как будто не спрашивали
         if why_not:
@@ -2591,9 +2629,11 @@ class Engine:
 
     @staticmethod
     def _mark_of(r: dict, ai: dict | None, d: dict) -> dict:
+        verdict = (ai or {}).get("scam", "")
         return {"level": r.get("level", ""), "kinds": list(r.get("kinds") or []),
                 "reasons": list(r.get("reasons") or []), "rules": list(r.get("rules") or []),
-                "ai": "" if (ai or {}).get("garbled") else (ai or {}).get("scam", ""), "show": d.get("show", ""),
+                "ai": "" if (ai or {}).get("garbled") or verdict not in ("yes", "no", "unsure") else verdict,
+                "show": d.get("show", ""),
                 "kind": d.get("kind", ""), "why": d.get("why", ""),
                 **({"garbled": True} if (ai or {}).get("garbled") else {})}
 
@@ -2643,13 +2683,18 @@ class Engine:
                               level="warn")
         return stored
 
-    def _protect_marks(self, cid: str, msgs: list[dict]) -> None:
-        """Переписка в окне: вердикты ссылок (и у ботов — их Yukogram видит только здесь) и пометки разводов."""
+    async def _protect_marks(self, cid: str, msgs: list[dict]) -> None:
+        """Переписка в окне: вердикты ссылок (и у ботов — их Yukogram видит только здесь) и пометки разводов.
+
+        Ссылки целой страницы (канал-дайджест — сотни ссылок) проверяются в потоке: окно не подвисает."""
         check, scams = self.settings["protect_links"], self.settings["protect_scam"]
+        todo = [m for m in msgs if check and m.get("links")]
+        if todo:
+            pages = [[x for x in m["links"] if isinstance(x, dict)] for m in todo]
+            checked = await asyncio.to_thread(lambda: [links.check_message(p, db=self.threats) for p in pages])
+            for m, found in zip(todo, checked):
+                m["links"] = found
         for m in msgs:
-            found = m.get("links")
-            if check and found:
-                m["links"] = links.check_message([x for x in found if isinstance(x, dict)], db=self.threats)
             if scams and m.get("id") and not m.get("out"):
                 pub = self._scam_public(self.protect.mark(cid, m["id"]))
                 if pub:
@@ -2670,7 +2715,8 @@ class Engine:
             m = self.protect.mark(cid, mid)
             if not m or m.get("dismissed"):
                 continue
-            no_verdict = not m.get("ai") or m.get("garbled")  # непонятный ответ Claude — тоже «вердикта нет»
+            # непонятный ответ Claude (мусор, расходящиеся вердикты) и неизвестное слово — тоже «вердикта нет»
+            no_verdict = m.get("ai") not in ("yes", "no", "unsure") or m.get("garbled")
             if m.get("show") == "warn" or (no_verdict and m.get("level") in ("medium", "strong")):
                 return m
         return None
@@ -3145,6 +3191,7 @@ class Engine:
 
     async def media_photo(self, cid: str, mid: int) -> tuple[str, bytes] | None:
         """Фото для окна чата. Сообщение удалили — показываем сохранённое в своей копии."""
+        self._closed(cid)
         saved = await asyncio.to_thread(self.archive.photo, cid, mid)
         row = None
         if saved:
@@ -3192,7 +3239,7 @@ class Engine:
             if self.filtered(m):
                 m["filtered"] = True
         self.fc_badges(cid, msgs)
-        self._protect_marks(cid, msgs)
+        await self._protect_marks(cid, msgs)
         return {"messages": msgs, "more": len(msgs) >= HISTORY_PAGE}
 
     async def chat_around(self, cid: str, mid: int) -> dict:
@@ -3202,7 +3249,7 @@ class Engine:
         self.media.attach_known(cid, msgs)
         self._archive(cid, msgs)
         self.fc_badges(cid, msgs)
-        self._protect_marks(cid, msgs)
+        await self._protect_marks(cid, msgs)
         return {"messages": msgs}
 
     async def chat_search(self, cid: str, q: str) -> dict:
@@ -3571,6 +3618,7 @@ class Engine:
         return v if 0 <= v < 1e9 else 0
 
     def _check_can_post(self, cid: str) -> None:
+        self._closed(cid)  # служебный чат Telegram: туда Yukogram не пишет ничего — ни текст, ни файлы, ни стикеры
         info = self.tg.chat_info(cid)
         if info.get("can_post") is False or not info.get("joined", True):
             raise UserError("В этот чат нельзя писать")
@@ -3872,6 +3920,7 @@ class Engine:
         return m
 
     async def media_voice(self, cid: str, mid: int) -> bytes | None:
+        self._closed(cid)
         return await self.tg.voice_bytes(str(cid), int(mid))
 
     def job_action(self, job_id: str, action: str) -> None:
@@ -3953,7 +4002,7 @@ class Engine:
             if self.filtered(m):
                 m["filtered"] = True
         self.fc_badges(cid, history)
-        self._protect_marks(cid, history)
+        await self._protect_marks(cid, history)
         cfg = self.chats.get(cid)
         info = self.tg.chat_info(cid)
         return {"chat": {"id": cid, **info, **{k: cfg[k] for k in ("mode", "tone", "note", "star")}},

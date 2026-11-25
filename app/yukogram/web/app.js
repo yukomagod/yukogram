@@ -1334,13 +1334,14 @@ function loadProtect() {
   return protFetch;
 }
 
-// Входы, о которых Yukogram тревожил, а ты ещё не ответил: устройство на месте, не «Это я». Срочные — первыми
+// Входы, о которых Yukogram тревожил, а ты ещё не ответил: устройство на месте, не «Это я». Срочные — первыми.
+// Тревоги о входах приходят и отдельным списком (P.login): волна тревог о ссылках не вытесняет их из общего хвоста
 const LOGIN_RANK = new Map([['device', 1], ['pending', 2], ['intruder', 3]]);
 function loginAlerts(P, all = false) {
   if (!P || P.account === false || !Array.isArray(P.devices) || !P.devices.length) return [];
   const open = new Set(P.devices.filter((d) => !d.current && !d.trusted).map((d) => String(d.hash)));
   const best = new Map();
-  for (const a of Array.isArray(P.alerts) ? P.alerts : []) {
+  for (const a of [...(Array.isArray(P.login) ? P.login : []), ...(Array.isArray(P.alerts) ? P.alerts : [])]) {
     const h = String(a?.hash ?? ''), rank = LOGIN_RANK.get(a?.kind);
     if (!rank || !open.has(h)) continue;
     const prev = best.get(h);

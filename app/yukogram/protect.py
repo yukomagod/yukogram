@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 log = logging.getLogger("yukogram")
+LOGIN_KINDS = ("device", "pending", "intruder")  # тревоги о входах: по ним окно показывает плашку «Новый вход»
 
 
 def _int(v) -> int:
@@ -30,6 +31,7 @@ class Protect:
 
     MARKS = 2000
     ALERTS = 300
+    LOGIN_KEEP = 50  # сверх ALERTS: столько старых тревог о входах переживают обрезку журнала
     SAVE_DELAY = 2.0  # сек: запись на диск откладывается и объединяется — сообщения не ждут файл
 
     def __init__(self, path: Path) -> None:
@@ -88,7 +90,10 @@ class Protect:
                     old = sorted(self._marks, key=lambda k: _t(self._marks[k]))
                     for k in old[:len(self._marks) - self.MARKS]:
                         self._marks.pop(k, None)
-                del self._alerts[:-self.ALERTS]
+                if len(self._alerts) > self.ALERTS:
+                    # тревоги о входах держим дольше: волна ссылок и разводов не вытесняет неотвеченное устройство
+                    old = [r for r in self._alerts[:-self.ALERTS] if r.get("kind") in LOGIN_KINDS]
+                    self._alerts[:] = old[-self.LOGIN_KEEP:] + self._alerts[-self.ALERTS:]
                 # safe_json: одиночный суррогат (из ответа ИИ, странной ссылки) не мешает записи до конца сеанса
                 text = safe_json({"marks": self._marks, "alerts": self._alerts, "devices": self._devices,
                                   "ai": self._ai, "baseline": self._baseline}, indent=1)
@@ -147,9 +152,11 @@ class Protect:
             self.save()
         return dict(row)
 
-    def alerts(self, n: int = 50) -> list[dict]:
+    def alerts(self, n: int = 50, kinds=None) -> list[dict]:
+        """Последние n тревог, новые первыми; kinds — только эти виды (из всего журнала, а не из последних n)."""
         with self._lock:
-            return [dict(r) for r in reversed(self._alerts[-n:])] if n > 0 else []
+            rows = self._alerts if kinds is None else [r for r in self._alerts if r.get("kind") in kinds]
+            return [dict(r) for r in reversed(rows[-n:])] if n > 0 else []
 
     # ---- устройства ----
 
@@ -214,7 +221,8 @@ class Protect:
         with self._lock:
             return self._ai["g"] if self._ai["day"] == time.strftime("%Y-%m-%d") else 0
 
-    def ai_used(self, group: bool = False) -> None:
+    def ai_used(self, group: bool = False) -> str:
+        """Ещё одна проверка Claude. Возвращает день, на который она записана (для ai_refund)."""
         day = time.strftime("%Y-%m-%d")
         with self._lock:
             if self._ai["day"] != day:
@@ -222,4 +230,15 @@ class Protect:
             self._ai["n"] += 1
             if group:
                 self._ai["g"] += 1
+            self.save()
+        return day
+
+    def ai_refund(self, day: str, group: bool = False) -> None:
+        """Claude не ответил (сбой, нет Claude Code): попытка возвращается в потолок того дня, на который записана."""
+        with self._lock:
+            if self._ai["day"] != day:
+                return  # день уже сменился — новый счёт не трогаем
+            self._ai["n"] = max(0, self._ai["n"] - 1)
+            if group:
+                self._ai["g"] = max(0, self._ai["g"] - 1)
             self.save()

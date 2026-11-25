@@ -919,11 +919,20 @@ class TG:
         except Exception:
             log.exception("Не получилось разобрать новый вход")
 
+    async def _account(self, request):
+        """Запрос защиты аккаунта (account.*): мёртвый вход — как у всех (_guard), «подожди» от Telegram — FloodWait
+        с временем ожидания, как в остальном tg.py, а не сырой FloodWaitError."""
+        from telethon import errors
+        try:
+            return await self._guard(self.client(request))
+        except errors.FloodWaitError as e:
+            raise _flood(e)
+
     async def authorizations(self) -> list[dict]:
         """Устройства, на которых открыт этот аккаунт."""
         from telethon import functions
         self._require()
-        res = await self._guard(self.client(functions.account.GetAuthorizationsRequest()))
+        res = await self._account(functions.account.GetAuthorizationsRequest())
 
         def ts(v) -> int:
             return int(v.timestamp()) if hasattr(v, "timestamp") else int(v or 0)
@@ -939,16 +948,17 @@ class TG:
         return out
 
     async def reset_authorization(self, h) -> None:
-        """Завершает чужой сеанс. Ошибки Telegram (например, слишком свежий вход) пробрасываются как есть."""
+        """Завершает чужой сеанс. Ошибки Telegram (например, слишком свежий вход) пробрасываются как есть,
+        «подожди» — FloodWait."""
         from telethon import functions
         self._require()
-        await self._guard(self.client(functions.account.ResetAuthorizationRequest(hash=int(h))))
+        await self._account(functions.account.ResetAuthorizationRequest(hash=int(h)))
 
     async def password_enabled(self) -> bool:
         """Включён ли облачный пароль (двухэтапная проверка)."""
         from telethon import functions
         self._require()
-        return bool((await self._guard(self.client(functions.account.GetPasswordRequest()))).has_password)
+        return bool((await self._account(functions.account.GetPasswordRequest())).has_password)
 
     async def report_and_block(self, cid: str, user_id) -> dict:
         """Блокирует человека; в личном чате с ним ещё и жалуется на спам. Что получилось: {"blocked", "reported"}."""

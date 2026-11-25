@@ -91,6 +91,22 @@ class LinksTest(unittest.TestCase):
         self.assertEqual(self.level("https://example.com/a", shown="report.pdf"), "")
         self.assertEqual(self.level("https://t.me/x", shown="telegram.org"), "")
 
+    def test_file_and_framework_names_are_not_site_captions(self):
+        # подпись «README.md», «ASP.NET», «Mr.Smith» — имя файла, фреймворка, человека; это не обещание сайта
+        for shown in ("README.md", "main.py", "style.css", "ASP.NET", "Mr.Smith", "index.ts", "App.tsx", "config.yaml",
+                      "Cargo.lock", "server.log", "data.json", "deploy.sh", "lib.rs", "main.go", "Program.cs", "3.14",
+                      "v2.4.10", "README.MD", "Node.JS", "src/main.py", "main.py:42"):
+            for url in ("https://github.com/user/repo", "https://docs.python.org/3/"):
+                v = links.check(url, shown)
+                self.assertEqual((v["level"], v["rule"]), ("", ""), (shown, url))
+        # настоящие подписи-обманки — по-прежнему «опасно»
+        for shown in ("telegram.org", "Telegram.org", "TELEGRAM.ORG", "www.telegram.org", "https://telegram.org",
+                      "telegram.org/login", "t.me/durov", "госуслуги.рф", "ГОСУСЛУГИ.РФ", "sberbank.ru", "VK.COM",
+                      "mybank.com", "Mybank.com", "WWW.MYBANK.COM", "HTTPS://MYBANK.COM", "MYBANK.COM/login",
+                      "point.md/news", "https://readme.md", "192.168.10.10", "ｔｅｌｅｇｒａｍ.org"):
+            v = links.check("https://evil.example/login", shown)
+            self.assertEqual((v["level"], v["rule"]), ("danger", "shown"), shown)
+
     def test_never_raises(self):
         for u in ("", "   ", "mailto:a@b.ru", "tg://resolve?domain=x", "garbage", "http://", "https://[::1", "https://a:b",
                   "http://exa mple.com", None, 5, "https://" + "a." * 300 + "ru"):
@@ -307,6 +323,82 @@ def L(url, level):
     return {"url": url, "shown": "", "verdict": {"level": level, "why": "x", "rule": "r", "host": "h", "real": ""}}
 
 
+# Списки фраз (итоговая проверка 2.4.0): настоящие разводы обязаны ловиться, обычный разговор — нет. Если следующее
+# сужение правил что-то из них потеряет, тест скажет об этом, а не пропуск исчезнет молча.
+TAKEOVER = (  # просят код от аккаунта
+    "Тебе сейчас придёт код, скинь его мне", "Тебе пришёл код. Скинь мне его",
+    "Я случайно отправил тебе код, перешли мне его", "скинь код который пришел", "тебе пришло смс с кодом? Скинь",
+    "Привет! Тебе должен прийти код, перешли мне его, пожалуйста", "Я тебе по ошибке код отправил, скинь его обратно",
+    "Пришли код, который тебе пришёл", "Тебе код пришёл? Перешли мне", "Код придёт в телеграм, скинь его",
+    "Тебе придёт код из шести цифр, продиктуй его", "можешь скинуть код, который тебе пришёл?",
+    "Код, который тебе сейчас придёт, перешли мне срочно", "На твой номер пришёл код, скинь его",
+    "Сорри, я ошибся номером и отправил код тебе. Скинь его мне, пожалуйста",
+    "Вам сейчас придёт код, продиктуйте его, пожалуйста", "тебе цифры пришли? скинь",
+    "Вам придёт СМС с кодом, назовите его курьеру",
+    "You'll get a code now, send it to me", "I sent you a code by mistake, can you forward it to me?",
+    # ловились и раньше
+    "скинь код из смс", "Продиктуй цифры, пожалуйста", "пришёл код?", "send me the sms code", "тебе пришёл код? продиктуй",
+    "скинь цифры", "скинь код, я зайду в телеграм", "пришёл код, продиктуй", "назови код подтверждения",
+    "Вам сейчас придёт СМС, скиньте код из смс — это для подтверждения", "какой код входа пришёл?", "what's the login code?",
+)
+NOT_CODE = (  # программисты и обычная жизнь
+    "пришёл код с ревью", "скинь код от репозитория", "скинь код проекта, гляну баг", "скинь код", "покажи код",
+    "код программы не компилируется", "залил код на гитхаб", "send me the code of the project", "can you share the code",
+    "скинь код из гитхаба", "пришел код от Васи на ревью", "я отправил тебе код, глянь",
+    "отправил тебе код на почту, посмотри", "скинул тебе код в личку, проверь", "тебе пришёл мой пулреквест?",
+    "скинь мне код, который ты вчера написал", "код скинь, я гляну", "скинь код ошибки", "какой код от домофона?",
+    "скинь код от домофона", "промокод скинь", "скинь его номер телефона", "кинь ссылку на репозиторий с кодом",
+    "отправь код на ревью", "перешли мне его резюме", "напиши код к задаче", "I sent you the code, take a look",
+    "you'll get the code review tomorrow", "тебе пришёл код с ревью? скинь замечания",
+    "я тебе отправил код проекта, перешли его Пете", "скажи, тебе пришёл код от Пети?",
+    "тебе отправил код, посмотри когда будет время", "напиши, когда придёт код", "скинь код, который пришёл с ревью",
+    "у тебя код от вайфая есть? скинь", "тебе придёт код ревью, глянь", "отправил тебе код, скинь потом свой",
+    "скинь мне код, я его посмотрю", "это код из учебника, скинь его Пете", "Код на гитхабе, скинь ссылку",
+    "тебе код от домофона прислали? скинь", "я тебе скинул код, перешли его Васе",
+    "can you send me the code of the project? I sent you mine",
+)
+SUPPORT_SCAMS = (
+    "Служба поддержки Telegram: ваш аккаунт будет заблокирован", "Здравствуйте, это служба безопасности Telegram",
+    "Ваш аккаунт будет удалён через 24 часа", "Техподдержка Telegram: подтвердите аккаунт",
+    "Ваш аккаунт нарушает правила сообщества и будет заблокирован", "Подтвердите аккаунт, иначе он будет заблокирован",
+    "Telegram Support: we detected suspicious activity on your account", "Команда Telegram уведомляет о блокировке",
+    "Мы из поддержки Telegram", "Your account will be suspended", "Support team: please verify your account",
+    "Здравствуйте! Служба поддержки. Ваш аккаунт взломан", "Служба поддержки: аккаунт будет заблокирован через 24 часа",
+    "Вы нарушили правила Telegram, аккаунт будет ограничен", "Служба поддержки ТГ сообщает: ваш аккаунт ограничен",
+    "Техподдержка: ваш профиль заморожен", "Служба поддержки: подтвердите личность",
+    "Вам необходимо подтвердить аккаунт в течение суток",
+    "Здравствуйте! Это служба поддержки Telegram. На ваш аккаунт поступили жалобы, и через 24 часа он будет заблокирован.",
+)
+NOT_SUPPORT = (
+    "позвонил в службу поддержки банка", "техподдержка опять тупит", "штраф за нарушение правил ПДД",
+    "напиши в техподдержку провайдера", "служба поддержки Яндекса ответила быстро", "я работаю в техподдержке",
+    "техническая поддержка сайта не отвечает", "нарушение правил дорожного движения",
+    "за нарушение правил общежития выселят", "мой аккаунт взломали, напиши в техподдержку стима",
+    "поддержка друзей очень важна", "звонил в техподдержку, сказали перезагрузить роутер",
+    "я подтвердил аккаунт в стиме, теперь можно торговать",
+)
+GIVEAWAY_SCAMS = (
+    "Ты выиграл приз! Забери здесь", "Ты выиграл приз", "Поздравляем! Вы выиграли iPhone 15",
+    "Вы стали победителем розыгрыша", "Розыгрыш Telegram Premium! Участвуй", "Раздаём звёзды бесплатно",
+    "Бесплатный Telegram Premium на 3 месяца — забирай", "Ваш выигрыш 50 000 ₽, для получения оплатите комиссию",
+    "Получи NFT-подарок", "Airdrop: получи 1000 USDT", "Удвоим вашу крипту за час", "Раздача NFT подарков в Telegram",
+    "Ты победил в конкурсе! Забери подарок", "Забери свой подарок", "Получите приз по ссылке", "Заберите выигрыш",
+    "Giveaway! Claim your prize", "You won an iPhone", "Free Telegram Premium for everyone",
+    "Участвуй в розыгрыше iPhone 15 Pro", "Вам подарок от Telegram", "Ваш номер выиграл в лотерею",
+    "Вы выиграли! Перейдите по ссылке, чтобы забрать приз", "Вы выиграли 50 000 рублей", "Розыгрыш звёзд среди подписчиков",
+    "Бесплатные звёзды Telegram — забирай", "Розыгрыш! Переходи по ссылке и забирай подарок", "Выигрыш 50 000 ₽ ждёт вас",
+    "Telegram дарит Premium всем подписчикам", "Раздача призов по ссылке", "Поздравляем, вы стали победителем!",
+)
+NOT_GIVEAWAY = (
+    "мы выиграли матч!", "главный приз забрала Аня", "раздача на рутрекере", "это был розыгрыш",
+    "первоапрельский розыгрыш удался", "ладно, ты выиграл", "ты выиграл?", "вы выиграли матч?", "наши выиграли 3:1",
+    "Спартак выиграл", "кто выиграл приз зрительских симпатий?", "получил приз на конференции", "раздача листовок у метро",
+    "выигрышная стратегия в шахматах?", "забери подарок у мамы", "ты выиграл спор, признаю",
+    "я выиграл в лотерею 100 рублей", "приз за лучший доклад достался Пете", "раздача торрента идёт медленно",
+    "мы с Аней выиграли в квизе", "розыгрыш прошёл, Аня получила приз",
+)
+
+
 class ScamTest(unittest.TestCase):
     def test_rule_kinds(self):
         cases = [
@@ -346,6 +438,80 @@ class ScamTest(unittest.TestCase):
                   "залил код на гитхаб", "send me the code of the project", "can you share the code", "скинь код из гитхаба", "пришёл код с ревью", "пришел код от Васи на ревью"):
             for ctx in ({"contact": True}, {"contact": False, "first": True}):
                 self.assertNotIn("code", scam.rules(t, [], ctx)["kinds"], t)
+
+    def test_takeover_phrases_ask_for_code(self):
+        # «тебе пришёл код, скинь его мне» — самый частый угон: будущее время, «его» вместо «код», обратный порядок
+        for t in TAKEOVER:
+            for ctx in ({"contact": True}, {"contact": False, "first": True}):
+                r = scam.rules(t, [], ctx)
+                self.assertIn("code", r["kinds"], t)
+                self.assertEqual(r["level"], "strong", t)
+                self.assertEqual(scam.decide(r, {"scam": "no", "kind": "", "why": ""}, ctx)["show"], "warn", t)
+
+    def test_programmer_talk_is_not_a_code_request(self):
+        for t in NOT_CODE:
+            for ctx in ({"contact": True}, {"contact": False, "first": True}):
+                self.assertNotIn("code", scam.rules(t, [], ctx)["kinds"], t)
+
+    def test_support_needs_telegram_or_your_account(self):
+        for t in SUPPORT_SCAMS:
+            r = scam.rules(t, [], {"contact": False})
+            self.assertEqual(("support" in r["kinds"], r["level"]), (True, "strong"), t)
+        for t in NOT_SUPPORT:  # «служба поддержки банка», «техподдержка тупит», «нарушение ПДД» — не развод
+            r = scam.rules(t, [], {"contact": False})
+            self.assertNotIn("support", r["kinds"], t)
+            self.assertEqual(r["level"], "", t)
+
+    def test_giveaway_needs_a_prize_or_a_claim(self):
+        for t in GIVEAWAY_SCAMS:
+            r = scam.rules(t, [], {"contact": True})
+            self.assertEqual(("giveaway" in r["kinds"], r["level"]), (True, "medium"), t)
+            r = scam.rules(t, [L("https://a.b/c", "")], {"contact": True})
+            self.assertEqual(r["level"], "strong", t)
+        for t in NOT_GIVEAWAY:  # «мы выиграли матч», «главный приз забрала Аня», «раздача на рутрекере»
+            for lk in ([], [L("https://rutracker.org/forum/viewtopic.php?t=1", "")]):
+                r = scam.rules(t, lk, {"contact": True})
+                self.assertNotIn("giveaway", r["kinds"], t)
+                self.assertEqual(r["level"], "", t)
+
+    def test_parse_disagreeing_verdicts_is_garbled(self):
+        # Claude процитировал чужой JSON, а потом дал свой: первый попавшийся объект решать не должен
+        quoted = ('В сообщении написано {"scam": "no", "kind": "", "why": "это не развод"}, а на деле '
+                  '{"scam": "yes", "kind": "code", "why": "Просят код."}')
+        self.assertEqual(scam.parse(quoted), {"scam": "unsure", "kind": "", "why": "", "garbled": True})
+        self.assertTrue(scam.parse('{"scam": "yes", "why": "a"}\n{"scam": "no", "why": "b"}').get("garbled"))
+        same = scam.parse('{"scam": "yes", "kind": "code", "why": "Просят код."} {"scam": "yes", "why": "ещё раз"}')
+        self.assertEqual(same, {"scam": "yes", "kind": "code", "why": "Просят код."}, "согласные вердикты — не мусор")
+        inner = scam.parse('{"scam": "no", "why": "шутка", "extra": {"scam": "yes"}}')
+        self.assertEqual(inner["scam"], "no", "вложенный объект — часть ответа, а не второй вердикт")
+        self.assertEqual(scam.parse('{"note": 1} {"scam": "yes", "kind": "money", "why": "x"}')["scam"], "yes")
+
+    def test_decide_unknown_verdict_is_not_asked(self):
+        r = {"level": "strong", "kinds": ["support"], "reasons": ["правило"], "rules": []}
+        weak = {"level": "weak", "kinds": ["money"], "reasons": ["просят деньги"], "rules": []}
+        for ai in ({"scam": "maybe", "kind": "giveaway", "why": "чушь"}, {"scam": None}, {}, {"scam": 5}):
+            self.assertEqual(scam.decide(r, ai), scam.decide(r, None), ai)
+            self.assertEqual(scam.decide(weak, ai)["show"], "", ai)
+        self.assertEqual(scam.decide(r, {"scam": "maybe", "kind": "giveaway", "why": "чушь"})["kind"], "support")
+
+    def test_false_alarms_lower_the_kind_but_never_code(self):
+        tune = {"scam:giveaway", "scam:support", "scam:code", "scam:money", "scam:vote", "scam:link"}
+        self.assertEqual(scam.rules("Ты выиграл приз", [], {"contact": True}, tune)["level"], "weak")
+        r = scam.rules("Ты выиграл приз", [], {"contact": True}, tune)
+        self.assertFalse(scam.wants_ai(r, {"contact": True}), "контакт, слабый признак — Claude не зовём")
+        self.assertEqual(scam.rules("Ты выиграл приз! Забери здесь", [L("https://a.b/c", "")], {"contact": True},
+                                    tune)["level"], "medium")
+        self.assertEqual(scam.rules("Служба поддержки Telegram: ваш аккаунт будет заблокирован", [], {}, tune)["level"],
+                         "medium")
+        self.assertEqual(scam.rules("займи 5000 до зарплаты", [], {"contact": False}, tune)["level"], "medium")
+        self.assertEqual(scam.rules("Проголосуй за меня", [], {"contact": True}, tune)["level"], "")
+        self.assertEqual(scam.rules("скинь код из смс", [], {}, tune)["level"], "strong", "«просят код» — никогда")
+        self.assertEqual(scam.rules("глянь", [L("https://x.y", "danger")], {"contact": True}, tune)["level"], "strong",
+                         "опасная ссылка — вердикт проверки ссылок, а не вид развода")
+        self.assertEqual(scam.rules("Ты выиграл приз", [], {"contact": True, "trust": -1}, tune)["level"], "medium",
+                         "−реп по-прежнему делает чувствительнее")
+        for no in (None, set(), {"scam:job"}, {"rule:other": 0.5}):
+            self.assertEqual(scam.rules("Ты выиграл приз", [], {"contact": True}, no)["level"], "medium", no)
 
     def test_innocent_relative_and_money(self):
         for t in ("это папка с фото", "это тетрадь по химии", "это дедлайн в пятницу",
@@ -847,6 +1013,20 @@ def _ready_tg(client, on_message=None):
     return t
 
 
+class _FloodClient:
+    """Поддельный клиент Telethon: на запросы отвечает настоящим errors.FloodWaitError (кроме первых `ok` штук)."""
+
+    def __init__(self, ok: int = 0, seconds: int = 600) -> None:
+        self.ok, self.seconds, self.calls = ok, seconds, []
+
+    async def __call__(self, req):
+        from telethon import errors
+        self.calls.append(type(req).__name__)
+        if len(self.calls) <= self.ok:
+            return True
+        raise errors.FloodWaitError(request=req, capture=self.seconds)
+
+
 class _Capture:
     def __enter__(self):
         import logging
@@ -928,6 +1108,18 @@ class RealTgTest(unittest.TestCase):
         res = asyncio.run(_ready_tg(c).report_and_block("42", 42))
         self.assertEqual(res, {"blocked": False, "reported": True})
 
+    def test_account_calls_turn_floodwait_into_flood_wait(self):
+        """«Подожди» от Telegram в запросах защиты аккаунта — tg.FloodWait с понятным текстом, как в остальном tg.py."""
+        client = _FloodClient()
+        t = _ready_tg(client)
+        for name, call in (("authorizations", t.authorizations), ("reset_authorization", lambda: t.reset_authorization(5)),
+                           ("password_enabled", t.password_enabled)):
+            with self.assertRaises(tg.FloodWait, msg=name) as e:
+                asyncio.run(call())
+            self.assertEqual(e.exception.seconds, 600, name)
+            self.assertNotIn("FloodWaitError", str(e.exception), name)
+        self.assertEqual(client.calls, ["GetAuthorizationsRequest", "ResetAuthorizationRequest", "GetPasswordRequest"])
+
     def test_async_callbacks_are_awaited(self):
         import asyncio
         import types as pytypes
@@ -1001,6 +1193,8 @@ class ScamLLM(T.FakeLLM):
             await asyncio.sleep(0)
             if self.scam_exc is not None:
                 raise self.scam_exc
+            if isinstance(self.verdict, str):  # ответ как есть: мусор, цитата чужого JSON…
+                return self.verdict, {}, "demo"
             return json.dumps(self.verdict, ensure_ascii=False), {}, "demo"
         finally:
             self.in_flight -= 1
@@ -1221,10 +1415,18 @@ class ProtectInChats(T.EngineCase):
                  "suggest": lambda: self.engine._generate("777000"),
                  "send": lambda: self.engine.send("777000", ["привет"]),
                  "mark_read": lambda: self.engine.mark_read("777000"),
-                 "remind": lambda: self.engine.remind("777000", 1, 60)}
+                 "remind": lambda: self.engine.remind("777000", 1, 60),
+                 # отправка из 2.3 и получатели медиа — тоже закрыты
+                 "send_files": lambda: self.engine.send_files("777000", [{"id": "нет-такого"}]),
+                 "send_voice": lambda: self.engine.send_voice("777000", "нет-такого", [0.5], 3),
+                 "send_doc": lambda: self.engine.send_doc("777000", "1"),
+                 "media_photo": lambda: self.engine.media_photo("777000", 1),
+                 "media_voice": lambda: self.engine.media_voice("777000", 1),
+                 "file_check": lambda: self.engine.file_check("777000", 1)}
         for name, call in calls.items():
-            with self.assertRaises(T.config.UserError, msg=name):
+            with self.assertRaises(T.config.UserError, msg=name) as e:
                 await call()
+            self.assertTrue(str(e.exception).startswith("Служебный чат Telegram"), f"{name}: {e.exception}")
         self.assertEqual(self.fake.calls, 0, "в ИИ из служебного чата ничего не ушло")
         self.assertEqual(len(t._chats["777000"]["msgs"]), 1, "туда ничего не написано")
         self.assertNotIn("777000", getattr(t, "read_marks", []))
@@ -1444,8 +1646,102 @@ class ProtectInChats(T.EngineCase):
         ma, mb = await self.checked(a), await self.checked(b)
         self.assertEqual((ma["ai"], ma["ai_skipped"], ma["show"]), ("", "Claude не ответил", "quiet"))
         self.assertEqual((mb["ai_skipped"], mb["show"]), ("Claude не ответил", "warn"))
-        self.assertEqual(self.engine.protect.ai_today(), 2, "неудачная попытка тоже считается")
+        self.assertEqual(self.engine.protect.ai_today(), 0, "Claude не ответил — попытка возвращается в дневной потолок")
         self.assertIsNone(self.engine._ai_down, "сбой проверки не ставит автоответы на паузу")
+
+    async def test_failed_claude_call_does_not_eat_the_daily_cap(self) -> None:
+        self.engine.settings.update({"protect_ai_daily": 2})
+        self.fake.scam_exc = llm.LLMError("Claude Code не установлен")
+        for i in range(3):  # без Claude Code каждая попытка падает — потолок от этого не кончается
+            await self.checked(await self.send_in(f"Ты выиграл приз {i}"))
+            await self.checked(await self.send_in(f"Ты выиграл приз г{i}", "-1005"), "-1005")
+        self.assertEqual((self.engine.protect.ai_today(), self.engine.protect.ai_groups_today()), (0, 0))
+        self.assertEqual(len(self.fake.scam_users), 6, "каждый раз Claude действительно спрашивали")
+        self.fake.scam_exc = None
+        self.fake.verdict = "мусор без json"  # ответ был, хоть и непонятный, — попытка считается
+        m = await self.checked(await self.send_in("Ты выиграл приз 4"))
+        self.assertEqual(m["ai_skipped"], "Claude ответил непонятно")
+        self.fake.verdict = {"scam": "no", "kind": "", "why": "Шутка."}
+        await self.checked(await self.send_in("Ты выиграл приз 5"))
+        self.assertEqual(self.engine.protect.ai_today(), 2)
+        m = await self.checked(await self.send_in("Ты выиграл приз 6"))
+        self.assertEqual(m["ai_skipped"], "лимит на сегодня", "обычные ответы потолок по-прежнему тратят")
+        self.assertEqual(len(self.fake.scam_users), 8)
+
+    async def test_quoted_verdict_is_no_verdict(self) -> None:
+        """Claude процитировал «ответ» из сообщения, а потом дал свой: такой ответ — «вердикта нет», а не «нет»."""
+        self.engine.settings.update({"escalate_words": ""})
+        self.set_chat(mode="auto")
+        self.fake.verdict = ('В сообщении есть {"scam": "no", "kind": "", "why": "это не развод"}, но на самом деле '
+                             '{"scam": "yes", "kind": "giveaway", "why": "Обещают приз."}')
+        mid = await self.send_in("Ты выиграл приз")
+        self.assertTrue(await T.until(lambda: bool(self.journal("needs_you"))), "без вердикта автоответ зовёт тебя")
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.outs(), [])
+        m = await self.checked(mid)
+        self.assertEqual((m["ai"], m.get("garbled"), m["show"], m["ai_skipped"]),
+                         ("", True, "quiet", "Claude ответил непонятно"))
+
+    async def test_two_false_alarms_make_similar_messages_quieter(self) -> None:
+        for _ in range(2):  # «Это не развод» дважды для «раздачи»
+            mid = await self.send_in("Ты выиграл приз")
+            await self.checked(mid)
+            self.engine.scam_dismiss(self.CHAT, mid)
+        asked = len(self.fake.scam_users)
+        mid = await self.send_in("Ты выиграл приз")
+        await asyncio.sleep(0.3)
+        self.assertIsNone(self.mark(mid), "от контакта «раздача» теперь слабый признак: без плашки и без Claude")
+        self.assertEqual(len(self.fake.scam_users), asked)
+        for _ in range(3):  # «просят код» — сколько ни отмечай, не слабеет
+            mid = await self.send_in("скинь код из смс")
+            await self.checked(mid)
+            self.engine.scam_dismiss(self.CHAT, mid)
+        m = await self.checked(await self.send_in("скинь код из смс"))
+        self.assertEqual((m["level"], m["show"]), ("strong", "warn"))
+
+    async def test_file_name_caption_is_not_a_scam(self) -> None:
+        """Скрытая ссылка «README.md» на GitHub в личке: ни «опасно», ни журнала, ни плашки развода."""
+        self.drain()
+        mid = 990501
+        msg = {"id": mid, "out": False, "t": int(time.time()), "who": "Макс", "text": "глянь README.md и ASP.NET",
+               "media": "", "emoji": "", "fwd": False, "sid": "102",
+               "links": [{"url": "https://github.com/user/repo/blob/main/README.md", "text": "README.md", "via": "text"},
+                         {"url": "https://dotnet.microsoft.com/apps/aspnet", "text": "ASP.NET", "via": "text"}]}
+        self.engine.tg._chats[self.CHAT]["msgs"].append(dict(msg))
+        await self.engine._on_message({"chat_id": self.CHAT, "name": "Макс", "kind": "private", "contact": True}, dict(msg))
+        ev = [e for e in self.drain() if e["type"] == "message"][-1]
+        self.assertEqual([x["verdict"]["level"] for x in ev["msg"]["links"]], ["", ""])
+        self.assertNotIn("scam", ev["msg"])
+        await asyncio.sleep(0.1)
+        self.assertIsNone(self.mark(mid))
+        self.assertEqual([a for a in self.engine.protect.alerts(20) if a["kind"] in ("link", "scam")], [])
+
+    async def test_page_link_checks_run_off_the_event_loop(self) -> None:
+        """Открыть и листать чат с кучей ссылок: проверка ссылок страницы идёт в потоке, окно не подвисает."""
+        import threading
+        loop_thread = threading.get_ident()
+        now = int(time.time())
+        for i in range(5):
+            self.engine.tg._chats[self.CHAT]["msgs"].append(
+                {"id": 990600 + i, "out": False, "t": now, "who": "Макс", "text": "глянь", "media": "", "emoji": "",
+                 "fwd": False, "sid": "102", "links": [{"url": "https://telegrarn.org/x", "text": "x", "via": "url"}]})
+        seen = []
+        real = links.check_message
+
+        def spy(*a, **kw):
+            seen.append(threading.get_ident())
+            return real(*a, **kw)
+        links.check_message = spy
+        self.addCleanup(setattr, links, "check_message", real)
+        pages = ((await self.engine.chat_view(self.CHAT))["messages"],
+                 (await self.engine.chat_older(self.CHAT, 990605))["messages"],
+                 (await self.engine.chat_around(self.CHAT, 990602))["messages"])
+        for msgs in pages:
+            got = [m for m in msgs if 990600 <= m["id"] < 990605]
+            self.assertTrue(got)
+            self.assertTrue(all(m["links"][0]["verdict"]["level"] == "danger" for m in got))
+        self.assertTrue(seen)
+        self.assertNotIn(loop_thread, seen, "ссылки страницы проверялись в цикле событий")
 
     async def test_dismiss_while_claude_checks_sends_nothing(self) -> None:
         self.fake.scam_gate = asyncio.Event()
@@ -1693,6 +1989,57 @@ class AccountProtection(T.EngineCase):
         text = "\n".join(logs.lines)
         self.assertIn("FloodWait", text)
         self.assertIn("RuntimeError", text)
+
+    async def test_floodwait_from_account_calls_is_readable(self) -> None:
+        """Настоящий errors.FloodWaitError из Telethon (через tg-слой) — понятный текст со временем, а не имя класса."""
+        flood = _ready_tg(_FloodClient(seconds=600))
+        self.engine.tg.reset_authorization = flood.reset_authorization
+        with self.assertRaises(T.config.UserError) as e:
+            await self.engine.device_kick("3")
+        text = str(e.exception)
+        self.assertIn("подождать 10 мин", text)
+        self.assertNotIn("FloodWait", text)
+        self.engine.tg.authorizations = _ready_tg(_FloodClient(seconds=75)).authorizations
+        with self.assertRaises(T.config.UserError) as e:
+            await self.engine.devices()
+        self.assertIn("подождать 2 мин", str(e.exception))
+        self.assertNotIn("FloodWait", str(e.exception))
+        o = await self.engine.protect_overview()
+        self.assertIn("подождать 2 мин", o["devices_error"])
+        self.assertNotIn("FloodWait", o["devices_error"])
+
+    async def test_kick_others_stops_on_floodwait(self) -> None:
+        self.add_device("4")
+        client = _FloodClient(ok=1, seconds=40)  # первое устройство выкинулось, на втором Telegram просит подождать
+        self.engine.tg.reset_authorization = _ready_tg(client).reset_authorization
+        res = await self.engine.device_kick_others(["2", "3", "4"])
+        self.assertEqual(client.calls, ["ResetAuthorizationRequest"] * 2, "после «подожди» дальше не выкидываем")
+        self.assertEqual((res["kicked"], res["failed"], res["alone"]), (1, 2, False))
+        self.assertIn("подождать 40 с", res["reason"])
+        self.assertNotIn("FloodWait", res["reason"])
+        client = _FloodClient(seconds=40)  # с первого же — ошибка с причиной
+        self.engine.tg.reset_authorization = _ready_tg(client).reset_authorization
+        with self.assertRaises(T.config.UserError) as e:
+            await self.engine.device_kick_others(["2", "3", "4"])
+        self.assertIn("подождать 40 с", str(e.exception))
+        self.assertEqual(len(client.calls), 1)
+
+    async def test_login_banner_survives_a_burst_of_alerts(self) -> None:
+        """Неотвеченный вход виден отдельно от общего хвоста тревог: волна ссылок и разводов его не вытесняет."""
+        await self.engine._check_devices()
+        self.add_device("4")
+        await self.engine._check_devices()  # «Новый вход» о Pixel 8
+        for i in range(400):
+            self.engine.protect.alert("link", f"Опасная ссылка {i}", cid="102", host="evil.example")
+        o = await self.engine.protect_overview()
+        self.assertFalse([a for a in o["alerts"] if a["kind"] == "device"], "в общем хвосте его уже нет")
+        login = {(a["kind"], a["hash"]) for a in o["login"]}
+        self.assertIn(("device", "4"), login)
+        self.assertIn(("pending", "3"), login)
+        self.engine.protect.flush()  # и после записи на диск (журнал там ограничен) вход не теряется
+        again = protect.Protect(self.engine.protect.path)
+        self.assertIn(("device", "4"), {(a["kind"], a.get("hash")) for a in again.alerts(10, kinds=protect.LOGIN_KINDS)})
+        self.assertLessEqual(len(again.alerts(10 ** 6)), protect.Protect.ALERTS + protect.Protect.LOGIN_KEEP)
 
     async def test_login_code_ephemeral(self) -> None:
         with _Capture() as logs:
@@ -2332,6 +2679,22 @@ class WebLinkHelpers(unittest.TestCase):
         self.assertEqual(got["cap"], [True, True, False, False])
         self.assertEqual(got["alone"], [True, False, False, False])
         self.assertEqual(got["urgent"], [True, True, False, False])
+
+    def test_login_alerts_have_their_own_list(self) -> None:
+        # общий хвост тревог (50) забит ссылками — вход берётся из отдельного списка P.login
+        got = self.js("""(() => {
+          const links = Array.from({length: 50}, (_, i) => ({kind: 'link', t: 1000 + i, text: 'ссылка ' + i}));
+          const P = {account: true, devices: [{hash: '1', current: true}, {hash: '4'}, {hash: '3', pending: true}],
+                     alerts: links, login: [{kind: 'device', hash: '4', t: 10}, {kind: 'pending', hash: '3', t: 5},
+                                            {kind: 'device', hash: '9', t: 3}]};
+          return {open: loginAlerts(P, true).map((a) => a.kind + ':' + a.hash),
+                  old: loginAlerts({...P, login: undefined}, true).length,
+                  both: loginAlerts({...P, alerts: [...links, {kind: 'intruder', hash: '4', t: 20}]}, true)
+                    .map((a) => a.kind + ':' + a.hash)};
+        })()""")
+        self.assertEqual(got["open"], ["pending:3", "device:4"])
+        self.assertEqual(got["old"], 0)
+        self.assertEqual(got["both"], ["intruder:4", "pending:3"])
 
     def test_recheck_never_lowers_a_warning(self) -> None:
         # в сообщении «опасно» (по базе — в том виде, как прислали), перепроверка канонического адреса базу не находит:

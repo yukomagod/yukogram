@@ -289,6 +289,8 @@ def create_app(engine: Engine, port: int) -> Starlette:
             return Response(status_code=403)
         try:
             data = await engine.media_voice(request.path_params["cid"], int(request.path_params["mid"]))
+        except (ValueError, UserError):  # служебный чат Telegram, неверный номер — просто «нет»
+            return Response(status_code=404)
         except Exception:
             log.exception("Не получилось достать голосовое")
             return Response(status_code=404)
