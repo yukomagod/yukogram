@@ -1,6 +1,7 @@
 """Защита (Yukogram 2.3.0): что Yukogram помнит о проверках — пометки сообщений, журнал тревог, известные устройства."""
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -9,10 +10,24 @@ from pathlib import Path
 log = logging.getLogger("yukogram")
 
 
+def _int(v) -> int:
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _t(entry) -> float:
+    """Когда поставлена пометка (испорченное время — как очень старое)."""
+    t = entry.get("t") if isinstance(entry, dict) else 0
+    return t if isinstance(t, (int, float)) and not isinstance(t, bool) else 0
+
+
 class Protect:
     """Хранятся только итоги (без текста сообщений и без кодов входа).
 
-    Запись на диск идёт в потоке таймера, поэтому данные меняются и записываются только под одним замком."""
+    Запись на диск идёт в потоке таймера: данные меняются и собираются для записи под одним замком, а сам
+    файл пишется уже без него — пометки не ждут диск."""
 
     MARKS = 2000
     ALERTS = 300
@@ -23,18 +38,20 @@ class Protect:
         from .config import load_json
         raw = load_json(path, {})
         raw = raw if isinstance(raw, dict) else {}
-        self._marks: dict = raw.get("marks") if isinstance(raw.get("marks"), dict) else {}
-        self._alerts: list = raw.get("alerts") if isinstance(raw.get("alerts"), list) else []
-        self._devices: dict = raw.get("devices") if isinstance(raw.get("devices"), dict) else {}
-        ai = raw.get("ai") if isinstance(raw.get("ai"), dict) else {}
-        try:
-            n = int(ai.get("n", 0) or 0)
-        except (TypeError, ValueError):
-            n = 0
-        self._ai = {"day": str(ai.get("day", "")), "n": n}
+
+        def part(key, kind):
+            v = raw.get(key)
+            return v if isinstance(v, kind) else kind()
+        # испорченные записи (не словари) пропускаем — иначе на них спотыкались бы и работа, и сохранение
+        self._marks: dict = {str(k): v for k, v in part("marks", dict).items() if isinstance(v, dict)}
+        self._alerts: list = [r for r in part("alerts", list) if isinstance(r, dict)]
+        self._devices: dict = {str(k): v for k, v in part("devices", dict).items() if isinstance(v, dict)}
+        ai = part("ai", dict)
+        self._ai = {"day": str(ai.get("day", "")), "n": _int(ai.get("n")), "g": _int(ai.get("g"))}
         self._dirty = False
         self._timer: threading.Timer | None = None
-        self._lock = threading.RLock()
+        self._lock = threading.RLock()  # данные
+        self._disk = threading.Lock()  # запись файла: по очереди (берётся раньше замка данных)
 
     def save(self) -> None:
         """Что-то изменилось: записать не сразу, а через SAVE_DELAY (не чаще). flush() — записать сейчас."""
@@ -46,29 +63,43 @@ class Protect:
                 self._timer.start()
 
     def flush(self) -> None:
-        """Записать на диск, если есть что (при выходе из программы и в тестах)."""
+        """Записать на диск, если есть что (при выходе из программы и в тестах). Если запись уже идёт в потоке
+        таймера — дождаться её: выход из программы не обрывает последние изменения."""
         with self._lock:
             t, self._timer = self._timer, None
             if t is not None:
                 t.cancel()
-            if not self._dirty:
-                return
-            self._dirty = False
+            dirty, self._dirty = self._dirty, False
+        if dirty:
             self._write()
+        else:
+            with self._disk:
+                pass
 
     def _write(self) -> None:
-        from .config import save_json
-        if len(self._marks) > self.MARKS:
-            old = sorted(self._marks, key=lambda k: self._marks[k].get("t", 0))
-            for k in old[:len(self._marks) - self.MARKS]:
-                self._marks.pop(k, None)
-        del self._alerts[:-self.ALERTS]
-        try:
-            save_json(self.path, {"marks": self._marks, "alerts": self._alerts, "devices": self._devices,
-                                  "ai": self._ai})
-        except Exception as e:  # noqa: BLE001 — запись не должна ронять ни таймер, ни выход из программы
-            self._dirty = True  # не записалось — попробуем при следующем изменении или выходе
-            log.warning("Защита: итоги проверок не записались на диск (%s)", type(e).__name__)
+        """Записи по очереди, каждая — самого свежего. Под замком данных — лишнее выкинуть и собрать JSON, файл
+        пишется уже без него. Сбой не роняет ни таймер, ни выход из программы: запишем при следующей возможности."""
+        from .config import atomic_write_text
+        with self._disk:
+            with self._lock:
+                try:
+                    if len(self._marks) > self.MARKS:
+                        old = sorted(self._marks, key=lambda k: _t(self._marks[k]))
+                        for k in old[:len(self._marks) - self.MARKS]:
+                            self._marks.pop(k, None)
+                    del self._alerts[:-self.ALERTS]
+                    text = json.dumps({"marks": self._marks, "alerts": self._alerts, "devices": self._devices,
+                                       "ai": self._ai}, ensure_ascii=False, indent=1)
+                except Exception as e:  # noqa: BLE001
+                    self._dirty = True
+                    log.warning("Защита: итоги проверок не собрались для записи (%s)", type(e).__name__)
+                    return
+            try:
+                atomic_write_text(self.path, text)
+            except Exception as e:  # noqa: BLE001
+                with self._lock:
+                    self._dirty = True  # не записалось — попробуем при следующем изменении или выходе
+                log.warning("Защита: итоги проверок не записались на диск (%s)", type(e).__name__)
 
     # ---- пометки сообщений ----
 
@@ -87,14 +118,18 @@ class Protect:
         d = dict(data)
         d.setdefault("t", int(time.time()))
         with self._lock:
-            if (self._marks.get(k) or {}).get("dismissed"):
+            old = self._marks.get(k)
+            if isinstance(old, dict) and old.get("dismissed"):
                 d["dismissed"] = True  # вердикт ИИ позже «Закрыть» плашку не возвращает
             self._marks[k] = d
             self.save()
 
     def dismiss(self, cid, mid) -> None:
+        k = self._key(cid, mid)
         with self._lock:
-            m = self._marks.setdefault(self._key(cid, mid), {"t": int(time.time())})
+            m = self._marks.get(k)
+            if not isinstance(m, dict):
+                m = self._marks[k] = {"t": int(time.time())}
             if not m.get("dismissed"):
                 m["dismissed"] = True
                 self.save()
@@ -140,13 +175,21 @@ class Protect:
     # ---- расход ИИ ----
 
     def ai_today(self) -> int:
+        """Сколько раз сегодня спрашивали Claude (всего)."""
         with self._lock:
             return self._ai["n"] if self._ai["day"] == time.strftime("%Y-%m-%d") else 0
 
-    def ai_used(self) -> None:
+    def ai_groups_today(self) -> int:
+        """Из них — о сообщениях в группах."""
+        with self._lock:
+            return self._ai["g"] if self._ai["day"] == time.strftime("%Y-%m-%d") else 0
+
+    def ai_used(self, group: bool = False) -> None:
         day = time.strftime("%Y-%m-%d")
         with self._lock:
             if self._ai["day"] != day:
-                self._ai = {"day": day, "n": 0}
+                self._ai = {"day": day, "n": 0, "g": 0}
             self._ai["n"] += 1
+            if group:
+                self._ai["g"] += 1
             self.save()

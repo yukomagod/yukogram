@@ -204,7 +204,8 @@ DEFAULTS: dict = {
     "protect_account": True,    # следить за входами в аккаунт Telegram
     "protect_scam": True,       # антимошенник: правила в личках и группах
     "protect_scam_ai": True,    # подозрительное по правилам дочитывает Claude
-    "protect_ai_daily": 30,     # не больше стольких проверок Claude в день
+    "protect_ai_daily": 30,     # не больше стольких проверок Claude в день (группам — половина)
+    "service_chat_purged": False,  # служебный чат 777000 (коды входа) стёрт из своей копии переписки (один раз)
     "ui_enter": "suggest",      # Enter в поле: suggest — Yukogram сформулирует | send — отправить как есть
     # Как Premium, только локально
     "ghost": False,             # режим призрака

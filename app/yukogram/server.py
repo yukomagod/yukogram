@@ -50,6 +50,18 @@ class Static(StaticFiles):
         return resp
 
 
+def msg_ref(body: dict) -> tuple[str, int]:
+    """Какое сообщение: {cid, mid} из запроса → (чат, номер). Нет чата или номер не число — понятная ошибка."""
+    cid = str(body.get("cid") or "").strip()
+    try:
+        mid = int(body.get("mid"))
+    except (TypeError, ValueError):
+        mid = None
+    if not cid or mid is None:
+        raise UserError("Не понял, какое сообщение")
+    return cid, mid
+
+
 def asset_version() -> str:
     """Метка версии файлов интерфейса для адресов app.js и style.css: новая версия — новый адрес."""
     try:
@@ -531,17 +543,11 @@ def create_app(engine: Engine, port: int) -> Starlette:
     async def fc_mark(request, body):
         return await engine.file_check_mark(str(body.get("key", "")), str(body.get("mark", "")))
 
-    def _cid_mid(body) -> tuple[str, int]:
-        try:
-            return str(body.get("cid", "")), int(body.get("mid"))
-        except (TypeError, ValueError):
-            raise UserError("Не понял, какое сообщение")
-
     async def protect_dismiss(request, body):
-        return engine.scam_dismiss(*_cid_mid(body))
+        return engine.scam_dismiss(*msg_ref(body))
 
     async def protect_block(request, body):
-        return await engine.scam_block(*_cid_mid(body))
+        return await engine.scam_block(*msg_ref(body))
 
     async def protect_link(request, body):
         return engine.link_check(str(body.get("url") or ""), str(body.get("shown") or ""))
