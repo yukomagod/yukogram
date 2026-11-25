@@ -1743,3 +1743,13 @@ body.send-dragging::after { content: "Отпусти — отправлю в э�
 .qbar .qb-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 :root.streamer .qbar .qb-text { filter: blur(6px); transition: filter .15s; }
 :root.streamer .qbar:hover .qb-text { filter: none; }
+
+.composer.editing [data-act="attach"], .composer.editing [data-act="panel"], .composer.editing [data-act="sched-open"],
+.composer.editing [data-act="suggest-hint"], .composer.editing .cbtn.mic { display: none; }
+.ebar .qb-note { font-size: 12px; color: var(--muted); font-style: normal; }
+.b .editmark.plain { text-decoration: none; cursor: default; }
+.fwd-list { max-height: 46vh; overflow-y: auto; }
+.fwd-row input:disabled ~ span { opacity: .55; }
+:root.streamer .fwd-row span { filter: blur(6px); transition: filter .15s; }
+:root.streamer .fwd-row:hover span { filter: none; }
+.fwd-panel .inp { width: 100%; box-sizing: border-box; resize: vertical; }

@@ -1868,6 +1868,7 @@ async function openChat(id) {
   S.cur = id;
   S.view = null;
   S.editing = null;
+  S.msgEdit = null;
   const c = S.chats.find((x) => x.id === id);
   if (c) c.unread = 0;
   if (S.page !== 'chats') { location.hash = '#chats'; return; }
@@ -2710,7 +2711,7 @@ function msgHtml(m, fresh) {
     ? `<span class="remind-opts">Напомнить: ${REMIND.map(([n, lbl]) => `<button class="chip" data-act="remind" data-id="${esc(m.id)}" data-m="${n}">${lbl}</button>`).join('')}<button class="linkbtn" data-act="remind-menu" data-id="">отмена</button></span>`
     : `<button class="rmbtn" data-act="remind-menu" data-id="${esc(m.id)}" title="Напомнить про это сообщение" aria-label="Напомнить">${ICON.alarm}</button>`) : '';
   const stickerOnly = m.media === 'sticker' && !m.text && !m.deleted ? ' sticker' : '';
-  return out + scamHtml(m) + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}${stickerOnly}" data-mid="${esc(m.id)}">${remind}${msgBtn(m)}${who}${fwdHtml(m)}${quoteHtml(m)}${photo}${media}${msgTextHtml(m)}${heard}${trHtml}${editsHtml(m)}${m.my_reaction ? `<span class="myreact" title="Твоя реакция">${esc(m.my_reaction)}</span>` : ''}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span>${kbdHtml(m)}</div>`;
+  return out + scamHtml(m) + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}${stickerOnly}" data-mid="${esc(m.id)}">${remind}${msgBtn(m)}${who}${fwdHtml(m)}${quoteHtml(m)}${photo}${media}${msgTextHtml(m)}${heard}${trHtml}${editsHtml(m)}${m.my_reaction ? `<span class="myreact" title="Твоя реакция">${esc(m.my_reaction)}</span>` : ''}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : m.edit_t ? '<span class="editmark plain" title="Сообщение изменено">изменено</span> ' : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span>${kbdHtml(m)}</div>`;
 }
 
 // Как было до правки — под сообщением, по кнопке «изменено»
@@ -4027,9 +4028,11 @@ const emoShow = (e) => (/^\p{Extended_Pictographic}$/u.test(e) && !/^\p{Emoji_Pr
 function msgCan(m) {
   const rights = S.view?.chat?.rights || {};
   const real = !!(m && m.id && !m.deleted && !(m.filtered && !S.unfiltered.has(String(m.id))));
-  return { reply: real && canSendHere(), forward: false,
+  return { reply: real && canSendHere(), forward: real && !rights.noforwards && !m.ttl,
     copy: !!String(m?.text || '').trim() && !rights.noforwards,
-    edit: false, pin: false, select: false, delete: false, react: false };
+    edit: real && !!m.out && !m.fwd && !!String(m.text || '').trim() && EDITABLE.has(m.media || '')
+      && (S.view.chat.kind === 'channel' || Date.now() / 1000 - m.t < EDIT_WINDOW) && canSendHere(),
+    pin: false, select: false, delete: false, react: false };
 }
 function msgBtn(m) {
   if (!Object.values(msgCan(m)).some(Boolean)) return '';
@@ -4128,6 +4131,167 @@ function suggestTo() {
 function quoteSent(cid, replyTo) {
   if (replyTo != null && quoteFor(cid) === replyTo) quoteDone(cid);
 }
+
+// ---- изменить своё сообщение (в основном поле ввода)
+const EDIT_WINDOW = 172800; // сек: свои сообщения можно менять двое суток (в каналах — всегда)
+const FORWARD_TO_MAX = 10;  // в скольких чатах за раз
+// S.msgEdit = {cid, id, orig (цитата исходного), styled, text (что сейчас в поле), draft (что было в поле до правки), busy}
+function editStart(mid) {
+  const m = msgById(mid);
+  if (!m || !msgCan(m).edit) return;
+  quoteDone(S.cur);
+  const ta = $('#compose');
+  S.msgEdit = { cid: S.cur, id: String(m.id), orig: quoteOf(m), styled: !!m.styled, text: String(m.text || ''),
+    draft: ta ? ta.value : '', busy: false };
+  if (ta) {
+    ta.value = S.msgEdit.text;
+    autoGrow(ta);
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
+  renderCbar();
+  syncSendMic();
+}
+// ↑ в пустом поле: правка последнего своего сообщения; false — править нечего
+function editLast() {
+  const list = S.view?.messages || [];
+  for (let i = list.length - 1; i >= 0; i--) {
+    const x = list[i];
+    if (x.out && !x.deleted && msgCan(x).edit) { editStart(x.id); return true; }
+  }
+  return false;
+}
+async function editSave() {
+  const ed = S.msgEdit;
+  if (!ed || ed.busy) return;
+  const ta = $('#compose');
+  const text = (ta ? ta.value : ed.text).trim();
+  const m = msgById(ed.id);
+  if (m && text === String(m.text || '').trim()) { editEnd(); return; }
+  ed.busy = true;
+  try {
+    const r = await api(`/api/chats/${enc(ed.cid)}/msgs/edit`, { mid: Number(ed.id), text });
+    if (S.msgEdit === ed) editEnd();
+    if (r.changed && r.msg) patchMsg(ed.cid, ed.id, r.msg);
+  } catch (e) {
+    ed.busy = false;
+    toast(e.message, 'err');
+  }
+}
+function editEnd() {
+  const ed = S.msgEdit;
+  S.msgEdit = null;
+  const ta = $('#compose');
+  if (ta && ed) { ta.value = ed.draft; autoGrow(ta); }
+  renderCbar();
+  syncSendMic();
+}
+function editBarHtml() {
+  const ed = S.msgEdit;
+  if (!ed || ed.cid !== S.cur) return '';
+  return `<div class="cbar-row qbar ebar">${ICON.edit}<span class="qb-body"><b>Изменение</b><span class="qb-text">${esc(qText(ed.orig))}</span>${ed.styled ? '<em class="qb-note">Жирный, курсив и ссылки-слова при правке пропадут</em>' : ''}</span><button class="iconbtn" data-act="msg-edit-cancel" title="Не менять (Esc)" aria-label="Отменить правку">${ICON.close}</button></div>`;
+}
+// Окно чата перерисовали — поле ввода новое: вернуть в него текст правки
+function syncEditComposer() {
+  const ed = S.msgEdit, comp = $('#chat .composer');
+  const on = !!ed && ed.cid === S.cur;
+  if (comp) comp.classList.toggle('editing', on);
+  const ta = $('#compose');
+  if (on && ta && !ta.value && ed.text) { ta.value = ed.text; autoGrow(ta); syncSendMic(); }
+}
+document.addEventListener('input', (e) => {
+  if (S.msgEdit && e.target.id === 'compose') S.msgEdit.text = e.target.value;
+});
+
+// ---- переслать в несколько чатов
+// S.fwd = {src, ids, q, sel: Set, hide, comment, busy}
+function openForward(ids) {
+  S.fwd = { src: S.cur, ids: ids.map(String), q: '', sel: new Set(), hide: false, comment: '', busy: false };
+  renderForward();
+}
+function fwdTargets() {
+  const q = ctNorm(S.fwd?.q || '');
+  const all = S.chats.filter((c) => c.can_post !== false && c.joined !== false);
+  return q ? all.filter((c) => ctNorm(c.name).includes(q)) : all;
+}
+function fwdRows() {
+  const f = S.fwd, list = fwdTargets();
+  if (!list.length) return `<p class="new-empty muted">${f.q.trim() ? 'Никого не нашлось' : 'Писать пока некуда'}</p>`;
+  const full = f.sel.size >= FORWARD_TO_MAX;
+  return list.map((c) => `<label class="new-person fwd-row"><input type="checkbox" data-fwd-pick="${esc(c.id)}" ${f.sel.has(c.id) ? 'checked' : ''} ${full && !f.sel.has(c.id) ? 'disabled' : ''}>${avatar(c.name, c.id)}<span>${esc(c.name)}</span></label>`).join('');
+}
+function renderForward() {
+  const f = S.fwd;
+  if (!f) return;
+  const n = f.ids.length;
+  const title = n === 1 ? 'Переслать сообщение' : `Переслать ${n} ${plural(n, 'сообщение', 'сообщения', 'сообщений')}`;
+  const m = modalHost('fwdmodal');
+  m.innerHTML = `<div class="sm-back" data-act="fwd-close"></div>
+    <div class="sm-panel new-panel fwd-panel" role="dialog" aria-label="${esc(title)}">
+      <header class="sm-head"><b>${esc(title)}</b><span class="spacer"></span>
+        <button class="iconbtn" data-act="fwd-close" aria-label="Закрыть">${ICON.close}</button></header>
+      <div class="sheet-body">
+        <label class="search">${ICON.search}<input id="fwd-q" type="search" placeholder="Найти чат" autocomplete="off" value="${esc(f.q)}"></label>
+        <div class="new-people fwd-list" id="fwd-list">${fwdRows()}</div>
+        <label class="sheet-opt"><input type="checkbox" id="fwd-hide" ${f.hide ? 'checked' : ''}><span>Скрыть автора<em>Получатели не увидят, от кого сообщение, — как будто его написал ты</em></span></label>
+        <textarea class="inp" id="fwd-comment" rows="2" maxlength="4096" placeholder="Комментарий — уйдёт перед сообщениями (необязательно)">${esc(f.comment)}</textarea>
+      </div>
+      <footer class="sheet-foot"><span class="new-count" id="fwd-count"></span><span class="spacer"></span>
+        <button class="btn ghost" data-act="fwd-close">Отмена</button>
+        <button class="btn primary" id="fwd-go" data-act="fwd-go" disabled>Переслать</button></footer>
+    </div>`;
+  syncForward();
+  $('#fwd-q')?.focus();
+}
+function syncForward() {
+  const f = S.fwd;
+  if (!f) return;
+  const n = f.sel.size;
+  const c = $('#fwd-count'), go = $('#fwd-go');
+  if (c) c.textContent = !n ? 'Выбери чаты' : n >= FORWARD_TO_MAX ? `Выбрано: ${n} — больше за раз нельзя` : `Выбрано: ${n}`;
+  if (go) { go.disabled = !n || f.busy; go.textContent = f.busy ? 'Пересылаю…' : 'Переслать'; }
+}
+function closeForward() {
+  S.fwd = null;
+  closeModal($('#fwdmodal'));
+}
+async function fwdSend() {
+  const f = S.fwd;
+  if (!f || f.busy || !f.sel.size) return;
+  f.busy = true;
+  syncForward();
+  try {
+    const r = await api(`/api/chats/${enc(f.src)}/msgs/forward`, { ids: f.ids.map(Number), to: [...f.sel], drop_author: f.hide, comment: f.comment });
+    if (S.fwd === f) closeForward();
+    const sent = r.sent || [];
+    if (sent.length) toast(`Переслано в ${sent.length} ${plural(sent.length, 'чат', 'чата', 'чатов')}`);
+    for (const x of r.failed || []) toast(`Не переслалось в «${x.name}»: ${x.error}`, 'err');
+  } catch (e) {
+    if (S.fwd === f) { f.busy = false; syncForward(); }
+    toast(e.message, 'err');
+  }
+}
+document.addEventListener('input', (e) => {
+  const f = S.fwd, t = e.target;
+  if (!f) return;
+  if (t.id === 'fwd-q') { f.q = t.value; const l = $('#fwd-list'); if (l) l.innerHTML = fwdRows(); }
+  else if (t.id === 'fwd-comment') f.comment = t.value;
+});
+document.addEventListener('change', (e) => {
+  const f = S.fwd, t = e.target;
+  if (!f) return;
+  if (t.id === 'fwd-hide') { f.hide = t.checked; return; }
+  const id = t.dataset?.fwdPick;
+  if (id === undefined) return;
+  if (t.checked) f.sel.add(id); else f.sel.delete(id);
+  syncForward();
+  const l = $('#fwd-list');
+  if (l) l.innerHTML = fwdRows();
+});
+document.addEventListener('keydown', (e) => {
+  if (!S.fwd || !$('#fwdmodal:not(.closing)')) return;
+  if (e.key === 'Escape' && !$('#ctxmenu') && !S.askDone && !S.danger) { e.preventDefault(); e.stopImmediatePropagation(); closeForward(); }
+});
 
 function copyText(text) {
   navigator.clipboard.writeText(text).then(() => toast('Скопировано'), () => toast('Скопировать не вышло', 'err'));
@@ -4626,7 +4790,7 @@ function renderCbar() {
     return;
   }
   let h = sendingHtml(S.sendProgress[S.cur]);
-  h += quoteBarHtml();
+  h += editBarHtml() || quoteBarHtml();
   if (S.schedOpen) {
     h += `<div class="cbar-row sched">${ICON.clock}<span>Отправить позже — текст из поля:</span>
       <button class="chip" data-act="sched-at" data-v="60">через час</button>
@@ -4643,6 +4807,7 @@ function renderCbar() {
     }
   }
   el.innerHTML = h;
+  syncEditComposer();
 }
 
 function scheduleSend(kind) {
@@ -5869,6 +6034,7 @@ const ACT = {
     if (await doSuggest(hint ? { hint } : {})) { ta.value = ''; autoGrow(ta); }
   },
   'send-raw': async () => {
+    if (S.msgEdit) { editSave(); return; }
     const ta = $('#compose');
     const text = ta.value.trim();
     if (!text) { ta.focus(); return; }
@@ -6225,6 +6391,11 @@ Object.assign(ACT, {
     const t = sm && String(sm.mid) === String(a.dataset.id) && sm.sel ? sm.sel : String(m?.text || '');
     if (t.trim()) copyText(t);
   },
+  'msg-edit': (a) => { closeMenu(); editStart(a.dataset.id); },
+  'msg-edit-cancel': () => editEnd(),
+  'msg-forward': (a) => { closeMenu(); openForward([a.dataset.id]); },
+  'fwd-close': () => closeForward(),
+  'fwd-go': () => fwdSend(),
   'quote-cancel': () => quoteDone(S.cur),
   'quote-jump': (a) => jumpTo(a.dataset.id),
 });
@@ -6369,6 +6540,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.isComposing) {
     if (t.id === 'compose' && !e.shiftKey) {
       e.preventDefault();
+      if (S.msgEdit) { editSave(); return; }
       const ctrl = e.ctrlKey || e.metaKey, sendOnEnter = S.state.settings.ui_enter === 'send';
       ACT[ctrl !== sendOnEnter ? 'send-raw' : 'suggest-hint']();
       return;
@@ -6379,6 +6551,7 @@ document.addEventListener('keydown', (e) => {
     if (t.classList?.contains('citem')) { ACT['open-chat'](t); return; }
     if (t.classList?.contains('fcard')) { ACT['fc-open'](t); return; }
   }
+  if (e.key === 'ArrowUp' && t.id === 'compose' && !t.value && !S.msgEdit && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && editLast()) { e.preventDefault(); return; }
   if (e.key === 'Escape' && S.askDone) { S.askDone(false); return; }
   if (e.key === 'Escape' && $('#dgrmodal:not(.closing)')) { ACT['dgr-no'](); return; }
   if (e.key === 'Escape' && $('#ctxmenu')) { closeMenu(); return; }
@@ -6388,6 +6561,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('#profmodal')) { closeModal($('#profmodal')); return; }
   if (e.key === 'Escape' && S.csearch) { S.csearch = null; renderChatHead(); return; }
   if (e.key === 'Escape' && S.page === 'settings' && !S.editing) { ACT['settings-close'](); return; }
+  if (e.key === 'Escape' && S.msgEdit) { editEnd(); return; }
   if (e.key === 'Escape' && S.page === 'chats' && quoteFor(S.cur)) { quoteDone(S.cur); return; }
   if (e.key === 'Escape' && S.editing) { S.editing = null; renderDouble(); }
 });
