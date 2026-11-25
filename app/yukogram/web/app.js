@@ -170,8 +170,12 @@ async function api(path, body, opt = {}) {
     init.body = JSON.stringify(body);
     init.headers['Content-Type'] = 'application/json';
   }
+  if (opt.signal) init.signal = opt.signal; // запрос можно оборвать (AbortController) — тогда AbortError, как есть
   let res;
-  try { res = await fetch(path, init); } catch (e) { throw new Error('Yukogram не отвечает — проверь, что окно программы открыто'); }
+  try { res = await fetch(path, init); } catch (e) {
+    if (e && e.name === 'AbortError') throw e;
+    throw new Error('Yukogram не отвечает — проверь, что окно программы открыто');
+  }
   let data = {};
   try { data = await res.json(); } catch (e) { /* пустой ответ */ }
   if (!res.ok) throw new Error(data.error || `Ошибка ${res.status}`);
@@ -228,7 +232,7 @@ function onEvent(ev) {
     case 'state': setState(ev.state); break;
     case 'tg': onTg(ev.status); break;
     case 'message': onMessage(ev); break;
-    case 'upload': S.sending[ev.chat_id] = ev; if (ev.chat_id === S.cur) renderCbar(); break;
+    case 'upload': onUpload(ev); break;
     case 'upload_done': onUploadDone(ev); break;
     case 'live': onLive(ev); break;
     case 'job_done': onJobDone(ev); break;
@@ -1477,8 +1481,12 @@ const replyToNow = () => (S.view?.chat?.kind === 'group' && S.replyTo[S.cur] ? +
 Object.assign(ICON, {
   clip: '<svg viewBox="0 0 24 24"><path d="M20 11.5l-7.8 7.8a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>',
 });
-S.sending = {};      // чат → ход отправки {job, done, total, n, of}
-S.sendSheet = null;  // окно «Отправить N файлов»: {cid, items: [{id, file, url}], compress, caption, busy}
+// S.sending (вверху) — другое: идёт ли сейчас отправка текста
+S.sendProgress = {}; // чат → ход отправки файлов {job, done, total, n, of, at — когда пришла последняя весть}
+// окно «Отправить N файлов»: {cid, items: [{id, file, url, meta, up, thumb}], compress, caption, busy, ctl}
+// up и thumb — id уже загруженного на сервер (файл и обложка видео): при повторной попытке второй раз не копируем
+S.sendSheet = null;
+const SHEET_MAX = 100; // файлов за раз
 
 const isPic = (f) => /^image\/(jpeg|png|webp)$/i.test(f.type || '');
 const isVid = (f) => /^video\//i.test(f.type || '') || /\.(mp4|m4v|mov|webm|mkv)$/i.test(f.name || '');
@@ -1493,24 +1501,43 @@ function canSendHere() {
   return !!(S.cur && c && c.joined !== false && c.can_post !== false);
 }
 
+// Окно уже открыто для этого чата — файлы добавляются в него (то же окно, та же подпись)
 function openSendSheet(files) {
   files = [...(files || [])].filter((f) => f && f.size !== undefined);
   if (!files.length || !S.cur) return;
   if (!canSendHere()) { toast('В этот чат писать нельзя', 'err'); return; }
-  const same = S.sendSheet && S.sendSheet.cid === S.cur;
-  const items = (same ? S.sendSheet.items : []).concat(files.map((f) => ({
+  let s = S.sendSheet && S.sendSheet.cid === S.cur ? S.sendSheet : null;
+  if (s && s.busy) { toast('Подожди: эти файлы уже готовятся к отправке', 'err'); return; }
+  if (!s) {
+    if (S.sendSheet) closeSendSheet();
+    s = { cid: S.cur, items: [], compress: compressPref(), caption: $('#compose')?.value || '', busy: '' };
+  }
+  const room = Math.max(0, SHEET_MAX - s.items.length);
+  if (files.length > room) toast(`За раз — не больше ${SHEET_MAX} файлов`, 'err');
+  // картинки и видео показываем по ссылке на файл — только для тех, что вошли, лишние память окна не держат
+  s.items.push(...files.slice(0, room).map((f) => ({
     id: Math.random().toString(36).slice(2, 10), file: f, url: isVisual(f) ? URL.createObjectURL(f) : '' })));
-  if (items.length > 100) toast('За раз — не больше 100 файлов', 'err');
-  S.sendSheet = { cid: S.cur, items: items.slice(0, 100), compress: same ? S.sendSheet.compress : compressPref(),
-    caption: same ? S.sendSheet.caption : ($('#compose')?.value || ''), busy: '' };
+  if (!s.items.length) return;
+  S.sendSheet = s;
   renderSendSheet();
+}
+
+// Загрузки, которые уже не пригодятся (окно закрыли, файл убрали), — стереть на сервере сразу, а не через 6 часов
+function dropUploads(s, items = s.items) {
+  const ids = [];
+  items.forEach((x) => { if (x.up) ids.push(x.up); if (x.thumb) ids.push(x.thumb); x.up = x.thumb = null; });
+  if (ids.length) api(`/api/chats/${enc(s.cid)}/upload_drop`, { ids }).catch(() => { /* сервер сам сотрёт их позже */ });
 }
 
 function closeSendSheet() {
   const s = S.sendSheet;
-  if (s) s.items.forEach((x) => x.url && URL.revokeObjectURL(x.url));
   S.sendSheet = null;
   closeModal($('#sendmodal'));
+  if (!s) return;
+  s.closed = true;
+  s.items.forEach((x) => x.url && URL.revokeObjectURL(x.url));
+  s.ctl?.abort(); // загрузка, что идёт сейчас, обрывается — недогруженный кусок сервер стирает сам
+  if (!s.handing) dropUploads(s); // «Отправить» уже на сервере — что делать с загрузками, решит его ответ
 }
 
 function sheetTitle(items) {
@@ -1611,57 +1638,119 @@ function audioMeta(file) {
   });
 }
 
-// Файл (или запись) — на свой сервер, во временную папку: {id, name, mime, size}
-function uploadBlob(cid, blob, name, mime) {
-  return api(`/api/chats/${enc(cid)}/upload`, undefined, { raw: blob, filename: name || 'файл', mime: mime || blob.type || '' });
+// Файл (или запись) — на свой сервер, во временную папку: {id, name, mime, size}. signal — чтобы оборвать
+function uploadBlob(cid, blob, name, mime, signal) {
+  return api(`/api/chats/${enc(cid)}/upload`, undefined,
+    { raw: blob, filename: name || 'файл', mime: mime || blob.type || '', signal });
 }
+
+const maxFileMb = () => (S.state?.tg?.me?.premium ? 4000 : 2000); // как у Telegram (с Premium — больше)
 
 async function sheetSend() {
   const s = S.sendSheet;
   if (!s || s.busy || !s.items.length) return;
-  const cid = s.cid, items = [], n = s.items.length;
+  const cid = s.cid, n = s.items.length;
+  // До копирования: слишком большой или пустой файл и занятый чат видно сразу, а не после долгой загрузки
+  const mb = maxFileMb();
+  const big = s.items.find((x) => x.file.size > mb * 2 ** 20);
+  if (big) { toast(`«${big.file.name || 'файл'}» больше ${mb} МБ — Telegram такой не примет. Убери его из списка`, 'err'); return; }
+  const empty = s.items.find((x) => !x.file.size);
+  if (empty) { toast(`«${empty.file.name || 'файл'}» пустой — убери его из списка`, 'err'); return; }
+  if (S.sendProgress[cid]) { toast('Подожди: предыдущие файлы ещё отправляются', 'err'); return; }
   const compress = s.compress && s.items.some((x) => isVisual(x.file));
+  const ctl = new AbortController();
+  s.ctl = ctl;
   try {
     for (let i = 0; i < n; i++) {
-      const f = s.items[i].file;
+      const x = s.items[i], f = x.file;
       sheetBusy(n > 1 ? `Готовлю ${i + 1} из ${n}…` : 'Готовлю…');
-      const meta = isVid(f) ? await videoMeta(f) : isAud(f) ? await audioMeta(f) : {};
-      const up = await uploadBlob(cid, f, f.name, f.type);
-      const item = { id: up.id };
-      if (meta.w && meta.h) { item.w = meta.w; item.h = meta.h; }
-      if (meta.dur) item.dur = meta.dur;
-      if (meta.thumb) item.thumb = (await uploadBlob(cid, meta.thumb, 'обложка.jpg', 'image/jpeg')).id;
-      items.push(item);
-      if (S.sendSheet !== s) return; // окно закрыли, пока готовилось
+      if (!x.meta) x.meta = isVid(f) ? await videoMeta(f) : isAud(f) ? await audioMeta(f) : {};
+      if (s.closed) return;
+      // уже загруженное (прошлая попытка не удалась: чат был занят, нет связи) второй раз не копируем
+      if (!x.up) x.up = (await uploadBlob(cid, f, f.name, f.type, ctl.signal)).id;
+      if (x.meta.thumb && !x.thumb) x.thumb = (await uploadBlob(cid, x.meta.thumb, 'обложка.jpg', 'image/jpeg', ctl.signal)).id;
+      if (s.closed) { dropUploads(s); return; } // окно закрыли, пока готовилось
     }
-    await api(`/api/chats/${enc(cid)}/send_files`, { items, caption: s.caption.trim(), compress, reply_to: replyToNow() });
   } catch (e) {
+    if (s.closed || e.name === 'AbortError') { dropUploads(s); return; }
     sheetBusy('');
     toast(e.message, 'err');
     return;
+  } finally {
+    if (s.ctl === ctl) s.ctl = null;
   }
+  const items = s.items.map((x) => {
+    const it = { id: x.up };
+    if (x.meta.w && x.meta.h) { it.w = x.meta.w; it.h = x.meta.h; }
+    if (x.meta.dur) it.dur = x.meta.dur;
+    if (x.thumb) it.thumb = x.thumb;
+    return it;
+  });
+  sheetBusy('Отправляю…');
+  s.handing = true; // окно уже можно закрыть, но загрузки стираем, только если сервер откажет
+  try {
+    await api(`/api/chats/${enc(cid)}/send_files`, { items, caption: s.caption.trim(), compress, reply_to: replyToNow() });
+  } catch (e) {
+    s.handing = false;
+    if (s.closed) { dropUploads(s); return; }
+    sheetBusy('');
+    if (/не загрузился/.test(e.message)) dropUploads(s); // сервер этих загрузок уже не знает — в другой раз загрузим заново
+    toast(e.message, 'err');
+    return;
+  }
+  s.handing = false;
+  s.items.forEach((x) => { x.up = x.thumb = null; }); // загрузки теперь у сервера: он сам сотрёт их, когда файлы уйдут
   if (s.items.some((x) => isVisual(x.file))) saveCompressPref(s.compress);
-  closeSendSheet();
+  if (S.sendSheet === s) closeSendSheet(); // пока шёл ответ, могли открыть новое окно — его не закрываем
   const ta = $('#compose');
-  if (ta && S.cur === cid) { ta.value = ''; autoGrow(ta); if (typeof syncSendMic === 'function') syncSendMic(); }
+  if (ta && S.cur === cid) { ta.value = ''; autoGrow(ta); syncSendMic(); }
 }
+
+const sendPct = (sd) => (sd.total ? Math.min(100, Math.round((sd.done / sd.total) * 100)) : 0);
+const sendWhat = (sd) => `${sd.of > 1 ? `Отправляю ${Math.min(sd.n || 1, sd.of)} из ${sd.of}` : 'Отправляю'} · ${sendPct(sd)}%`;
 
 function sendingHtml(sd) {
   if (!sd) return '';
-  const pct = sd.total ? Math.min(100, Math.round((sd.done / sd.total) * 100)) : 0;
-  const what = sd.of > 1 ? `Отправляю ${Math.min(sd.n || 1, sd.of)} из ${sd.of}` : 'Отправляю';
-  return `<div class="cbar-row sendrow">${ICON.clip}<span>${what} · ${pct}%</span>
-    <span class="sendbar" aria-hidden="true"><i style="width:${pct}%"></i></span>
+  return `<div class="cbar-row sendrow">${ICON.clip}<span class="send-what">${esc(sendWhat(sd))}</span>
+    <span class="sendbar" aria-hidden="true"><i style="width:${sendPct(sd)}%"></i></span>
     <button class="btn small ghost" data-act="send-cancel">Отменить</button></div>`;
 }
 
-function onUploadDone(ev) {
-  delete S.sending[ev.chat_id];
-  if (ev.chat_id === S.cur) renderCbar();
-  if (ev.cancelled) toast('Отправка отменена');
-  else if (!ev.ok) toast(ev.error || 'Не получилось отправить', 'err');
-  else if (ev.error) toast(ev.error, 'err');
+// Ход меняется до 4 раз в секунду: строку правим на месте, а не пересобираем полосу над полем — иначе щелчок
+// по «Отменить» теряется (кнопку подменили, пока её нажимали), а выбранное в «Отправить позже» стирается
+function syncSendRow() {
+  const el = $('#cbar');
+  if (!el || !S.view || S.shot) return;
+  const sd = S.sendProgress[S.cur], row = el.querySelector('.sendrow');
+  if (!sd) { row?.remove(); return; }
+  if (!row) { el.insertAdjacentHTML('afterbegin', sendingHtml(sd)); return; }
+  const what = row.querySelector('.send-what'), bar = row.querySelector('.sendbar i');
+  if (what) what.textContent = sendWhat(sd);
+  if (bar) bar.style.width = sendPct(sd) + '%';
 }
+
+function onUpload(ev) {
+  S.sendProgress[ev.chat_id] = { ...ev, at: Date.now() };
+  if (ev.chat_id === S.cur) syncSendRow();
+}
+
+function onUploadDone(ev) {
+  delete S.sendProgress[ev.chat_id];
+  if (ev.chat_id === S.cur) syncSendRow();
+  // итог из другого чата (или когда открыта не переписка) — с именем чата, иначе непонятно, о чём он
+  const where = ev.chat_id === S.cur && S.page === 'chats' ? '' : `${chatName(ev.chat_id)}: `;
+  if (ev.cancelled) toast(where + (ev.error || 'Отправка отменена'));
+  else if (ev.error) toast(where + ev.error, 'err');
+  else if (!ev.ok) toast(where + 'Не получилось отправить', 'err');
+}
+
+// Конец отправки мог не дойти (окно переподключалось к серверу) — строка без вестей 30 секунд убирается,
+// а если отправка ещё идёт, следующая весть вернёт её
+setInterval(() => {
+  const stale = Object.keys(S.sendProgress).filter((cid) => Date.now() - (S.sendProgress[cid].at || 0) > 30000);
+  stale.forEach((cid) => { delete S.sendProgress[cid]; });
+  if (stale.includes(S.cur)) syncSendRow();
+}, 5000);
 
 // ------------------------------------------------------------------ голосовые
 
@@ -1698,21 +1787,29 @@ async function startRecording() {
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
   catch (e) { S.recStarting = false; toast(micError(e), 'err'); return; }
   S.recStarting = false;
-  if (S.cur !== cid) { stream.getTracks().forEach((t) => t.stop()); return; } // пока спрашивали микрофон, открыли другой чат
-  const mime = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
-  let recorder;
-  try { recorder = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 48000 } : undefined); }
-  catch (e) { stream.getTracks().forEach((t) => t.stop()); toast(micError(e), 'err'); return; }
-  const ctx = new AudioContext();
-  const analyser = ctx.createAnalyser();
-  analyser.fftSize = 1024;
-  ctx.createMediaStreamSource(stream).connect(analyser);
-  const rec = { cid, reply, stream, recorder, chunks: [], mime: recorder.mimeType || mime, t0: performance.now(), levels: [],
-    ctx, analyser, buf: new Float32Array(analyser.fftSize), stopped: false, limit: false };
-  recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size) rec.chunks.push(ev.data); };
-  recorder.start(1000);
-  rec.timer = setInterval(() => recTick(rec), 50);
-  S.rec = rec;
+  // пока спрашивали микрофон, открыли другой чат или закрыли окно — записывать некуда
+  if (S.cur !== cid || window.dvShown === false) { stream.getTracks().forEach((t) => t.stop()); return; }
+  // Opus в WebM — то, что Chromium пишет всегда и что сервер перекладывает в Ogg; Ogg от окна — запасной путь
+  const mime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
+  let ctx = null;
+  try {
+    const recorder = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 48000 } : undefined);
+    ctx = new AudioContext();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    ctx.createMediaStreamSource(stream).connect(analyser);
+    const rec = { cid, reply, stream, recorder, chunks: [], mime: recorder.mimeType || mime, t0: performance.now(), levels: [],
+      ctx, analyser, buf: new Float32Array(analyser.fftSize), stopped: false, limit: false };
+    recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size) rec.chunks.push(ev.data); };
+    recorder.start(1000);
+    rec.timer = setInterval(() => recTick(rec), 50);
+    S.rec = rec;
+  } catch (e) { // не запустилось — микрофон не держим
+    stream.getTracks().forEach((t) => t.stop());
+    ctx?.close().catch(() => {});
+    toast(micError(e), 'err');
+    return;
+  }
   renderRecBar();
 }
 
@@ -1720,11 +1817,17 @@ const recSecs = (rec) => ((rec.stopAt || performance.now()) - rec.t0) / 1000;
 
 function recTick(rec) {
   if (rec !== S.rec || rec.stopped) return;
+  // Запись не видно: окно закрыли (оно лишь прячется у часов), ушли на другую страницу или закрыли чат —
+  // микрофон выключаем, запись выбрасываем. Тот же чат перезагружается (S.view ещё нет) — это не «ушли»
+  if (window.dvShown === false || S.cur !== rec.cid || (S.view && !$('#recbar'))) { cancelRecording(); return; }
   rec.analyser.getFloatTimeDomainData(rec.buf);
   let peak = 0;
   for (const v of rec.buf) { const a = Math.abs(v); if (a > peak) peak = a; }
   rec.levels.push(Math.min(1, peak));
-  if (recSecs(rec) >= REC_MAX) { rec.limit = true; stopRecorder(rec); }
+  if (recSecs(rec) >= REC_MAX) { // предел: микрофон выключается сразу, записанное ждёт ➤ или 🗑
+    rec.limit = true;
+    stopRecorder(rec).then(() => releaseRec(rec));
+  }
   updRecBar(rec);
 }
 
@@ -1742,6 +1845,8 @@ function stopRecorder(rec) {
 }
 
 function releaseRec(rec) {
+  if (rec.released) return;
+  rec.released = true;
   rec.stream.getTracks().forEach((t) => t.stop());
   rec.ctx.close().catch(() => {});
 }
@@ -1762,20 +1867,36 @@ async function sendRecording() {
   const rec = S.rec;
   if (!rec || rec.sending) return;
   rec.sending = true;
+  await stopRecorder(rec);
+  releaseRec(rec); // микрофон больше не нужен: записанное — в rec.chunks
+  if (S.rec !== rec) return; // пока запись останавливалась, её удалили
+  const secs = recSecs(rec);
+  if (secs < 1 || !rec.chunks.length) { S.rec = null; renderRecBar(); toast('Слишком короткое голосовое', 'err'); return; }
+  if (S.sendProgress[rec.cid]) { // в этот чат ещё уходят файлы — запись не выбрасываем, она ждёт ➤
+    rec.sending = false;
+    rec.note = 'Уйдут файлы — нажми ➤ ещё раз';
+    updRecBar(rec);
+    toast('Подожди: предыдущие файлы ещё отправляются. Голосовое сохранено — отправь его, когда они уйдут', 'err');
+    return;
+  }
   S.rec = null;
   renderRecBar();
-  await stopRecorder(rec);
-  releaseRec(rec);
-  const secs = recSecs(rec);
-  if (secs < 1 || !rec.chunks.length) { toast('Слишком короткое голосовое', 'err'); return; }
   const type = rec.mime || rec.chunks[0].type || 'audio/webm';
-  const blob = new Blob(rec.chunks, { type });
   try {
-    const up = await uploadBlob(rec.cid, blob, /ogg/i.test(type) ? 'voice.ogg' : 'voice.webm', type.split(';')[0]);
+    const up = await uploadBlob(rec.cid, new Blob(rec.chunks, { type }), /ogg/i.test(type) ? 'voice.ogg' : 'voice.webm', type.split(';')[0]);
     await api(`/api/chats/${enc(rec.cid)}/send_voice`, { id: up.id, levels: thinOut(rec.levels, 3000),
       dur: Math.round(secs * 100) / 100, reply_to: rec.reply });
   } catch (e) {
-    toast(e.message, 'err');
+    rec.sending = false;
+    // Не ушло (чат занят, нет связи с сервером…) — запись возвращается на место: ➤ отправит её снова, 🗑 удалит
+    if (!S.rec && S.cur === rec.cid) {
+      rec.note = 'Не ушло — ➤ отправит ещё раз';
+      S.rec = rec;
+      renderRecBar();
+      toast(e.message, 'err');
+    } else {
+      toast(`Голосовое не ушло: ${e.message}`, 'err');
+    }
   }
 }
 
@@ -1805,7 +1926,15 @@ Object.assign(ICON, {
   smile: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 14a4.2 4.2 0 0 0 7 0"/><path d="M9.3 9.6h.01M14.7 9.6h.01"/></svg>',
 });
 S.panel = null;                                           // открытая панель: {tab, set}
-S.panelData = { stickers: null, sets: {}, gifs: null, err: '' }; // загруженное из Telegram (до перезагрузки окна)
+// загруженное из Telegram (до перезагрузки окна): owner — чьё (id аккаунта), loading — что грузится сейчас
+const emptyPanelData = (owner = '') => ({ stickers: null, sets: {}, gifs: null, err: '', loading: {}, owner });
+S.panelData = emptyPanelData();
+
+// Стикеры и гифки у каждого аккаунта Telegram свои: вошёл другой — загруженное для прежнего не показываем
+function panelOwner() {
+  const me = String(S.state?.tg?.me?.id || '');
+  if (S.panelData.owner !== me) S.panelData = emptyPanelData(me);
+}
 
 function recentEmoji() { try { return JSON.parse(localStorage.getItem('yk-emoji-recent') || '[]').slice(0, 24); } catch (e) { return []; } }
 function rememberEmoji(e) {
@@ -1827,9 +1956,10 @@ function putEmoji(e) {
 }
 
 async function panelLoad(what, setId) {
+  panelOwner();
   const d = S.panelData, key = what + (setId || '');
-  if (d.loading === key) return;
-  d.loading = key;
+  if (d.loading[key]) return; // у каждого своё «грузится»: пока грузятся стикеры, вкладка GIF грузит своё
+  d.loading[key] = true;
   d.err = '';
   try {
     if (what === 'stickers') d.stickers = await api('/api/stickers');
@@ -1838,7 +1968,7 @@ async function panelLoad(what, setId) {
   } catch (e) {
     d.err = e.message;
   } finally {
-    d.loading = '';
+    delete d.loading[key];
   }
   renderPanel();
 }
@@ -1874,6 +2004,7 @@ function renderPanel() {
   let el = $('#epanel');
   const p = S.panel;
   if (!p || !comp || !canSendHere()) { el?.remove(); return; }
+  panelOwner();
   const d = S.panelData;
   if (p.tab === 'stickers' && !d.stickers && !d.err) panelLoad('stickers');
   else if (p.tab === 'stickers' && d.stickers && !['recent', 'faved'].includes(p.set) && !d.sets[p.set] && !d.err) panelLoad('set', p.set);
@@ -1917,7 +2048,7 @@ function updRecBar(rec) {
   const w = $('#rec-wave');
   if (w) w.innerHTML = rec.levels.slice(-60).map((v) => `<i style="height:${Math.max(10, Math.round(v * 100))}%"></i>`).join('');
   const n = $('#rec-note');
-  if (n) n.textContent = rec.limit ? 'Не длиннее 30 минут — отправь или удали' : '';
+  if (n) n.textContent = rec.note || (rec.limit ? 'Не длиннее 30 минут — отправь или удали' : '');
   $('#recbar')?.classList.toggle('stopped', rec.stopped);
 }
 
@@ -3001,7 +3132,7 @@ function renderCbar() {
       <button class="btn small ghost" data-act="shot">Отмена</button></div>`;
     return;
   }
-  let h = sendingHtml(S.sending[S.cur]);
+  let h = sendingHtml(S.sendProgress[S.cur]);
   if (S.schedOpen) {
     h += `<div class="cbar-row sched">${ICON.clock}<span>Отправить позже — текст из поля:</span>
       <button class="chip" data-act="sched-at" data-v="60">через час</button>
@@ -4384,8 +4515,10 @@ Object.assign(ACT, {
     const s = S.sendSheet;
     if (!s || s.busy) return;
     const x = s.items.find((i) => i.id === a.dataset.id);
-    if (x?.url) URL.revokeObjectURL(x.url);
-    s.items = s.items.filter((i) => i.id !== a.dataset.id);
+    if (!x) return;
+    if (x.url) URL.revokeObjectURL(x.url);
+    dropUploads(s, [x]); // уже загруженный (прошлая попытка) — стереть и на сервере
+    s.items = s.items.filter((i) => i !== x);
     if (s.items.length) renderSendSheet();
     else closeSendSheet();
   },
@@ -4560,8 +4693,9 @@ document.addEventListener('dragover', (e) => {
   if (d) { e.preventDefault(); d.classList.add('over'); }
 });
 document.addEventListener('dragleave', (e) => { e.target.closest?.('#drop')?.classList.remove('over'); });
-// Файл перетащили в окно (не в поле загрузки стиля): на открытый чат — отправить туда, иначе — проверить на вирусы
-const dropToChat = (e) => !!e.target.closest?.('#chat') && canSendHere();
+// Файл перетащили в окно (не в поле загрузки стиля): на открытый чат или на окно «Отправить N файлов» — отправить
+// туда (в окно — добавить к выбранным), иначе — проверить на вирусы
+const dropToChat = (e) => (!!e.target.closest?.('#chat') || (!!S.sendSheet && !!e.target.closest?.('#sendmodal'))) && canSendHere();
 document.addEventListener('dragover', (e) => {
   if (e.target.closest?.('#drop') || ![...(e.dataTransfer?.types || [])].includes('Files')) return;
   e.preventDefault();
@@ -4591,17 +4725,27 @@ document.addEventListener('input', (e) => {
 });
 setInterval(syncSendMic, 400); // поле меняют и подсказки, и отправка — проверяем и так
 window.addEventListener('beforeunload', () => { if (S.rec) releaseRec(S.rec); });
+// Поверх чата открыто что-то своё (проверка файла, профиль, настройки, лимиты, поиск в переписке) — Esc его
+const overlayOnTop = () => !!($('.setmodal:not(#sendmodal):not(.closing)') || S.limOpen || S.csearch || S.page === 'settings');
+const recBarShown = () => { const b = $('#recbar'); return !!(b && b.offsetParent !== null); };
+// Esc по порядку: окно «Отправить N файлов» → то, что поверх, закрывает себя само (обработчик ниже) → панель
+// эмодзи → запись голосового (только если её полоска на виду)
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && S.rec) { e.preventDefault(); e.stopPropagation(); cancelRecording(); return; }
-  if (e.key === 'Escape' && S.panel && !S.sendSheet) { e.preventDefault(); e.stopPropagation(); S.panel = null; renderPanel(); return; }
-  if (!S.sendSheet || !$('#sendmodal')) return;
-  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSendSheet(); }
-  else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.id === 'sheet-cap') {
+  if (e.key === 'Escape') {
+    if (S.sendSheet && $('#sendmodal')) { e.preventDefault(); e.stopPropagation(); closeSendSheet(); return; }
+    if (overlayOnTop()) return;
+    if (S.panel && $('#epanel')) { e.preventDefault(); e.stopPropagation(); S.panel = null; renderPanel(); return; }
+    if (S.rec && recBarShown()) { e.preventDefault(); e.stopPropagation(); cancelRecording(); }
+    return;
+  }
+  if (e.key === 'Enter' && S.sendSheet && $('#sendmodal') && !e.shiftKey && !e.isComposing && e.target.id === 'sheet-cap') {
     e.preventDefault(); e.stopPropagation(); sheetSend();
   }
 }, true);
 document.addEventListener('paste', (e) => {
   if (e.target.id !== 'compose') return;
+  // ячейки Excel, кусок страницы — это текст (картинка к нему — довесок): вставляем текст как обычно
+  if ((e.clipboardData?.getData('text/plain') || '').trim()) return;
   const files = [...(e.clipboardData?.files || [])];
   if (!files.length) return;
   e.preventDefault();
