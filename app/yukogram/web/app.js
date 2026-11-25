@@ -2887,6 +2887,7 @@ async function openProfile(pid) {
   const acts = [];
   if (p.kind === 'private') acts.push(`<button class="btn primary" data-act="prof-open" data-id="${esc(p.id)}">Написать</button>`);
   else acts.push(`<button class="btn primary" data-act="prof-open" data-id="${esc(p.id)}">Открыть</button>`);
+  if (p.kind === 'private' && !p.bot) acts.push(contactBtn(p));
   if (p.kind !== 'private' && !p.joined && !isChat) acts.push(`<button class="btn" data-act="join" data-id="${esc(p.id)}">${p.kind === 'channel' ? 'Подписаться' : 'Вступить'}</button>`);
   const ent = p.kind === 'private' ? (p.bot ? '' : entityOfChat({ id: p.id, kind: 'private' })) : p.kind === 'channel' ? entityOfChat({ id: p.id, kind: 'channel' }) : '';
   if (ent) acts.push(repBtns(ent, p.kind === 'private' ? 'user' : 'channel', p.name, repOf(ent)));
@@ -3254,7 +3255,7 @@ async function openChatMenu(cid, x, y, from) {
     return;
   }
   if (seq !== menuSeq || !$('#ctxmenu')) return;
-  S.menu = { cid, from, can: r.can || [], blocked: !!r.blocked, muteOpen: false, x, y, right: from === 'head' };
+  S.menu = { cid, from, can: r.can || [], blocked: !!r.blocked, contact: !!r.contact, muteOpen: false, x, y, right: from === 'head' };
   renderChatMenu();
 }
 function muteNote(c) {
@@ -3289,6 +3290,10 @@ function renderChatMenu(focusAct) {
       if (s.blocked) safe.push(doIt('Разблокировать', 'unblock'));
       else danger.push(doIt('Заблокировать', 'block', 'danger'));
     }
+  }
+  if (s.can.includes('block')) { // человек, не группа и не канал
+    if (s.contact) danger.push(item('Удалить из контактов', 'contact-del', `data-name="${esc(chatName(s.cid))}"`, '', 'danger'));
+    else safe.push(item('Добавить в контакты', 'contact-add', `data-name="${esc(chatName(s.cid))}"`));
   }
   m.innerHTML = safe.length + danger.length
     ? safe.join('') + (safe.length && danger.length ? '<hr class="ctx-sep">' : '') + danger.join('')
@@ -3518,7 +3523,8 @@ function contactRow(c) {
   const un = c.username ? `${st ? ' · ' : ''}@${esc(c.username)}` : '';
   return `<div class="citem ct-row" data-act="open-chat" data-id="${esc(c.id)}" role="button" tabindex="0">${avatar(c.name, c.id)}
     <div class="cbody"><div class="cline"><span class="cname">${esc(c.name)}</span></div>
-    <div class="cline"><span class="clast">${st}${un}</span></div></div></div>`;
+    <div class="cline"><span class="clast">${st}${un}</span></div></div>
+    <button class="iconbtn ct-more" data-act="contact-menu" data-id="${esc(c.id)}" title="Ещё" aria-label="Действия с контактом">${ICON.more}</button></div>`;
 }
 
 function renderContactList() {
@@ -3557,7 +3563,8 @@ async function loadContacts() {
 function renderContactsPage() {
   $('#main').innerHTML = `<div class="page" id="ct-page"><div class="page-in contacts-page">
     <div class="ct-head"><a class="iconbtn ct-back" href="#chats" aria-label="К чатам">${ICON.back}</a>
-      <h1 class="ptitle">Контакты</h1><span class="ct-count" id="ct-count"></span><span class="spacer"></span></div>
+      <h1 class="ptitle">Контакты</h1><span class="ct-count" id="ct-count"></span><span class="spacer"></span>
+      <button class="btn primary" data-act="contact-new">${ICON.plus}<span>Добавить контакт</span></button></div>
     <p class="psub">Люди из твоих контактов Telegram. Нажми — откроется переписка, даже если вы ещё не писали друг другу.</p>
     <label class="search ct-search">${ICON.search}<input id="ct-q" type="search" placeholder="Поиск по имени, @имени или номеру" value="${esc(S.contactsQ)}" autocomplete="off"></label>
     <div class="ct-list" id="ct-list"></div></div></div>`;
@@ -3570,6 +3577,157 @@ document.addEventListener('input', (e) => {
   S.contactsQ = e.target.value;
   renderContactList();
 });
+
+// Действия с контактом: меню, окно «имя и фамилия», удаление
+const splitName = (name) => {
+  const t = String(name ?? '').trim(), i = t.search(/\s/);
+  return i < 0 ? [t, ''] : [t.slice(0, i), t.slice(i).trim()];
+};
+
+function openContactMenu(id, x, y, alignRight = false) {
+  id = String(id);
+  if (!x && !y) { // вызвали клавишей — под строкой
+    const el = $(`#ct-list .ct-row[data-id="${CSS.escape(id)}"]`);
+    if (el) { const r = el.getBoundingClientRect(); x = r.left + 24; y = r.bottom; }
+  }
+  const c = (S.contacts || []).find((k) => k.id === id);
+  const name = c ? c.name : chatName(id);
+  const it = (text, act, cls = '') => `<button class="ctx-item ${cls}" role="menuitem" data-act="${act}" data-id="${esc(id)}" data-name="${esc(name)}">${esc(text)}</button>`;
+  popMenu(x, y, it('Написать', 'contact-write') + it('Переименовать', 'contact-edit') + '<hr class="ctx-sep">' + it('Удалить из контактов', 'contact-del', 'danger'), alignRight);
+}
+document.addEventListener('contextmenu', (e) => {
+  const el = e.target.closest?.('#ct-list .ct-row');
+  if (!el) return;
+  e.preventDefault();
+  openContactMenu(el.dataset.id, e.clientX, e.clientY);
+});
+document.addEventListener('scroll', (e) => { if (e.target?.id === 'ct-page' && $('#ctxmenu')) closeMenu(); }, true);
+
+const CT_MODES = {
+  new: { title: 'Новый контакт', ok: 'Добавить', help: 'Человек появится в контактах, если у него есть Telegram и он не запретил находить себя по номеру.' },
+  edit: { title: 'Переименовать контакт', ok: 'Сохранить', help: 'Это имя видишь только ты.' },
+  add: { title: 'Добавить в контакты', ok: 'Добавить', help: 'Это имя видишь только ты. Свой номер этому человеку Yukogram не открывает.' },
+};
+function openContactForm(mode, data = {}) {
+  let first = data.first, last = data.last;
+  if (first == null && last == null) [first, last] = splitName(data.name);
+  S.ctForm = { mode, id: data.id ? String(data.id) : '', name: data.name || '', phone: '', first: first || '', last: last || '', busy: false, err: '' };
+  renderContactForm();
+}
+function renderContactForm() {
+  const f = S.ctForm;
+  if (!f) return;
+  const t = CT_MODES[f.mode], m = modalHost('contactmodal', 'contactmodal');
+  m.innerHTML = `<div class="sm-back" data-act="ct-close"></div>
+    <div class="sm-panel ct-panel" role="dialog" aria-label="${esc(t.title)}">
+      <header class="sm-head"><b>${esc(t.title)}</b><span class="spacer"></span>
+        <button class="iconbtn" data-act="ct-close" aria-label="Закрыть">${ICON.close}</button></header>
+      <div class="sheet-body ct-fields">
+        ${f.mode === 'new' ? `<input class="inp" id="ct-phone" type="tel" placeholder="+972 50 123 4567" aria-label="Номер телефона, с кодом страны" autocomplete="off" value="${esc(f.phone)}">` : ''}
+        <input class="inp" id="ct-first" maxlength="64" placeholder="Имя" aria-label="Имя" autocomplete="off" value="${esc(f.first)}">
+        <input class="inp" id="ct-last" maxlength="64" placeholder="Фамилия (необязательно)" aria-label="Фамилия" autocomplete="off" value="${esc(f.last)}">
+        <p class="help">${esc(t.help)}</p>
+        <p class="ct-err" id="ct-err" role="alert">${esc(f.err)}</p>
+      </div>
+      <footer class="sheet-foot"><span class="spacer"></span>
+        <button class="btn ghost" data-act="ct-close">Отмена</button>
+        <button class="btn primary" id="ct-submit" data-act="ct-submit" disabled>${esc(t.ok)}</button></footer>
+    </div>`;
+  syncContactForm();
+  (f.mode === 'new' ? $('#ct-phone') : $('#ct-first'))?.focus();
+}
+function contactFormReady() {
+  const f = S.ctForm;
+  return !!(f && !f.busy && f.first.trim() && (f.mode !== 'new' || f.phone.replace(/\D/g, '').length >= 7));
+}
+function syncContactForm() {
+  const f = S.ctForm;
+  if (!f) return;
+  const b = $('#ct-submit'), e = $('#ct-err');
+  if (b) { b.disabled = !contactFormReady(); b.textContent = f.busy ? 'Сохраняю…' : CT_MODES[f.mode].ok; }
+  if (e) e.textContent = f.err;
+}
+function closeContactForm() {
+  S.ctForm = null;
+  closeModal($('#contactmodal'));
+}
+async function contactFormSubmit() {
+  const f = S.ctForm;
+  if (!f || !contactFormReady()) return;
+  f.busy = true;
+  f.err = '';
+  syncContactForm();
+  try {
+    const body = { first_name: f.first.trim(), last_name: f.last.trim() };
+    const r = f.mode === 'new'
+      ? await api('/api/contacts/add', { ...body, phone: f.phone.trim() })
+      : await api(`/api/contacts/${enc(f.id)}/save`, body);
+    const c = r.contact;
+    if (S.ctForm === f) closeContactForm();
+    contactChanged(c.id, c, c.name);
+    toast(f.mode === 'edit' ? 'Сохранено' : `${c.name} — в контактах`);
+  } catch (e) {
+    f.busy = false;
+    f.err = e.message;
+    if (S.ctForm === f) syncContactForm();
+  }
+}
+document.addEventListener('input', (e) => {
+  const f = S.ctForm, id = e.target.id;
+  if (!f || !['ct-phone', 'ct-first', 'ct-last'].includes(id)) return;
+  f[{ 'ct-phone': 'phone', 'ct-first': 'first', 'ct-last': 'last' }[id]] = e.target.value;
+  f.err = '';
+  syncContactForm();
+});
+document.addEventListener('keydown', (e) => {
+  if (!S.ctForm || !$('#contactmodal:not(.closing)')) return;
+  if (e.key === 'Escape') {
+    if ($('#dgrmodal') || $('#ctxmenu')) return; // их закроет общий обработчик
+    e.preventDefault(); e.stopImmediatePropagation(); closeContactForm();
+  } else if (e.key === 'Enter' && !e.isComposing && ['ct-phone', 'ct-first', 'ct-last'].includes(e.target.id)) {
+    e.preventDefault();
+    if (contactFormReady()) contactFormSubmit();
+  }
+});
+
+async function contactDelete(id, name) {
+  id = String(id);
+  const a = await askDanger({ title: `Удалить «${name}» из контактов?`, check: '', ok: 'Удалить',
+    text: 'Переписка останется. В чатах будет видно имя, которое человек сам указал в Telegram, а его номер пропадёт, если он его скрывает.' });
+  if (!a) return;
+  const r = await run(() => api(`/api/contacts/${enc(id)}/delete`, {}));
+  if (r == null) return;
+  contactChanged(id, null, r.name);
+  toast(`${r.name} больше не в контактах`);
+}
+// contact — объект из ответа или null (удалён); name — как человек теперь называется в чатах
+function contactChanged(id, contact, name) {
+  id = String(id);
+  if (S.contacts) {
+    const i = S.contacts.findIndex((k) => k.id === id);
+    if (!contact) { if (i >= 0) S.contacts.splice(i, 1); }
+    else if (i >= 0) S.contacts[i] = contact;
+    else S.contacts.unshift(contact);
+  }
+  const c = chatOf(id);
+  if (c) { c.contact = !!contact; if (name) c.name = name; }
+  if (S.view && S.view.chat.id === id) {
+    if (name) S.view.chat.name = name;
+    renderChatHead();
+  }
+  renderContactList();
+  renderChatList();
+  renderNav();
+  if ($('#profmodal [data-act="prof-open"]')?.dataset.id === id) openProfile(id);
+  scheduleReloadChats();
+}
+function contactBtn(p) {
+  if (String(p.id) === '777000') return '';
+  const at = `data-id="${esc(p.id)}" data-name="${esc(p.name)}"`;
+  return p.contact
+    ? `<button class="btn danger-text" data-act="contact-del" ${at}>Удалить из контактов</button>`
+    : `<button class="btn" data-act="contact-add" ${at}>Добавить в контакты</button>`;
+}
 
 // ------------------------------------------------------------------ собеседник
 
@@ -5626,6 +5784,22 @@ Object.assign(ACT, {
   'new-chat': (a) => { closeMenu(); openNewChat(a.dataset.v === 'channel' ? 'channel' : 'group'); },
   'new-close': () => closeNewChat(),
   'new-create': () => newChatCreate(),
+});
+// Контакты и свой профиль
+Object.assign(ACT, {
+  'contact-menu': (a) => { const r = a.getBoundingClientRect(); openContactMenu(a.dataset.id, r.right, r.bottom + 4, true); },
+  'contact-write': (a) => { closeMenu(); openChat(a.dataset.id); },
+  'contact-edit': (a) => {
+    closeMenu();
+    const id = a.dataset.id, c = (S.contacts || []).find((k) => k.id === id);
+    const name = a.dataset.name || chatName(id);
+    openContactForm('edit', c ? { id, name, first: c.first_name, last: c.last_name } : { id, name });
+  },
+  'contact-del': (a) => { closeMenu(); contactDelete(a.dataset.id, a.dataset.name || chatName(a.dataset.id)); },
+  'contact-add': (a) => { closeMenu(); openContactForm('add', { id: a.dataset.id, name: a.dataset.name || chatName(a.dataset.id) }); },
+  'contact-new': () => openContactForm('new'),
+  'ct-close': () => closeContactForm(),
+  'ct-submit': () => contactFormSubmit(),
 });
 // Панель закрывается щелчком мимо (поле ввода — не мимо: можно печатать и вставлять эмодзи) и по Esc
 document.addEventListener('click', (e) => {
