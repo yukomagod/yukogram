@@ -1727,6 +1727,8 @@ class TG:
             full = await self._guard(self.client(functions.users.GetFullUserRequest(await self._peer(cid))))
         except (errors.FloodWaitError, errors.RPCError) as e:
             log.warning("Не получилось узнать, заблокирован ли чат: %s", type(e).__name__)
+            if isinstance(e, errors.FloodWaitError):  # долгое ожидание — не спрашиваем заново, пока оно не кончится
+                self._blocked[cid] = (time.monotonic() + e.seconds - 300, False)
             return False
         self._blocked[cid] = (time.monotonic(), bool(full.full_user.blocked))
         return self._blocked[cid][1]
@@ -1744,7 +1746,10 @@ class TG:
             r = await self._guard(self.client(functions.messages.GetDialogFiltersRequest()))
         except (errors.FloodWaitError, errors.RPCError) as e:
             log.warning("Не получилось прочитать папки Telegram: %s", type(e).__name__)
-            return copy.deepcopy(cache[1]) if cache else []
+            old = cache[1] if cache else []
+            if isinstance(e, errors.FloodWaitError):  # долгое ожидание — не спрашиваем заново, пока оно не кончится
+                self._folders_cache = (time.monotonic() + e.seconds - 300, old)
+            return copy.deepcopy(old)
         rules = [x for x in (folder_rule(f) for f in getattr(r, "filters", r) or []) if x]
         self._folders_cache = (time.monotonic(), rules)
         return copy.deepcopy(rules)

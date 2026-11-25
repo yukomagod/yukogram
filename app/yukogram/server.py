@@ -175,7 +175,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         return engine.tg.status()
 
     async def chats(request, body):
-        return {"chats": await engine.chats_list()}
+        return {"chats": await engine.chats_list(), "folders": await engine.tg_folders()}
 
     async def chat_view(request, body):
         return await engine.chat_view(cid(request))
@@ -273,6 +273,18 @@ def create_app(engine: Engine, port: int) -> Starlette:
         if not data:
             return Response(status_code=404)
         return Response(data, media_type="audio/ogg", headers={"Cache-Control": "private, max-age=3600"})
+
+    async def chat_menu(request, body):
+        return await engine.chat_menu(cid(request))
+
+    async def chat_do(request, body):
+        return await engine.chat_do(cid(request), str(body.get("do", "")), body.get("seconds"),
+                                    body.get("both") is True)
+
+    async def new_chat(request, body):
+        members = body.get("members")
+        return await engine.create_chat(str(body.get("kind", "")), str(body.get("title", "")),
+                                        str(body.get("about", "")), members if isinstance(members, list) else [])
 
     async def chat_dismiss(request, body):
         engine.dismiss(cid(request))
@@ -703,6 +715,9 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/gifs", gifs_get),
         Route("/api/thumb/{doc}", thumb_get),
         Route("/api/voice/{cid}/{mid:int}", voice_get),
+        r("/api/chats/{cid}/menu", chat_menu),
+        r("/api/chats/{cid}/do", chat_do, P),
+        r("/api/new_chat", new_chat, P),
         r("/api/chats/{cid}/dismiss", chat_dismiss, P),
         r("/api/chats/{cid}/read", chat_read, P),
         r("/api/chats/{cid}/translate", chat_translate, P),
