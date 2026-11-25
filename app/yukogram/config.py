@@ -188,6 +188,7 @@ DEFAULTS: dict = {
     "ui_media": True,           # фото, стикеры и обложки видео прямо в чате (картинками)
     "ui_scale": 100,            # масштаб интерфейса, %
     "ui_rail": True,            # папки слева
+    "ui_motion": "full",        # анимации: full — все | light — лёгкие | off — без анимаций
     "ui_enter": "suggest",      # Enter в поле: suggest — Yukogram сформулирует | send — отправить как есть
     # Как Premium, только локально
     "ghost": False,             # режим призрака
@@ -252,6 +253,7 @@ CHOICES = {
     "ui_wall": ("doodle", "dawn", "sea", "mint", "sunset", "solid", "image", "none"),
     "ui_bubble": ("tint", "green", "solid"),
     "ui_enter": ("suggest", "send"),
+    "ui_motion": ("full", "light", "off"),
     "msg_notify": ("off", "smart", "all"),
     "keep_awake": ("auto", "always", "off"),
 }

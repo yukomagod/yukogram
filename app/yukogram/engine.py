@@ -21,7 +21,8 @@ from .promises import Promises, detect as promise_detect
 from . import reacts
 from . import power
 from .brain import Brain, format_history, neutral, query_from, sandbox_history
-from .config import DATA_DIR, Chats, Journal, Settings, Tones, Usage, UserError
+from .config import DATA_DIR, Chats, Journal, Settings, Tones, Usage, UserError, data_path
+from .limits import Limits, fetch_balance
 from .media import Media
 from .people import RECENT_LIMIT, People, user_id
 from .style import StyleModel, msg_text, their_quotes
@@ -252,6 +253,15 @@ class Engine:
         self._tg_state = ""
         self.learning: dict | None = None
         self.cc: dict = {"found": None, "logged_in": None, "path": "", "method": "", "account": ""}
+        # Сколько осталось лимитов ИИ: подписка Claude сообщает это с каждым ответом, API — в заголовках
+        self.limits = Limits(data_path("limits.json"))
+        claude_code.on_limits = self.limits.claude_code
+        llm.on_headers = self.limits.headers
+        try:  # о новых лимитах интерфейс узнаёт сразу (их сообщают из потоков, где работает ИИ)
+            loop = asyncio.get_running_loop()
+            self.limits.listener = lambda: loop.call_soon_threadsafe(self._emit_limits)
+        except RuntimeError:
+            pass  # движок создают вне цикла событий — слушатель поставит start()
         self._person_locks: dict[str, asyncio.Lock] = {}
         self.autostart: dict = {"available": False, "reason": "", "mode": "off", "other": False}
         self.migrated = None if demo else migrate.load_info(DATA_DIR)
@@ -265,6 +275,10 @@ class Engine:
     # ------------------------------------------------------------------ запуск
 
     async def start(self) -> None:
+        loop = asyncio.get_running_loop()
+        self.limits.listener = lambda: loop.call_soon_threadsafe(self._emit_limits)  # зовут из потоков ИИ
+        if self.demo:
+            self._demo_limits()
         self._spawn(self.tg.start())
         self._spawn(self.refresh_cc())
         self._spawn(self._autostart_refresh())
@@ -479,6 +493,7 @@ class Engine:
             "migrated": self._migrated_public(),
             "promises": self.promises_summary(),
             "awake": self._awake,
+            "limits": self.limits_public(),
         }
 
     def _media_state(self) -> dict:
@@ -511,6 +526,61 @@ class Engine:
             ready, model = llm.is_configured(self.settings), self.settings["model"]
         down = self._ai_down if self._ai_down and self._ai_down["until"] > time.time() else None
         return {"ready": ready or self.demo, "provider": prov, "model": model, "cc": self.cc, "down": down}
+
+    # ------------------------------------------------------------------ лимиты ИИ
+
+    def limits_public(self) -> dict:
+        snap = self.limits.snapshot(self.settings)
+        if snap["kind"] == "api":
+            snap["spent"] = self.usage.summary()
+        snap["calls_today"] = self.usage.calls_today()
+        snap["daily_max"] = self.settings["daily_max_calls"]
+        return snap
+
+    def _emit_limits(self) -> None:
+        self.bus.emit("limits", limits=self.limits_public())
+
+    async def limits_refresh(self) -> dict:
+        """Раздел «Лимиты» открыли: у OpenRouter и DeepSeek спрашиваем остаток на счету (не чаще раза в 5 минут)."""
+        s = self.settings
+        if s["llm_provider"] == "openai" and s["openai_key"] and self.limits.balance_due("openai"):
+            got = await asyncio.to_thread(fetch_balance, s["openai_base"] or "", s["openai_key"])
+            if got:
+                self.limits.set_balance("openai", *got)
+        return self.limits_public()
+
+    async def limits_probe(self) -> dict:
+        """Кнопка «Проверить сейчас»: крошечный запрос к ИИ — с ним приходят свежие лимиты."""
+        if self.demo:
+            self._demo_limits(step=True)
+            return self.limits_public()
+        try:
+            await llm.probe_limits(self.settings)
+        except llm.LLMError as e:
+            raise UserError(str(e))
+        return await self.limits_refresh()
+
+    def _demo_limits(self, step: bool = False) -> None:
+        """Демо: правдоподобные лимиты подписки, чтобы было что показать (step — будто прошёл ещё один ответ)."""
+        now = time.time()
+        five = int(now - now % 3600 + 2 * 3600 + 1800)
+        week = int(now - now % 3600 + 4 * 86400 + 7 * 3600)
+        wins = (self.limits.data.get("claude_code") or {}).get("windows") or {}
+        if step and "five_hour" in wins:
+            u5, n = wins["five_hour"]["used"], 1
+            u7 = (wins.get("seven_day") or {}).get("used", 0.17)
+            five = int(wins["five_hour"].get("resets") or five)
+            week = int((wins.get("seven_day") or {}).get("resets") or week)
+        else:
+            self.limits.data.pop("claude_code", None)
+            u5, u7, n = 0.31, 0.17, 8
+        for _ in range(n):
+            u5, u7 = min(1.0, u5 + 0.009), min(1.0, u7 + 0.002)
+            self.limits.claude_code({
+                "status": "allowed_warning" if u5 >= 0.9 else "allowed", "rateLimitType": "five_hour",
+                "resetsAt": five, "utilization": u5,
+                "unifiedWindows": {"five_hour": {"utilization": round(u5, 3), "resetsAt": five},
+                                   "seven_day": {"utilization": round(u7, 3), "resetsAt": week}}}, now=now)
 
     def _emit_state(self) -> None:
         self.bus.emit("state", state=self.state())

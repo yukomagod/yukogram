@@ -1851,5 +1851,221 @@ class TelegramSession(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(tg.auth_dead(self.errors.AuthKeyDuplicatedError(request=None)))
 
 
+RATE_EVENT = {"type": "rate_limit_event", "rate_limit_info": {
+    "status": "allowed", "resetsAt": 1796144400, "rateLimitType": "seven_day", "overageStatus": "rejected",
+    "overageDisabledReason": "out_of_credits", "isUsingOverage": False,
+    "unifiedWindows": {"seven_day": {"utilization": 0.18, "resetsAt": 1796144400}}}, "uuid": "u", "session_id": "s"}
+
+FAKE_CLAUDE_LIMITS = """import json, sys
+msg = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
+print(json.dumps({"type": "system", "subtype": "init"}))
+print(%r)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ок", "usage": {}}))
+""" % json.dumps(RATE_EVENT, ensure_ascii=True)
+
+
+class AiLimits(unittest.TestCase):
+    """Сколько осталось лимитов ИИ: подписка Claude, Claude API, свои сервисы."""
+
+    def setUp(self) -> None:
+        from yukogram import limits
+        self.lim = limits
+        self.dir = Path(tempfile.mkdtemp(prefix="yukogram-limits-"))
+        self.store = limits.Limits(self.dir / "limits.json")
+
+    def tearDown(self) -> None:
+        claude_code.on_limits = None
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def info(self, five: float, week: float, resets5: int, resets7: int, status: str = "allowed") -> dict:
+        return {"status": status, "rateLimitType": "five_hour", "resetsAt": resets5, "utilization": five,
+                "unifiedWindows": {"five_hour": {"utilization": five, "resetsAt": resets5},
+                                   "seven_day": {"utilization": week, "resetsAt": resets7}}}
+
+    def test_stream_event_is_found(self) -> None:
+        out = "\n".join([json.dumps({"type": "system", "subtype": "init"}), json.dumps(RATE_EVENT),
+                         json.dumps({"type": "result", "subtype": "success", "result": "ок"})])
+        info = claude_code.parse_rate_limit(out)
+        self.assertEqual(info["unifiedWindows"]["seven_day"]["utilization"], 0.18)
+        self.assertIsNone(claude_code.parse_rate_limit('{"type": "result"}'))
+
+    def test_claude_code_reports_limits_with_every_answer(self) -> None:
+        script = self.dir / "fake_claude.py"
+        script.write_text(FAKE_CLAUDE_LIMITS, encoding="utf-8")
+        if os.name == "nt":
+            binary = self.dir / "claude.cmd"
+            binary.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+        else:
+            binary = self.dir / "claude"
+            binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+            binary.chmod(0o755)
+        got = []
+        claude_code.on_limits = got.append
+        text, _, _ = claude_code.complete_sync(str(binary), self.dir / "work", "система", "привет", "haiku", None, 30)
+        self.assertEqual(text, "ок")
+        self.assertEqual(got[0]["rateLimitType"], "seven_day")
+
+    def test_windows_estimate_and_snapshot(self) -> None:
+        now = 1_800_000_000
+        for k in range(11):  # 11 ответов: 5-часовое окно выросло с 30% до 40%
+            self.store.claude_code(self.info(0.30 + k * 0.01, 0.10 + k * 0.002, now + 7200, now + 86400 * 3), now=now)
+        snap = self.store.snapshot({"llm_provider": "claude_code", "openai_base": ""}, now=now)
+        self.assertEqual(snap["kind"], "subscription")
+        self.assertEqual([w["id"] for w in snap["windows"]], ["five_hour", "seven_day"])
+        five = snap["windows"][0]
+        self.assertAlmostEqual(five["used"], 0.40)
+        self.assertEqual(five["replies_left"], 60)  # (1 − 0,40) / 0,01 на ответ
+        self.assertEqual(snap["main"], "five_hour")
+        self.assertEqual(snap["replies_left"], 60)
+        self.assertTrue((self.dir / "limits.json").exists(), "последние лимиты сохраняются на диск")
+        again = self.lim.Limits(self.dir / "limits.json").snapshot({"llm_provider": "claude_code", "openai_base": ""},
+                                                                   now=now)
+        self.assertEqual(again["windows"][0]["replies_left"], 60)
+
+    def test_new_window_restarts_estimate_and_old_reset_is_full(self) -> None:
+        now = 1_800_000_000
+        for k in range(6):
+            self.store.claude_code(self.info(0.50 + k * 0.02, 0.2, now + 600, now + 86400), now=now)
+        self.store.claude_code(self.info(0.01, 0.2, now + 18000, now + 86400), now=now + 700)  # окно обнулилось
+        pts = self.store.data["claude_code"]["est"]["five_hour"]["points"]
+        self.assertEqual(len(pts), 1)
+        snap = self.store.snapshot({"llm_provider": "claude_code", "openai_base": ""}, now=now + 700)
+        self.assertIsNone(snap["windows"][0]["replies_left"])  # по одному замеру не гадаем
+        # окно обнулилось, а свежих данных нет — показываем полный запас
+        later = self.store.snapshot({"llm_provider": "claude_code", "openai_base": ""}, now=now + 18001)
+        self.assertEqual(later["windows"][0]["used"], 0.0)
+
+    def test_rejected_until_reset(self) -> None:
+        now = 1_800_000_000
+        self.store.claude_code({**self.info(1.0, 0.5, now + 300, now + 86400, "rejected"), "resetsAt": now + 300}, now=now)
+        snap = self.store.snapshot({"llm_provider": "claude_code", "openai_base": ""}, now=now)
+        self.assertEqual(snap["status"], "rejected")
+        snap = self.store.snapshot({"llm_provider": "claude_code", "openai_base": ""}, now=now + 301)
+        self.assertEqual(snap["status"], "allowed")
+
+    def test_api_headers(self) -> None:
+        now = 1_800_000_000
+        self.store.headers("anthropic", {
+            "anthropic-ratelimit-requests-limit": "50", "anthropic-ratelimit-requests-remaining": "49",
+            "anthropic-ratelimit-requests-reset": "2027-01-15T08:00:30Z",
+            "anthropic-ratelimit-input-tokens-limit": "40000", "anthropic-ratelimit-input-tokens-remaining": "38000"},
+            now=now)
+        self.store.headers("openai", {"x-ratelimit-limit-requests": "60", "x-ratelimit-remaining-requests": "12",
+                                      "x-ratelimit-reset-requests": "6m0s"}, now=now)
+        a = self.store.snapshot({"llm_provider": "anthropic", "openai_base": ""}, now=now)
+        self.assertEqual([(c["id"], c["left"], c["limit"]) for c in a["counters"]],
+                         [("requests", 49, 50), ("input-tokens", 38000, 40000)])
+        o = self.store.snapshot({"llm_provider": "openai", "openai_base": "https://api.groq.com/openai/v1"}, now=now)
+        self.assertEqual(o["counters"][0]["resets"], now + 360)
+        self.assertEqual(self.lim.parse_duration("1h2m3.5s"), 3723.5)
+        self.assertEqual(self.lim.parse_duration("20ms"), 0.02)
+        self.store.headers("openai", {"content-type": "application/json"}, now=now)  # без лимитов — ничего не ломается
+
+    def test_local_model_has_no_limits(self) -> None:
+        snap = self.store.snapshot({"llm_provider": "openai", "openai_base": "http://localhost:11434/v1"})
+        self.assertEqual(snap["kind"], "local")
+
+
+class EngineLimits(EngineCase):
+    async def test_limits_reach_the_interface(self) -> None:
+        self.assertIn("limits", self.engine.state())
+        self.engine.limits.claude_code({"status": "allowed", "rateLimitType": "five_hour",
+                                        "resetsAt": int(time.time()) + 3600, "utilization": 0.25})
+        ev = None
+        for _ in range(50):
+            await asyncio.sleep(0.02)
+            while not self.q.empty():
+                e = self.q.get_nowait()
+                if e["type"] == "limits":
+                    ev = e
+            if ev:
+                break
+        self.assertIsNotNone(ev, "интерфейс узнаёт о новых лимитах сразу")
+        self.engine.settings.update({"llm_provider": "claude_code"})
+        snap = self.engine.limits_public()
+        self.assertEqual(snap["windows"][0]["used"], 0.25)
+        probed = await self.engine.limits_probe()  # демо: «проверить сейчас» — как будто прошёл ещё ответ
+        self.assertEqual(probed["kind"], "subscription")
+
+
+class RenamedFromDvoinik(unittest.TestCase):
+    """Yukogram раньше назывался «Двойник»: всё старое продолжает работать."""
+
+    def test_old_env_names_still_work(self) -> None:
+        from unittest import mock
+        from yukogram import paths
+        with mock.patch.dict(os.environ, {"DVOINIK_EXE": "C:/Dvoinik.exe"}):
+            os.environ.pop("YUKOGRAM_EXE", None)
+            self.assertEqual(paths.env("EXE"), "C:/Dvoinik.exe")
+        with mock.patch.dict(os.environ, {"DVOINIK_EXE": "C:/Dvoinik.exe", "YUKOGRAM_EXE": "C:/Yukogram.exe"}):
+            self.assertEqual(paths.env("EXE"), "C:/Yukogram.exe")
+        self.assertEqual(paths.env("NO_SUCH_THING", "нет"), "нет")
+
+    @unittest.skipIf(sys.platform == "darwin", "на macOS папка — в домашней, её не подменить")
+    def test_old_folder_is_used_until_data_moves(self) -> None:
+        from unittest import mock
+        from yukogram import paths
+        root = Path(tempfile.mkdtemp(prefix="yukogram-base-"))
+        try:
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(root), "XDG_DATA_HOME": str(root)}):
+                self.assertEqual(paths.default_base(), paths.base_for("Yukogram"))
+                (paths.base_for("Dvoinik") / "data").mkdir(parents=True)
+                self.assertEqual(paths.default_base(), paths.base_for("Dvoinik"))
+                (paths.base_for("Yukogram") / "data").mkdir(parents=True)
+                self.assertEqual(paths.default_base(), paths.base_for("Yukogram"))
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_dpapi_salt_is_unchanged(self) -> None:
+        self.assertEqual(secure._ENTROPY, b"Dvoinik settings v1", "иначе сохранённые ключи не расшифруются")
+
+    def test_old_backup_file_opens(self) -> None:
+        import io
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("dvoinik-backup.json", json.dumps({"app": "dvoinik", "format": 1, "version": "1.24.0"}))
+            z.writestr("tones.json", "[]")
+        got = backup.read_archive(buf.getvalue())
+        self.assertEqual(got["version"], "1.24.0")
+        self.assertIn("tones.json", got["files"])
+        other = io.BytesIO()
+        with zipfile.ZipFile(other, "w") as z:
+            z.writestr("yukogram-backup.json", json.dumps({"app": "something-else", "format": 1}))
+            z.writestr("tones.json", "[]")
+        with self.assertRaises(config.UserError):
+            backup.read_archive(other.getvalue())
+
+    def test_ping_of_old_and_new_versions(self) -> None:
+        import http.server
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("yukogram_main", ROOT / "app" / "main.py")
+        main = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(main)
+        answers = {"/ping": b"dvoinik 1.24.0"}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                body = answers.get(self.path, b"?")
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            port = srv.server_address[1]
+            self.assertEqual(main.running_version(port), "1.24.0")
+            answers["/ping"] = b"yukogram 2.0.0"
+            self.assertEqual(main.running_version(port), "2.0.0")
+            answers["/ping"] = b"something else"
+            self.assertIsNone(main.running_version(port))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

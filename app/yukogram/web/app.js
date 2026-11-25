@@ -70,6 +70,7 @@ const ICON = {
   star: '<svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>',
   camera: '<svg viewBox="0 0 24 24"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.8l1.5-2h4.4l1.5 2h1.8A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.5"/></svg>',
   clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
+  gauge: '<svg viewBox="0 0 24 24"><path d="M4.2 17a8.5 8.5 0 1 1 15.6 0"/><path d="M12 13.6l3.6-4.4"/><circle cx="12" cy="14" r="1.4"/><path d="M7 17h10"/></svg>',
   chart: '<svg viewBox="0 0 24 24"><path d="M4 20V4M4 20h16"/><path d="M8 16v-4M12 16V8M16 16v-6"/></svg>',
   brief: '<svg viewBox="0 0 24 24"><path d="M5 6h14M5 10h14M5 14h9M5 18h6"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M14.5 3.5l6 6-3 1.5-3.5 3.5.5 4-2 1-3.5-3.5L5 20.5 3.5 19l4.5-4L4.5 11.5l1-2 4 .5L13 6.5z"/></svg>',
@@ -77,9 +78,7 @@ const ICON = {
   swords: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 17.5L3 6V3h3l11.5 11.5"/><path d="M13 19l6-6M16 16l4 4M19 21l2-2"/><path d="M14.5 6.5L18 3h3v3l-3.5 3.5M5 14l4 4M7 17l-3 3M3 19l2 2"/></svg>',
 };
 const isArgue = (toneId) => !!(S.state?.tones || []).find((t) => t.id === toneId && t.argue);
-const LOGO = `<svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
-  <path d="M12 8h13a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-1v4.5L19 24h-7a4 4 0 0 1-4-4v-8a4 4 0 0 1 4-4z" fill="none" stroke="var(--double)" stroke-width="2.2" stroke-dasharray="3.2 2.6"/>
-  <path d="M7 3h11a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4h-6l-5 4v-4a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4z" fill="var(--ink)"/></svg>`;
+const LOGO = '<img class="logo" src="/static/logo.svg" alt="" draggable="false">';
 
 const PAGES = [
   ['chats', 'Чаты', ICON.chat], ['sandbox', 'Проверка', ICON.check], ['style', 'Мой стиль', ICON.style],
@@ -181,6 +180,7 @@ function toast(text, kind = '', ms = 0) {
   el.textContent = text;
   $('#toasts').append(el);
   const life = ms || (kind === 'err' ? 6500 : 3800);
+  el.style.setProperty('--life', life + 'ms');
   setTimeout(() => el.classList.add('out'), life);
   setTimeout(() => el.remove(), life + 450);
 }
@@ -245,6 +245,13 @@ function onEvent(ev) {
       if (S.journal) { S.journal.unshift(ev.entry); if (S.page === 'journal') renderJournalList(); }
       break;
     case 'usage': if (S.state) { S.state.usage = ev.usage; renderTop(); } break;
+    case 'limits':
+      if (!S.state) break;
+      S.state.limits = ev.limits;
+      renderNav();
+      renderTop();
+      if (S.limOpen) renderLimits();
+      break;
     case 'style':
       S.style = ev.summary;
       S.people = null;
@@ -314,6 +321,7 @@ function applyTheme() {
   st.setProperty('--wall-color', s.ui_wall_color || '#c8d7c2');
   st.setProperty('--wall-img', s.ui_wall === 'image' ? `url("/api/ui/wall?token=${enc(TOKEN || '')}&v=${S.wallV}")` : 'none');
   root.classList.toggle('compact', !!s.ui_compact);
+  root.dataset.motion = s.ui_motion || 'full';
   const zoom = (s.ui_scale || 100) / 100;
   root.style.setProperty('--zoom', zoom);
   document.body.style.zoom = zoom === 1 ? '' : zoom;
@@ -346,11 +354,18 @@ function renderLogin() {
 // ------------------------------------------------------------------ каркас
 
 function route() {
+  const prevPage = S.page;
   const [page, sub] = (location.hash || '#chats').slice(1).split('/');
+  if (page === 'limits') {  // ссылка «Лимиты» из строки состояния — окно поверх того, что открыто
+    history.replaceState(null, '', S.behindHash || '#chats');
+    openLimits();
+    if (S.state && $('#main').firstElementChild) return;
+  }
   S.page = PAGES.some((p) => p[0] === page) ? page : 'chats';
   S.sub = sub || '';
   S.fresh = true;  // перешли по ссылке — страница открывается сначала (или на нужном разделе)
-  renderMain();
+  if (S.renderedPage && prevPage !== S.page && S.page !== 'settings' && prevPage !== 'settings') pageTransition(renderMain);
+  else renderMain();
 }
 
 // Страницу перерисовали без перехода (нажал переключатель, тему, цвет, пришло событие) — остаёмся на том же месте
@@ -408,7 +423,10 @@ function statusPills() {
   aiPill.push('#settings/ai');
   const stylePill = st.style.messages ? ['ok', `Стиль: ${fmtNum(st.style.messages)} ${plural(st.style.messages, 'сообщение', 'сообщения', 'сообщений')}`, '#style']
     : ['', 'Стиль не загружен', '#style'];
-  return [tgPill, aiPill, stylePill];
+  const L = st.limits, LM = limitsMain(L);
+  const limPill = L?.status === 'rejected' ? ['err', `Лимит Claude исчерпан — авто ждёт ${atWhen(L.resets || 0)}`, '#limits']
+    : LM && !LM.local && LM.left <= 0.1 ? ['warn', `Лимит ИИ: осталось ${pct(LM.left)}%`, '#limits'] : null;
+  return limPill ? [tgPill, aiPill, stylePill, limPill] : [tgPill, aiPill, stylePill];
 }
 
 function renderTop() {
@@ -445,9 +463,362 @@ function renderDrawer() {
       <button class="dr-item" data-act="toggle-set" data-k="ghost">${ICON.ghost}<span>Режим призрака</span><span class="mini-sw ${st.settings.ghost ? 'on' : ''}"></span></button>
       <button class="dr-item" data-act="toggle-set" data-k="streamer">${ICON.streamer}<span>Режим стримера</span><span class="mini-sw ${st.settings.streamer ? 'on' : ''}"></span></button>
       <button class="dr-item" data-act="read-all">${ICON.readall}<span>Прочитать все чаты</span></button>
+      <button class="dr-item" data-act="limits">${ICON.gauge}<span>Лимиты ИИ</span>${(() => { const M = limitsMain(st.limits); return M ? `<span class="dr-lim ${M.local ? 'ok' : limLevel(M.left)}">${M.local ? '∞' : pct(M.left) + '%'}</span>` : ''; })()}</button>
       <nav class="dr-menu">${items.map(([id, n, ic]) => `<a class="dr-item" href="#${id}" data-act="drawer-go">${ic}<span>${n}</span>${id === 'help' && fresh ? '<b class="nbadge new">новое</b>' : ''}${id === 'digest' && dueCount() ? `<b class="nbadge warn">${dueCount()}</b>` : ''}</a>`).join('')}</nav>
       <div class="dr-foot">Yukogram ${esc(st.version)}${st.ai.provider === 'claude_code' ? ' · по подписке Claude' : ' · ' + money(st.usage.today) + ' сегодня'}</div>
     </aside>`;
+}
+
+// ------------------------------------------------------------------ лимиты ИИ
+
+const LIM_OVERAGE = {
+  out_of_credits: 'кредиты на доплату закончились', overage_not_provisioned: 'доплата не подключена',
+  org_level_disabled: 'доплата выключена в организации', org_level_disabled_until: 'доплата выключена до сброса',
+  member_level_disabled: 'доплата выключена для тебя', seat_tier_level_disabled: 'на этом тарифе доплаты нет',
+  no_limits_configured: 'лимит доплаты не задан',
+};
+const LIM_PROV = { claude_code: 'Claude по подписке', anthropic: 'Claude API, по ключу', openai: 'Свой сервис ИИ' };
+const WAVE = 'M-120 0 Q-105 -7 -90 0 T-60 0 T-30 0 T0 0 T30 0 T60 0 T90 0 T120 0 T150 0 T180 0 T210 0 T240 0 V140 H-120 Z';
+let svgN = 0;
+const pct = (x) => Math.round(Math.max(0, Math.min(1, x)) * 100);
+const calm = () => document.documentElement.dataset.motion === 'off' || matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function fmtUntil(ts) {
+  let s = Math.max(0, Math.round(ts - Date.now() / 1000));
+  if (s < 60) return `${s} с`;
+  const d = Math.floor(s / 86400); s %= 86400;
+  const h = Math.floor(s / 3600); s %= 3600;
+  const m = Math.floor(s / 60);
+  if (d) return `${d} д ${h} ч`;
+  if (h) return `${h} ч ${m} мин`;
+  return `${m} мин`;
+}
+function atWhen(ts) {
+  const d = new Date(ts * 1000), now = new Date();
+  if (d.toDateString() === now.toDateString()) return 'в ' + hhmm(ts);
+  return d.toLocaleString('ru-RU', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+function ago(ts) {
+  const s = Date.now() / 1000 - ts;
+  if (s < 60) return 'только что';
+  if (s < 3600) return `${Math.floor(s / 60)} мин назад`;
+  if (s < 86400) return `${Math.floor(s / 3600)} ч назад`;
+  return fullTime(ts);
+}
+const curMoney = (v, cur) => {
+  try { return new Intl.NumberFormat('ru-RU', { style: 'currency', currency: cur || 'USD', maximumFractionDigits: 2 }).format(v); } catch (e) { return `${v.toFixed(2)} ${cur}`; }
+};
+
+// Главное: сколько осталось (доля) там, где сейчас тесней всего
+function limitsMain(L) {
+  if (!L) return null;
+  if (L.kind === 'local') return { local: true, left: 1 };
+  if (L.kind === 'subscription') {
+    const w = (L.windows || []).find((x) => x.id === L.main) || (L.windows || [])[0];
+    return w ? { left: 1 - Math.min(1, w.used), w } : null;
+  }
+  const cs = (L.counters || []).filter((c) => c.limit);
+  if (!cs.length) return null;
+  const c = cs.reduce((a, b) => (b.left / b.limit < a.left / a.limit ? b : a));
+  return { left: c.left / c.limit, counter: c };
+}
+const limLevel = (left) => (left <= 0.1 ? 'low' : left <= 0.3 ? 'mid' : 'ok');
+function limitsTip(L, M) {
+  if (!M) return 'Лимиты ИИ появятся после первого ответа';
+  if (M.local) return 'Модель на этом компьютере — без лимитов';
+  if (M.w) {
+    const est = M.w.many ? ' · хватит надолго' : M.w.replies_left != null ? ` · ≈ ${M.w.replies_left} ${plural(M.w.replies_left, 'ответ', 'ответа', 'ответов')}` : '';
+    return `Claude: осталось ${pct(M.left)}% (${M.w.name.toLowerCase()})${M.w.resets ? ` · обнулится через ${fmtUntil(M.w.resets)}` : ''}${est}`;
+  }
+  return `${M.counter.name}: осталось ${fmtNum(Math.round(M.counter.left))} из ${fmtNum(Math.round(M.counter.limit))}`;
+}
+
+function ringHtml(left, from, text) {
+  const id = 'lrg' + (++svgN);
+  return `<span class="lring ${limLevel(left)}" data-p="${left.toFixed(4)}" style="--p:${from.toFixed(4)}">
+    <svg viewBox="0 0 36 36" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" class="lr-a"/><stop offset="1" class="lr-b"/></linearGradient></defs>
+      <circle class="lr-track" cx="18" cy="18" r="15"/>
+      <circle class="lr-fill" cx="18" cy="18" r="15" pathLength="100" stroke="url(#${id})"/></svg>
+    <b ${text ? '' : `data-count="${pct(left)}"`}>${text || pct(from)}</b></span>`;
+}
+
+function liquidHtml(left, from) {
+  const n = ++svgN;
+  return `<div class="liquid ${limLevel(left)}" data-lv="${left.toFixed(4)}" style="--lv:${from.toFixed(4)}">
+    <svg viewBox="0 0 120 120" aria-hidden="true">
+      <defs><clipPath id="lqc${n}"><circle cx="60" cy="60" r="52"/></clipPath>
+        <linearGradient id="lqg${n}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="lq-a"/><stop offset="1" class="lq-b"/></linearGradient></defs>
+      <circle class="lq-ring" cx="60" cy="60" r="57" pathLength="100"/>
+      <circle class="lq-glass" cx="60" cy="60" r="52"/>
+      <g clip-path="url(#lqc${n})"><g class="lq-level">
+        <path class="lq-wave w2" d="${WAVE}"/>
+        <path class="lq-wave w1" d="${WAVE}" fill="url(#lqg${n})"/>
+        <circle class="lq-bub" cx="36" cy="64" r="2.4"/><circle class="lq-bub" cx="58" cy="82" r="1.7"/>
+        <circle class="lq-bub" cx="80" cy="70" r="2.9"/><circle class="lq-bub" cx="92" cy="92" r="1.5"/>
+      </g></g>
+      <ellipse class="lq-shine" cx="42" cy="30" rx="16" ry="7" transform="rotate(-28 42 30)"/>
+    </svg></div>`;
+}
+const INFINITY = `<svg class="lim-infsvg" viewBox="0 0 120 60" aria-hidden="true">
+  <path class="inf-track" d="M60 30 C75 6 106 6 106 30 C106 54 75 54 60 30 C45 6 14 6 14 30 C14 54 45 54 60 30 Z"/>
+  <path class="inf-run" pathLength="300" d="M60 30 C75 6 106 6 106 30 C106 54 75 54 60 30 C45 6 14 6 14 30 C14 54 45 54 60 30 Z"/></svg>`;
+
+function countUp(el, from, to, fmt = (v) => String(Math.round(v)), ms = 1200) {
+  if (calm() || from === to) { el.textContent = fmt(to); return; }
+  const t0 = performance.now();
+  const step = (t) => {
+    const k = Math.min(1, (t - t0) / ms), e = 1 - Math.pow(1 - k, 4);
+    el.textContent = fmt(from + (to - from) * e);
+    if (k < 1 && el.isConnected) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+// Кольца и «жидкость» рисуются со старым значением, а через кадр плавно перетекают к новому
+function animateLimits(root) {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    $$('.lring[data-p]', root).forEach((el) => {
+      const to = +el.dataset.p, from = parseFloat(el.style.getPropertyValue('--p')) || 0;
+      el.removeAttribute('data-p');
+      el.style.setProperty('--p', to);
+      if (Math.abs(to - from) > 0.004) { el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
+      const b = el.querySelector('b[data-count]');
+      if (b) countUp(b, Math.round(from * 100), +b.dataset.count);
+    });
+    $$('.liquid[data-lv]', root).forEach((el) => {
+      const to = +el.dataset.lv;
+      el.removeAttribute('data-lv');
+      el.style.setProperty('--lv', to);
+    });
+    $$('[data-count-from]', root).forEach((el) => {
+      const from = +el.dataset.countFrom, to = +el.dataset.countTo;
+      el.removeAttribute('data-count-from');
+      countUp(el, from, to);
+    });
+  }));
+}
+
+function limitsRail() {
+  const L = S.state?.limits, M = limitsMain(L);
+  const cls = L?.status === 'rejected' ? 'rejected' : (L?.status === 'allowed_warning' || (M && !M.local && M.left <= 0.1)) ? 'warning' : '';
+  let ring;
+  if (M?.local) ring = '<span class="lring local"><b>∞</b></span>';
+  else if (M) {
+    ring = ringHtml(M.left, S.limPrev ?? 0);
+    S.limPrev = M.left;
+  } else ring = '<span class="lring none"><b>—</b></span>';
+  return `<button class="rail-btn limits ${cls}" data-act="limits" title="${esc(limitsTip(L, M))}">${ring}<span>Лимиты</span></button>`;
+}
+
+async function openLimits() {
+  S.limOpen = true;
+  renderLimits();
+  try { const L = await api('/api/limits'); if (S.state) S.state.limits = L; } catch (e) { /* покажем то, что уже знаем */ }
+  if (S.limOpen) { renderLimits(); renderNav(); }
+}
+
+function limSubHtml(L) {
+  const wins = L.windows || [];
+  if (!wins.length) {
+    return `<div class="lim-empty"><div class="lim-orbit"><i></i><i></i><i></i>${LOGO}</div><b>Лимиты появятся после первого ответа</b>
+      <p class="muted">Claude Code сообщает их вместе с каждым ответом — отдельно ничего не тратится. Узнать прямо сейчас — кнопкой «Проверить».</p></div>`;
+  }
+  const banner = L.status === 'rejected'
+    ? `<div class="lim-banner err">${ICON.alarm}<div><b>Лимит исчерпан</b><span>Авто-ответы ждут — Claude снова ответит сам ${esc(atWhen(L.resets || 0))}.</span></div></div>`
+    : L.status === 'allowed_warning'
+      ? `<div class="lim-banner warn">${ICON.alarm}<div><b>Лимит скоро закончится</b><span>Yukogram отвечает, пока хватает. Важным людям лучше ответить самому.</span></div></div>` : '';
+  S.limPrevW = S.limPrevW || {};
+  const cards = wins.map((w, i) => {
+    const left = 1 - Math.min(1, w.used), from = S.limPrevW[w.id] ?? 0;
+    S.limPrevW[w.id] = left;
+    const est = w.many ? 'хватит надолго' : w.replies_left != null
+      ? `хватит примерно на ${fmtNum(w.replies_left)} ${plural(w.replies_left, 'ответ', 'ответа', 'ответов')}` : '';
+    return `<div class="lim-card ${limLevel(left)} ${w.id === L.main ? 'main' : ''}" style="--i:${i}">
+      ${liquidHtml(left, from)}
+      <div class="lim-info"><span class="lim-name">${esc(w.name)}${w.id === L.main ? '<em>сейчас главное</em>' : ''}</span>
+        <span class="lim-left"><b data-count-from="${pct(from)}" data-count-to="${pct(left)}">${pct(from)}</b>% осталось</span>
+        ${w.resets ? `<span class="muted">обнулится через <span class="lcount" data-ts="${w.resets}">${fmtUntil(w.resets)}</span>, ${esc(atWhen(w.resets))}</span>` : ''}
+        ${est ? `<span class="lim-est">${ICON.spark}${esc(est)}</span>` : ''}</div></div>`;
+  }).join('');
+  const ov = L.overage || {};
+  const ovText = ov.using ? 'Сейчас идёт доплата за сверхлимит.' : ov.status === 'rejected' && ov.reason
+    ? `Доплата за сверхлимит: ${LIM_OVERAGE[ov.reason] || 'недоступна'}. Когда лимит кончится — авто-ответы подождут сброса.` : '';
+  return banner + `<div class="lim-cards">${cards}</div>` + (ovText ? `<p class="lim-note muted">${esc(ovText)}</p>` : '');
+}
+
+function limApiHtml(L) {
+  const cs = L.counters || [];
+  const bars = cs.map((c, i) => {
+    const f = c.limit ? Math.max(0, Math.min(1, c.left / c.limit)) : 1;
+    return `<div class="lim-bar ${limLevel(f)}" style="--i:${i}"><div class="lb-top"><b>${esc(c.name)}</b>
+      <span>${fmtNum(Math.round(c.left))} из ${fmtNum(Math.round(c.limit))}</span></div>
+      <div class="lb-track"><i style="--w:${f.toFixed(4)}"></i></div>
+      ${c.resets ? `<span class="muted">снова полный запас через <span class="lcount" data-ts="${c.resets}">${fmtUntil(c.resets)}</span></span>` : ''}</div>`;
+  }).join('');
+  const b = L.balance;
+  const bal = b ? `<div class="lim-balance"><span class="muted">На счету сервиса</span><b>${esc(curMoney(b.left, b.currency))}</b>
+      ${b.total ? `<div class="lb-track big"><i style="--w:${Math.max(0, Math.min(1, b.left / b.total)).toFixed(4)}"></i></div><span class="muted">из ${esc(curMoney(b.total, b.currency))}</span>` : ''}</div>` : '';
+  const sp = L.spent ? `<div class="lim-spent"><div><b>${money(L.spent.today)}</b><span>сегодня</span></div>
+      <div><b>${money(L.spent.month)}</b><span>за месяц</span></div><div><b>${fmtNum(L.spent.calls_today)}</b><span>запросов сегодня</span></div></div>` : '';
+  const empty = !cs.length && !b
+    ? `<div class="lim-empty"><div class="lim-orbit"><i></i><i></i><i></i>${LOGO}</div><b>Сервис пока не сообщил остаток</b>
+      <p class="muted">Остаток приходит вместе с ответами ИИ — но не все сервисы его присылают.</p></div>` : '';
+  return bal + (cs.length ? `<div class="lim-bars"><p class="muted">Сколько ещё можно, пока лимит сервиса не обнулится</p>${bars}</div>` : '') + sp + empty;
+}
+
+function renderLimits() {
+  if (!S.limOpen || !S.state) { closeModal($('#limmodal')); return; }
+  const m = modalHost('limmodal', 'limmodal');
+  const L = S.state.limits || {}, ai = S.state.ai || {};
+  const body = L.kind === 'local'
+    ? `<div class="lim-inf">${INFINITY}<b>Без лимитов</b><p class="muted">Модель работает на этом компьютере — отвечай сколько угодно, ничего не кончится.</p></div>`
+    : L.kind === 'subscription' ? limSubHtml(L) : limApiHtml(L);
+  const daily = L.daily_max ? ` из ${fmtNum(L.daily_max)} в день` : '';
+  m.innerHTML = `<div class="sm-back" data-act="limits-close"></div>
+    <div class="sm-panel lim-panel" role="dialog" aria-label="Лимиты ИИ">
+      <header class="sm-head"><div class="lim-title"><b>Лимиты ИИ</b><span class="muted">${esc(LIM_PROV[L.provider] || 'ИИ')}${ai.model ? ' · ' + esc(ai.model) : ''}</span></div>
+        <span class="spacer"></span><button class="iconbtn" data-act="limits-close" aria-label="Закрыть">${ICON.close}</button></header>
+      <div class="sm-body lim-body">${body}</div>
+      <footer class="lim-foot"><span class="muted">${L.updated ? 'Обновлено ' + esc(ago(L.updated)) : 'Ещё не обновлялось'} · сегодня ${fmtNum(L.calls_today || 0)} ${plural(L.calls_today || 0, 'запрос', 'запроса', 'запросов')} к ИИ${daily}</span>
+        <span class="spacer"></span>
+        ${L.kind === 'local' ? '' : `<button class="btn ${S.limBusy ? '' : 'primary'}" data-act="limits-probe" ${S.limBusy ? 'disabled' : ''} title="Один крошечный запрос${L.kind === 'subscription' ? ' к самой лёгкой модели' : ''} — с ним приходят свежие лимиты">${S.limBusy ? '<span class="spin"></span> Проверяю…' : 'Проверить сейчас'}</button>`}</footer>
+    </div>`;
+  animateLimits(m);
+}
+
+let lastLimTick = 0;
+function tickLimits() {
+  const now = Date.now();
+  if (now - lastLimTick < 1000) return;
+  lastLimTick = now;
+  $$('.lcount[data-ts]').forEach((el) => { el.textContent = fmtUntil(+el.dataset.ts); });
+}
+
+// ------------------------------------------------------------------ анимации
+
+const motion = () => (calm() ? 'off' : document.documentElement.dataset.motion || 'full');
+const EASE_OUT = 'cubic-bezier(.22, 1, .36, 1)', SPRING = 'cubic-bezier(.34, 1.4, .64, 1)';
+
+// Список чатов: чат, где новое сообщение, плавно уезжает наверх, остальные — сдвигаются (FLIP)
+function flipRender(container, sel, render) {
+  if (!container || motion() === 'off') { render(); return; }
+  const before = new Map($$(sel, container).map((el) => [el.dataset.id, el.getBoundingClientRect().top]));
+  render();
+  if (!before.size) return;
+  const items = $$(sel, container);
+  if (items.length > 400) return;
+  items.forEach((el) => {
+    const was = before.get(el.dataset.id);
+    if (was === undefined) {
+      el.animate([{ opacity: 0, transform: 'translateX(-14px) scale(.98)' }, { opacity: 1, transform: 'none' }],
+        { duration: 360, easing: EASE_OUT });
+      return;
+    }
+    const dy = was - el.getBoundingClientRect().top;
+    if (Math.abs(dy) > 1 && Math.abs(dy) < 2400) {
+      el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 460, easing: EASE_OUT });
+      if (dy > 0) el.animate([{ boxShadow: '0 0 0 2px color-mix(in srgb, var(--double) 45%, transparent)' }, { boxShadow: '0 0 0 0 transparent' }], { duration: 900 });
+    }
+  });
+}
+
+// Плашка выбранной папки в левой панели переезжает к новой папке
+function railIndicator() {
+  const nav = $('#nav');
+  if (!nav || !nav.classList.contains('rail')) return;
+  const on = $('.rail-btn.on', nav);
+  nav.classList.toggle('has-ind', !!on);
+  if (!on) { S.railInd = null; return; }
+  const ind = document.createElement('i');
+  ind.className = 'rail-ind';
+  const to = { top: on.offsetTop, height: on.offsetHeight };
+  ind.style.top = to.top + 'px';
+  ind.style.height = to.height + 'px';
+  nav.prepend(ind);
+  const from = S.railInd;
+  S.railInd = to;
+  if (from && (from.top !== to.top || from.height !== to.height) && motion() !== 'off') {
+    ind.animate([{ top: from.top + 'px', height: from.height + 'px' }, { top: to.top + 'px', height: to.height + 'px' }],
+      { duration: 420, easing: SPRING });
+    on.classList.add('popnow');
+  }
+}
+
+// Волна от нажатия — на кнопках, пунктах меню и чатах
+const RIPPLE = '.btn, .rail-btn, .dr-item, .citem, .sm-item, .iconbtn, .seg button, .ftabs button, .wall-tile, .swatch';
+document.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || motion() !== 'full') return;
+  const host = e.target.closest?.(RIPPLE);
+  if (!host || host.disabled) return;
+  const r = host.getBoundingClientRect();
+  if (r.width < 8 || r.height < 8) return;
+  let wrap = host.querySelector(':scope > .ripples');
+  if (!wrap) {
+    wrap = document.createElement('span');
+    wrap.className = 'ripples';
+    host.appendChild(wrap);
+  }
+  const size = Math.hypot(r.width, r.height) * 2;
+  const dot = document.createElement('i');
+  const zoom = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--zoom')) || 1;
+  dot.style.cssText = `width:${size}px;height:${size}px;left:${(e.clientX / zoom - r.left / zoom) - size / 2}px;top:${(e.clientY / zoom - r.top / zoom) - size / 2}px`;
+  wrap.appendChild(dot);
+  setTimeout(() => { dot.remove(); if (!wrap.children.length) wrap.remove(); }, 700);
+}, { passive: true });
+
+// Смена темы — кругом из того места, где нажал (как в Telegram)
+let lastPoint = { x: innerWidth - 60, y: 60 };
+document.addEventListener('pointerdown', (e) => { lastPoint = { x: e.clientX, y: e.clientY }; }, { passive: true, capture: true });
+function themeSwitch(apply) {
+  if (!document.startViewTransition || motion() === 'off') { apply(); return; }
+  const { x, y } = lastPoint;
+  const r = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+  document.documentElement.classList.add('vt-theme');
+  const vt = document.startViewTransition(apply);
+  vt.ready.then(() => {
+    document.documentElement.animate({ clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${r}px at ${x}px ${y}px)`] },
+      { duration: 700, easing: 'cubic-bezier(.65, 0, .35, 1)', pseudoElement: '::view-transition-new(root)' });
+  }).catch(() => {});
+  vt.finished.finally(() => document.documentElement.classList.remove('vt-theme'));
+}
+function setThemeAnimated(theme) {
+  themeSwitch(() => {
+    S.state.settings.theme = theme;
+    applyTheme();
+    if (S.drawer) renderDrawer();
+  });
+  return saveSetting('theme', theme, true);
+}
+
+// Переход между разделами — мягкая смена кадра
+function pageTransition(render) {
+  if (!document.startViewTransition || motion() !== 'full' || !S.state) { render(); return; }
+  document.documentElement.classList.add('vt-page');
+  const vt = document.startViewTransition(render);
+  vt.finished.finally(() => document.documentElement.classList.remove('vt-page'));
+}
+
+// Открыли чат — последние сообщения выплывают снизу лесенкой
+function enterMessages() {
+  const box = $('#msgs');
+  if (!box || motion() === 'off') return;
+  box.classList.remove('enter');
+  void box.offsetWidth;
+  box.classList.add('enter');
+  setTimeout(() => box.classList.remove('enter'), 900);
+}
+
+// Счётчик непрочитанных: подпрыгивает, когда вырос
+function popBadges(container) {
+  if (!container || motion() === 'off') return;
+  S.unreadSeen = S.unreadSeen || {};
+  $$('.citem[data-id]', container).forEach((el) => {
+    const b = el.querySelector('.unread');
+    const n = b ? parseInt(b.textContent, 10) || 0 : 0;
+    const was = S.unreadSeen[el.dataset.id] || 0;
+    if (b && n > was) b.classList.add('pop');
+    S.unreadSeen[el.dataset.id] = n;
+  });
 }
 
 // Папки: как в Telegram, слева
@@ -476,16 +847,19 @@ function renderNav() {
       return `<a href="#chats" class="rail-btn ${onChats && S.filter === id ? 'on' : ''}" data-act="folder" data-v="${id}">${ICON[ic]}<span>${name}</span>${k ? `<b class="nbadge ${id === 'needs' ? 'warn' : ''}">${k > 99 ? '99+' : k}</b>` : ''}</a>`;
     }).join('')
     + '<span class="spacer"></span>'
+    + limitsRail()
     + `<a href="#digest" class="rail-btn ${S.page === 'digest' ? 'on' : ''}">${ICON.digest}<span>Сводка</span>${dueCount() ? `<b class="nbadge warn">${dueCount()}</b>` : ''}</a>`
     + `<a href="#deleted" class="rail-btn ${S.page === 'deleted' ? 'on' : ''}">${ICON.trash}<span>Удалённые</span></a>`
     + `<a href="#settings" class="rail-btn ${S.page === 'settings' ? 'on' : ''}">${ICON.gear}<span>Настройки</span></a>`;
+  animateLimits($('#nav'));
+  railIndicator();
   document.title = n ? `(${n}) Yukogram` : 'Yukogram';
 }
 
 
 function renderMain() {
   S.editing = null;
-  if (needsLogin()) { $('#setmodal')?.remove(); renderNav(); renderLogin(); return; }
+  if (needsLogin()) { closeModal($('#setmodal')); renderNav(); renderLogin(); return; }
   S.loginShown = false;
   $('#app')?.classList.remove('login-mode');
   if (S.drawer) { S.drawer = false; renderDrawer(); }
@@ -501,7 +875,7 @@ function renderMain() {
     renderSettings();
     return;
   }
-  $('#setmodal')?.remove();
+  closeModal($('#setmodal'));
   S.behind = S.page;
   S.behindHash = location.hash || '#chats';
   renderNav();
@@ -561,7 +935,10 @@ function renderChatList() {
     el.innerHTML = `<div class="empty-list">${tg === 'connecting' ? '<span class="spin"></span> Подключаюсь к Telegram…' : 'Здесь будут твои чаты, когда подключишь Telegram.'}</div>`;
     return;
   }
-  if (!S.chatsLoaded && !S.chats.length) { el.innerHTML = '<div class="empty-list"><span class="spin"></span> Загружаю чаты…</div>'; return; }
+  if (!S.chatsLoaded && !S.chats.length) {
+    el.innerHTML = Array.from({ length: 9 }, () => '<div class="citem skel"><span class="ava sk"></span><div class="cbody"><span class="sk w60"></span><span class="sk w90"></span></div></div>').join('');
+    return;
+  }
   const q = S.q.trim().toLowerCase();
   const items = S.chats.filter((c) => (!q || c.name.toLowerCase().includes(q)) && inFolder(c, S.filter));
   if (q.length >= 3) searchMessages(q);
@@ -574,7 +951,7 @@ function renderChatList() {
     el.innerHTML = `<div class="empty-list">${!q && empty[S.filter] ? empty[S.filter] : 'Ничего не нашлось.'}</div>`;
     return;
   }
-  el.innerHTML = items.map((c) => {
+  const html = items.map((c) => {
     const flag = c.flag ? `<i class="flag ${c.flag}" title="${FLAG_TITLE[c.flag]}"></i>` : '';
     const unread = c.unread && S.cur !== c.id ? `<b class="unread">${c.unread > 99 ? '99+' : c.unread}</b>` : '';
     const last = isTyping(c.id) ? '<span class="typing">печатает…</span>'
@@ -586,6 +963,14 @@ function renderChatList() {
     </div>`;
   }).join('') + (q.length >= 2 ? `<div class="hits" id="glob-hits">${globHtml()}</div>` : '')
     + (q.length >= 3 ? `<div class="hits" id="msg-hits">${hitsHtml()}</div>` : '');
+  const first = !S.listShown && items.length > 0 && !el.querySelector('.citem[data-id]');
+  flipRender(first ? null : el, '.citem[data-id]', () => { el.innerHTML = html; });
+  if (first && motion() !== 'off') {
+    S.listShown = true;
+    el.classList.add('first');
+    setTimeout(() => el.classList.remove('first'), 900);
+  }
+  popBadges(el);
 }
 
 // Глобальный поиск: открытые каналы и группы, люди — как в Telegram
@@ -668,6 +1053,7 @@ async function openChat(id) {
     S.shot = null;
     S.schedOpen = false;
     renderChat();
+    enterMessages();
     $('#compose')?.focus();
     loadPerson(id, personShown());
     loadScheduled(id);
@@ -1022,8 +1408,7 @@ function chatSearchInput(q) {
 
 // Профиль человека, группы или канала — по щелчку на фото, имени или в поиске
 async function openProfile(pid) {
-  let m = $('#profmodal');
-  if (!m) { m = document.createElement('div'); m.id = 'profmodal'; m.className = 'setmodal'; document.body.appendChild(m); }
+  const m = modalHost('profmodal');
   m.innerHTML = `<div class="sm-back" data-act="profile-close"></div><div class="sm-panel prof-panel"><div class="loading"><span class="spin"></span> Загружаю профиль…</div></div>`;
   let p;
   try { p = await api(`/api/profile/${enc(pid)}`); } catch (e) { m.remove(); toast(e.message, 'err'); return; }
@@ -1056,7 +1441,7 @@ function appendMsg(m) {
   if (!el || !dbl) return;
   if (S.view.messages.length === 1) { renderMsgs(); return; }
   const near = el.scrollHeight - el.scrollTop - el.clientHeight < 200;
-  dbl.insertAdjacentHTML('beforebegin', msgHtml(m, m.out));
+  dbl.insertAdjacentHTML('beforebegin', msgHtml(m, true));
   if (near || m.out) el.scrollTop = el.scrollHeight;
   if (!m.out) renderReplyTo();
 }
@@ -1081,7 +1466,7 @@ function renderDouble() {
     h += `<div class="dnote"><span>${esc(lv.waiting.note || 'Новое сообщение.')}</span><button class="btn small primary" data-act="suggest">Предложить ответ</button></div>`;
   }
   if (lv.job) h += jobHtml(lv.job);
-  if (lv.busy) h += '<div class="thinking"><span class="dots"><i></i><i></i><i></i></span>Yukogram подбирает ответ</div>';
+  if (lv.busy) h += '<div class="thinking"><span class="dots"><i></i><i></i><i></i></span><span class="tx">Yukogram подбирает ответ</span></div>';
   else if (lv.suggest) h += suggestHtml(lv.suggest);
   el.innerHTML = h;
   tick();
@@ -1192,6 +1577,7 @@ async function togglePrompt(el) {
 }
 
 function tick() {
+  tickLimits();
   const now = Date.now() / 1000;
   $$('[data-countdown]').forEach((el) => { el.textContent = fmtLeft(Math.max(0, +el.dataset.countdown - now)); });
   $$('.timer i').forEach((el) => {
@@ -1497,7 +1883,7 @@ function renderSbOut() {
   }
   let h = f.history.map((m) => `<div class="b ${m.out ? 'out' : 'in'}">${esc(m.text)}</div>`).join('');
   h += '<div class="double">';
-  if (f.busy) h += '<div class="thinking"><span class="dots"><i></i><i></i><i></i></span>Yukogram подбирает ответ</div>';
+  if (f.busy) h += '<div class="thinking"><span class="dots"><i></i><i></i><i></i></span><span class="tx">Yukogram подбирает ответ</span></div>';
   else if (f.res) {
     if (f.res.needs_you) h += `<div class="dnote warn"><span><b>В жизни тут лучше ответить самому.</b> ${esc(f.res.reason)}</span></div>`;
     h += consideredHtml(f.res) + weakHtml(f.res);
@@ -2369,6 +2755,7 @@ function renderSettings() {
       ${field('ui_compact', 'Плотный список чатов', sw('ui_compact'))}
       ${field('ui_seconds', 'Время с секундами', sw('ui_seconds'))}
       ${field('ui_scale', 'Масштаб интерфейса', `<div class="pair"><input type="range" class="range" id="ui-scale" min="80" max="160" step="5" value="${s.ui_scale || 100}"><span class="suffix" id="ui-scale-v">${s.ui_scale || 100}%</span></div>`, 'Всё окно крупнее или мельче — как «Масштаб» в Telegram.')}
+      ${field('ui_motion', 'Анимации', `<div class="seg">${[['full', 'Все'], ['light', 'Лёгкие'], ['off', 'Без анимаций']].map(([v, n]) => `<button class="${(s.ui_motion || 'full') === v ? 'on' : ''}" data-act="set-ui" data-k="ui_motion" data-v="${v}">${n}</button>`).join('')}</div>`, 'Плавные переходы, перестановка чатов, волны от нажатий, смена темы кругом, «жидкие» шкалы лимитов. «Лёгкие» — без украшений, только движение по делу.')}
       ${field('ui_media', 'Картинки в чате', sw('ui_media'), 'Фото, стикеры и обложки видео, гифок и кружков — прямо в переписке, как в Telegram. Если выключить — пометки вроде «[стикер 😂]».')}
     </section>
 
@@ -2470,14 +2857,30 @@ function settingsMenuHtml() {
     <p class="sm-note">Ключи, переписки и стиль хранятся только на этом компьютере. Наружу переписка уходит только в выбранный ИИ — чтобы он написал ответ.</p>`;
 }
 
-function openSettingsModal(sections, top) {
-  let m = $('#setmodal');
+function modalHost(id, cls = '') {
+  let m = document.getElementById(id);
+  if (m && m.classList.contains('closing')) { m.remove(); m = null; }
   if (!m) {
     m = document.createElement('div');
-    m.id = 'setmodal';
-    m.className = 'setmodal';
+    m.id = id;
+    m.className = ('setmodal ' + cls).trim();
     document.body.appendChild(m);
+    m.classList.add('fresh');
+    setTimeout(() => m.classList.remove('fresh'), 650);
   }
+  return m;
+}
+// Закрыть окно поверх — с коротким «уходом»
+function closeModal(m) {
+  if (!m || !m.isConnected) return;
+  if (motion() === 'off') { m.remove(); return; }
+  m.classList.add('closing');
+  m.style.pointerEvents = 'none';
+  setTimeout(() => m.remove(), 190);
+}
+
+function openSettingsModal(sections, top) {
+  const m = modalHost('setmodal');
   const g = S.sub ? settingsGroup(S.sub) : null;
   m.innerHTML = `<div class="sm-back" data-act="settings-close"></div>
     <div class="sm-panel" role="dialog" aria-label="Настройки">
@@ -2708,8 +3111,25 @@ const ACT = {
     renderNav();
     renderChatList();
   },
-  drawer: () => { S.drawer = !S.drawer; renderDrawer(); },
-  night: () => saveSetting('theme', darkNow() ? 'light' : 'night').then(() => renderDrawer()),
+  drawer: () => {
+    S.drawer = !S.drawer;
+    const d = $('#drawer');
+    if (S.drawer && d) { d.classList.add('fresh'); setTimeout(() => d.classList.remove('fresh'), 800); }
+    renderDrawer();
+  },
+  limits: () => { if (S.drawer) { S.drawer = false; renderDrawer(); } openLimits(); },
+  'limits-close': () => { S.limOpen = false; renderLimits(); },
+  'limits-probe': async () => {
+    if (S.limBusy) return;
+    S.limBusy = true;
+    renderLimits();
+    const r = await run(() => api('/api/limits/probe', {}));
+    S.limBusy = false;
+    if (r && typeof r === 'object' && S.state) S.state.limits = r;
+    renderLimits();
+    renderNav();
+  },
+  night: () => setThemeAnimated(darkNow() ? 'light' : 'night').then(() => renderDrawer()),
   'skip-login': () => { S.skipLogin = true; location.hash = '#sandbox'; renderMain(); },
   'set-accent': (a) => saveSetting('ui_accent', a.dataset.v, true),
   'set-wall': (a) => { if (a.dataset.v === 'image') { $('#wall-file')?.click(); return; } saveSetting('ui_wall', a.dataset.v, true); },
@@ -2853,7 +3273,7 @@ const ACT = {
   },
 
   'set-provider': (a) => saveSetting('llm_provider', a.dataset.v, true),
-  'set-theme': (a) => saveSetting('theme', a.dataset.v, true),
+  'set-theme': (a) => setThemeAnimated(a.dataset.v),
   'ai-check': async (a) => {
     a.disabled = true;
     a.innerHTML = '<span class="spin"></span> Проверяю…';
@@ -3023,7 +3443,7 @@ const ACT = {
     openChat(a.dataset.id);
   },
   profile: (a) => openProfile(a.dataset.id),
-  'profile-close': () => $('#profmodal')?.remove(),
+  'profile-close': () => closeModal($('#profmodal')),
   'prof-open': (a) => { $('#profmodal')?.remove(); if (S.page !== 'chats') { S.cur = a.dataset.id; S.view = null; location.hash = '#chats'; } else openChat(a.dataset.id); },
   join: (a) => run(async () => {
     const id = a.dataset.id || S.cur;
@@ -3202,7 +3622,8 @@ document.addEventListener('keydown', (e) => {
     if (t.id === 'tg-pass') { ACT['tg-password'](); return; }
     if (t.classList?.contains('citem')) { ACT['open-chat'](t); return; }
   }
-  if (e.key === 'Escape' && $('#profmodal')) { $('#profmodal').remove(); return; }
+  if (e.key === 'Escape' && S.limOpen) { ACT['limits-close'](); return; }
+  if (e.key === 'Escape' && $('#profmodal')) { closeModal($('#profmodal')); return; }
   if (e.key === 'Escape' && S.csearch) { S.csearch = null; renderChatHead(); return; }
   if (e.key === 'Escape' && S.page === 'settings' && !S.editing) { ACT['settings-close'](); return; }
   if (e.key === 'Escape' && S.editing) { S.editing = null; renderDouble(); }

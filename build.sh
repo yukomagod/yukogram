@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# Сборка dist/Yukogram.zip для Windows. Нужны: Go 1.24+, LLVM (llvm-rc, llvm-cvtres), Python 3.
+# Сборка dist/Yukogram.zip для Windows. Нужны: Go 1.24+ и Python 3 (LLVM не нужен — ресурсы делает res/mkres.py).
 set -euo pipefail
 cd "$(dirname "$0")"
 OUT=dist/Yukogram
+VERSION=$(python3 -c "import re; print(re.search(r'__version__ *= *.([0-9.]+)', open('app/yukogram/__init__.py', encoding='utf-8').read()).group(1))")
 rm -rf dist && mkdir -p "$OUT"
 (
   cd launcher
   go test ./...
-  llvm-rc -C 65001 -FO res/app.res res/app.rc
-  llvm-cvtres -machine:x64 -out:rsrc_windows_amd64.syso res/app.res
-  rm -f res/app.res
+  python3 res/mkres.py "$VERSION"
   GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-H windowsgui -s -w" -o "../$OUT/Yukogram.exe" .
   rm -f rsrc_windows_amd64.syso
 )

@@ -55,11 +55,18 @@ func main() {
 		return
 	}
 	base := sharedBase(os.Getenv("LOCALAPPDATA"), exeDir)
-	if err := os.MkdirAll(filepath.Join(base, "data"), 0o755); err != nil {
-		base = exeDir // общую папку создать не вышло — работаем рядом с программой, как раньше
-	}
 	if !singleInstance() && !takeOver(base) {
 		return
+	}
+	// Раньше Yukogram назывался «Двойник» и жил в %LOCALAPPDATA%\Dvoinik — забираем оттуда стиль, настройки и вход
+	if old := legacyBase(os.Getenv("LOCALAPPDATA")); old != "" && old != base && dirExists(old) {
+		if !closeLegacy(old) {
+			return
+		}
+		base = migrateBase(old, base, 20)
+	}
+	if err := os.MkdirAll(filepath.Join(base, "data"), 0o755); err != nil {
+		base = exeDir // общую папку создать не вышло — работаем рядом с программой, как раньше
 	}
 	t, err := newTray("Yukogram — запускается…")
 	if err != nil {
@@ -103,7 +110,7 @@ func takeOver(base string) bool {
 	}
 	if !ok {
 		// Версии до 1.4 не оставляют control.json — закрыть их отсюда нельзя
-		msgBox("Сейчас работает старая версия Yukogram.\n\nВыключи её: правой кнопкой по значку у часов (фиолетовые пузыри) → «Выключить Yukogram». "+
+		msgBox("Сейчас работает старая версия Yukogram.\n\nВыключи её: правой кнопкой по значку у часов (самолётик) → «Выключить Yukogram». "+
 			"Потом запусти эту версию снова — стиль, настройки и вход в Telegram перенесутся сами.", false)
 		return false
 	}

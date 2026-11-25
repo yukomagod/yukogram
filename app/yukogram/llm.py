@@ -72,13 +72,28 @@ def _ssl_context() -> ssl.SSLContext:
 _CTX = _ssl_context()
 
 
-def _request(url: str, headers: dict, body: dict | None = None, timeout: int = 120) -> tuple[int, dict]:
+# Кому сообщать заголовки ответов сервиса ИИ (там остаток запросов и токенов): функция(провайдер, заголовки)
+on_headers = None
+
+
+def _report(provider: str | None, headers) -> None:
+    if provider and on_headers is not None and headers is not None:
+        try:
+            on_headers(provider, dict(headers.items()))
+        except Exception:  # лимиты — только для показа, ответу мешать не должны
+            pass
+
+
+def _request(url: str, headers: dict, body: dict | None = None, timeout: int = 120,
+             provider: str | None = None) -> tuple[int, dict]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=_CTX) as resp:
+            _report(provider, resp.headers)
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
+        _report(provider, e.headers)
         raw = e.read().decode("utf-8", "replace")
         try:
             payload = json.loads(raw)
@@ -151,7 +166,7 @@ def _anthropic_sync(key: str, model: str, system: str, user: str, max_tokens: in
             body["output_config"] = {"effort": effort}
         else:
             body.pop("output_config", None)
-        status, data = _request(f"{ANTHROPIC_URL}/v1/messages", headers, body, timeout)
+        status, data = _request(f"{ANTHROPIC_URL}/v1/messages", headers, body, timeout, provider="anthropic")
         if status == 200:
             if data.get("stop_reason") == "refusal":
                 raise LLMError("ИИ отказался отвечать на это сообщение — тут лучше ответить самому", kind="refusal")
@@ -199,7 +214,7 @@ def _openai_sync(base: str, key: str, model: str, system: str, user: str, max_to
     if effort in _OPENAI_EFFORT and (model, effort) not in _bad_effort:
         body["reasoning_effort"] = _OPENAI_EFFORT[effort]
     for attempt in range(5):
-        status, data = _request(base.rstrip("/") + "/chat/completions", headers, body, timeout)
+        status, data = _request(base.rstrip("/") + "/chat/completions", headers, body, timeout, provider="openai")
         if status == 200:
             try:
                 text = data["choices"][0]["message"]["content"] or ""
@@ -322,6 +337,39 @@ async def complete(settings, system: str, user: str, purpose: str = "reply",
     text, usage, used = await asyncio.to_thread(_anthropic_sync, key, model, system, user, max_tokens, send, timeout,
                                                 images)
     return text, usage, model, used
+
+
+async def probe_limits(settings) -> None:
+    """По кнопке «Проверить сейчас»: крошечный запрос, чтобы узнать свежие лимиты.
+    Подписка — самой лёгкой моделью Claude Code; API — тем же запросом, что и проверка ключа."""
+    prov = settings["llm_provider"]
+    if FAKE is not None and not is_configured(settings):
+        return
+    if prov == "claude_code":
+        global _cc_slots
+        binary = claude_code.find_binary(settings["claude_path"])
+        if not binary:
+            raise LLMError(claude_code.NOT_INSTALLED)
+        if _cc_slots is None:
+            _cc_slots = asyncio.Semaphore(1)
+        async with _cc_slots:
+            try:
+                await asyncio.to_thread(claude_code.complete_sync, binary, DATA_DIR / "claude-code",
+                                        "Ты отвечаешь одним словом.", "Ответь словом «ок».", "haiku", None, 90)
+            except claude_code.ClaudeCodeError as e:
+                raise LLMError(str(e))
+        return
+    if prov == "openai":
+        base = settings["openai_base"]
+        if not base or not settings["openai_model"]:
+            raise LLMError("Укажи адрес сервиса и модель ИИ в настройках")
+        await asyncio.to_thread(_openai_sync, base, settings["openai_key"], settings["openai_model"],
+                                "Ты отвечаешь одним словом.", "Ответь словом «ок».", 16, 60)
+        return
+    if not settings["anthropic_key"]:
+        raise LLMError("Добавь ключ Claude API в настройках")
+    await asyncio.to_thread(_anthropic_sync, settings["anthropic_key"], settings["model"],
+                            "Ты отвечаешь одним словом.", "Ответь словом «ок».", 16, None, 60)
 
 
 async def check(settings) -> dict:

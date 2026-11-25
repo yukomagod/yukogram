@@ -492,6 +492,12 @@ def create_app(engine: Engine, port: int) -> Starlette:
         from .changelog import CHANGELOG
         return {"version": __version__, "versions": CHANGELOG}
 
+    async def limits_get(request, body):
+        return await engine.limits_refresh()
+
+    async def limits_probe(request, body):
+        return await engine.limits_probe()
+
     async def quit_(request, body):
         log.info("Выключение по кнопке в интерфейсе")
         asyncio.get_running_loop().call_later(0.3, quit_app)
@@ -617,6 +623,8 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/demo/incoming", demo_incoming, P),
         r("/api/demo/scenario", demo_scenario, P),
         r("/api/quit", quit_, P),
+        r("/api/limits", limits_get),
+        r("/api/limits/probe", limits_probe, P),
         Route("/api/control/{action}", control, methods=["GET", "POST"]),
         Mount("/static", Static(directory=str(WEB)), name="static"),
     ]

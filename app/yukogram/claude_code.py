@@ -283,6 +283,34 @@ def parse_stream(out: str) -> dict | None:
     return result
 
 
+def parse_rate_limit(out: str) -> dict | None:
+    """Последнее событие rate_limit_event в потоке: сколько израсходовано из лимитов подписки и когда обнулится."""
+    info = None
+    for line in out.splitlines():
+        if '"rate_limit_event"' not in line:
+            continue
+        try:
+            ev = json.loads(line.strip())
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and ev.get("type") == "rate_limit_event" and isinstance(ev.get("rate_limit_info"), dict):
+            info = ev["rate_limit_info"]
+    return info
+
+
+# Кому сообщать свежие лимиты подписки (ставит Yukogram при запуске): функция(rate_limit_info). Зовётся из потока.
+on_limits = None
+
+
+def _report_limits(out: str) -> None:
+    info = parse_rate_limit(out)
+    if info and on_limits is not None:
+        try:
+            on_limits(info)
+        except Exception:
+            log.exception("Лимиты Claude")
+
+
 STREAM_FLAGS = ("--input-format", "--verbose")
 
 
@@ -333,6 +361,8 @@ def complete_sync(binary: str, workdir: Path, system: str, user: str, model: str
         if bad in OPTIONAL_FLAGS and bad not in _dropped:
             _dropped.add(bad)  # старая версия Claude Code не знает этот флаг
             continue
+        if stream:
+            _report_limits(out)  # и при отказе «лимит исчерпан» — тогда видно, до какого часа
         data = parse_stream(out) if stream else _parse_json(out)
         result = str((data or {}).get("result") or "")
         failed = data is None or data.get("is_error") or data.get("subtype") not in (None, "success")
