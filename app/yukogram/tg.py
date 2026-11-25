@@ -128,6 +128,61 @@ def _duration(m) -> int:
         return 0
 
 
+_CODE_HINT = re.compile(r"код\s+для\s+входа|login\s+code", re.I)
+_LOGIN_HINT = re.compile(r"новый\s+вход|new\s+login", re.I)
+_CODE_RE = re.compile(r"(?<!\d)\d{4,8}(?!\d)")
+
+
+def classify_service(text) -> str:
+    """Что за сообщение пришло от «Telegram» (777000): "code" — код входа, "login" — уведомление о новом входе,
+    "" — прочее. Текст не сохраняется и никуда не передаётся."""
+    t = text if isinstance(text, str) else ""
+    if _CODE_HINT.search(t):
+        return "code"
+    return "login" if _LOGIN_HINT.search(t) else ""
+
+
+def find_login_code(text) -> str:
+    """Код входа (4–8 цифр) из текста сообщения Telegram или "". Не логировать."""
+    t = text if isinstance(text, str) else ""
+    if not _CODE_HINT.search(t):
+        return ""
+    m = _CODE_RE.search(t)
+    return m.group(0) if m else ""
+
+
+def _msg_links(m) -> tuple[list[dict], list[list[dict]]]:
+    """Ссылки из текста сообщения (по размеченным частям) и кнопок под ним; ничего не бросает."""
+    links: list[dict] = []
+    try:
+        for ent, text in m.get_entities_text() or []:
+            name = type(ent).__name__
+            if name == "MessageEntityUrl":
+                links.append({"url": text, "text": text, "via": "url"})
+            elif name == "MessageEntityTextUrl" and getattr(ent, "url", ""):
+                links.append({"url": ent.url, "text": text, "via": "text"})
+    except Exception:
+        pass
+    buttons: list[list[dict]] = []
+    try:
+        markup = getattr(m, "reply_markup", None)
+        if type(markup).__name__ == "ReplyInlineMarkup":
+            for row in markup.rows:
+                line = []
+                for b in row.buttons:
+                    is_url = type(b).__name__ in ("KeyboardButtonUrl", "KeyboardButtonUrlAuth")
+                    url = (getattr(b, "url", "") or "") if is_url else ""
+                    text = getattr(b, "text", "") or ""
+                    line.append({"text": text, "url": url})
+                    if url:
+                        links.append({"url": url, "text": text, "via": "button"})
+                if line:
+                    buttons.append(line)
+    except Exception:
+        pass
+    return links, buttons
+
+
 def msg_dict(m, who: str = "") -> dict:
     kind, emoji = media_kind(m)
     d = {
@@ -154,6 +209,11 @@ def msg_dict(m, who: str = "") -> dict:
         d["ttl"] = int(ttl)  # исчезающее фото или видео
     if getattr(m, "edit_date", None):
         d["edit_t"] = int(m.edit_date.timestamp())
+    links, buttons = _msg_links(m)
+    if links:
+        d["links"] = links
+    if buttons:
+        d["buttons"] = buttons
     return d
 
 
@@ -323,6 +383,8 @@ class TG:
         self.on_typing = None  # (chat_id, печатает ли) — собеседник печатает / записывает голосовое
         self.on_edited = None  # (info, msg) — сообщение изменили
         self.on_deleted = None  # (chat_id или None, [id]) — сообщения удалили
+        self.on_service = None  # (kind) — "code" / "login": в служебном чате пришёл код или уведомление о входе
+        self.on_auth = None  # (dict) — в аккаунт вошло новое устройство
         self.client = None
         self.state = "no_creds"
         self.error = ""
@@ -528,6 +590,7 @@ class TG:
         self.client.add_event_handler(self._on_transcribed, events.Raw(types.UpdateTranscribedAudio))
         self.client.add_event_handler(self._on_typing, events.Raw((types.UpdateUserTyping, types.UpdateChatUserTyping,
                                                                    types.UpdateChannelUserTyping)))
+        self.client.add_event_handler(self._on_new_auth, events.Raw(types.UpdateNewAuthorization))
         self.client.add_event_handler(self._on_edit, events.MessageEdited())
         self.client.add_event_handler(self._on_delete, events.MessageDeleted())
         self._retry_n = 0
@@ -791,11 +854,80 @@ class TG:
                 ent = chats.get(getattr(p, "chat_id", None))
             if ent is None or getattr(ent, "is_self", False):
                 continue
+            if isinstance(ent, types.User) and ent.id == SERVICE_CHAT:
+                continue  # служебный чат «Telegram» не показываем никогда
             item = self._remember(ent)
             if item["id"] not in seen:
                 seen.add(item["id"])
                 out.append(item)
         return out
+
+    # ---- защита: входы в аккаунт ----
+
+    async def _on_new_auth(self, event) -> None:
+        try:
+            if self.on_auth is None:
+                return
+            ts = getattr(event, "date", None)
+            self.on_auth({"hash": str(getattr(event, "hash", "")),
+                          "unconfirmed": bool(getattr(event, "unconfirmed", False)),
+                          "date": int(ts.timestamp()) if hasattr(ts, "timestamp") else int(ts or time.time()),
+                          "device": getattr(event, "device", "") or "",
+                          "location": getattr(event, "location", "") or ""})
+        except Exception:
+            log.exception("Не получилось разобрать новый вход")
+
+    async def authorizations(self) -> list[dict]:
+        """Устройства, на которых открыт этот аккаунт."""
+        from telethon import functions
+        self._require()
+        res = await self._guard(self.client(functions.account.GetAuthorizationsRequest()))
+
+        def ts(v) -> int:
+            return int(v.timestamp()) if hasattr(v, "timestamp") else int(v or 0)
+        out = []
+        for a in res.authorizations:
+            unconfirmed = bool(getattr(a, "unconfirmed", False))
+            out.append({"hash": str(a.hash), "device": a.device_model or "",
+                        "app": " ".join(x for x in (a.app_name, a.app_version) if x),
+                        "official": bool(a.official_app), "country": a.country or "", "region": a.region or "",
+                        "ip": a.ip or "", "active": ts(a.date_active), "created": ts(a.date_created),
+                        "current": bool(a.current), "pending": unconfirmed or bool(a.password_pending),
+                        "unconfirmed": unconfirmed})
+        return out
+
+    async def reset_authorization(self, h) -> None:
+        """Завершает чужой сеанс. Ошибки Telegram (например, слишком свежий вход) пробрасываются как есть."""
+        from telethon import functions
+        self._require()
+        await self._guard(self.client(functions.account.ResetAuthorizationRequest(hash=int(h))))
+
+    async def password_enabled(self) -> bool:
+        """Включён ли облачный пароль (двухэтапная проверка)."""
+        from telethon import functions
+        self._require()
+        return bool((await self._guard(self.client(functions.account.GetPasswordRequest()))).has_password)
+
+    async def report_and_block(self, cid: str, user_id) -> None:
+        """Жалоба на спам и блокировка собеседника."""
+        from telethon import functions
+        self._require()
+        peer = await self._peer(cid)
+        await self._guard(self.client(functions.messages.ReportSpamRequest(peer=peer)))
+        who = await self.client.get_input_entity(int(user_id))
+        await self._guard(self.client(functions.contacts.BlockRequest(id=who)))
+
+    async def latest_login_code(self) -> str:
+        """Код входа из последних сообщений служебного чата или "". Только в памяти: не логируется и не хранится."""
+        self._require()
+        try:
+            async for m in self.client.iter_messages(SERVICE_CHAT, limit=5):
+                code = find_login_code(getattr(m, "raw_text", "") or "")
+                if code:
+                    return code
+        except Exception as e:
+            log.warning("Служебный чат не прочитан: %s", type(e).__name__)
+        return ""
 
     async def profile(self, peer_id: str) -> dict:
         """Профиль человека, группы или канала: то, что Telegram показывает всем (или тебе — по настройкам человека)."""
@@ -1322,6 +1454,10 @@ class TG:
     async def _on_new(self, event) -> None:
         try:
             if event.chat_id == SERVICE_CHAT:
+                if self.on_service is not None:
+                    kind = classify_service(getattr(event.message, "raw_text", ""))  # только в памяти
+                    if kind:
+                        self.on_service(kind)
                 return
             m = event.message
             if getattr(m, "action", None) is not None:

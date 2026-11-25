@@ -280,6 +280,22 @@ class DemoTG:
         self.error = ""
         self.me = None
         self._chats = _seed()
+        now = int(time.time())
+        self._auths = [
+            {"hash": "1", "device": "Windows", "app": "Yukogram", "official": False, "country": "Россия",
+             "region": "", "ip": "127.0.0.1", "active": now, "created": now - 5 * 86400, "current": True,
+             "pending": False, "unconfirmed": False},
+            {"hash": "2", "device": "iPhone 15", "app": "Telegram iOS", "official": True, "country": "Россия",
+             "region": "", "ip": "10.0.0.2", "active": now - 3600, "created": now - 90 * 86400, "current": False,
+             "pending": False, "unconfirmed": False},
+            {"hash": "3", "device": "Android", "app": "неизвестное приложение", "official": False,
+             "country": "Нидерланды", "region": "", "ip": "10.0.0.3", "active": now - 60, "created": now - 60,
+             "current": False, "pending": True, "unconfirmed": True},
+        ]
+        self._ended: set[str] = set()
+        self.blocked: list[tuple[str, str]] = []  # (чат, пользователь) — кого «пожаловались и заблокировали»
+        self.on_service = None
+        self.on_auth = None
         # номера новых сообщений — всегда новые, как в Telegram (своя копия переписки помнит прошлые запуски)
         self._next = max(5000, int(time.time() * 10) % 10 ** 9)
         for cid, c in self._chats.items():  # что «сказали» в демо-голосовых
@@ -306,11 +322,28 @@ class DemoTG:
             return []
         out = []
         for cid, c in self._chats.items():
+            if cid == "777000":
+                continue  # служебный чат «Telegram» не показываем никогда
             if q in c["name"].lower() or q in c.get("username", "").lower():
                 out.append({"id": cid, "name": c["name"], "kind": c["kind"], "username": c.get("username", ""),
                             "joined": not c.get("hidden"), "members": 1200 if c["kind"] != "private" else None,
                             "verified": False, "bot": False})
         return out[:limit]
+
+    async def authorizations(self) -> list[dict]:
+        return [dict(a) for a in self._auths if a["hash"] not in self._ended]
+
+    async def reset_authorization(self, h) -> None:
+        self._ended.add(str(h))
+
+    async def password_enabled(self) -> bool:
+        return False
+
+    async def report_and_block(self, cid: str, user_id) -> None:
+        self.blocked.append((str(cid), str(user_id)))
+
+    async def latest_login_code(self) -> str:
+        return "12345"
 
     async def profile(self, pid: str) -> dict:
         c = self._chats.get(str(pid))

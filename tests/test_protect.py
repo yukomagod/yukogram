@@ -9,7 +9,7 @@ import unittest
 
 import test_safety as T  # noqa: F401 — пути к app/ и временная папка данных, до импорта yukogram
 
-from yukogram import links, llm, scam  # noqa: E402
+from yukogram import links, llm, protect, scam, tg  # noqa: E402
 
 
 class FakeDB:
@@ -320,6 +320,134 @@ class ScamTest(unittest.TestCase):
         self.assertEqual(llm.pick_effort(S, "scam", "medium"), "medium")
         self.assertEqual(llm.pick_effort(S, "reply"), "high")
         self.assertEqual(llm.pick_effort(S, "profile"), "max")
+
+
+class FakeMsg:
+    """Только то, что читает tg.msg_dict."""
+
+    def __init__(self, text, ents=(), markup=None):
+        import datetime as dt
+        self.id, self.out, self.date, self.raw_text = 7, False, dt.datetime.now(), text
+        self.file = None
+        self.reply_markup = markup
+        self._ents = list(ents)
+
+    def get_entities_text(self):
+        return self._ents
+
+
+def _demo():
+    from yukogram import demo
+    return demo.DemoTG({}, lambda *a: None, lambda *a: None)
+
+
+class ProtectTgTest(unittest.TestCase):
+    def test_msg_dict_links_and_buttons(self):
+        from telethon import types as ty
+        text = "\U0001F381 жми тут или http://a.example/x"
+        ents = [(ty.MessageEntityTextUrl(offset=3, length=3, url="http://evil.example/y"), "жми"),
+                (ty.MessageEntityUrl(offset=16, length=18), "http://a.example/x")]
+        kb = ty.ReplyInlineMarkup([ty.KeyboardButtonRow([
+            ty.KeyboardButtonUrl("Открыть", "http://btn.example/"),
+            ty.KeyboardButtonCallback("Да", b"1")])])
+        d = tg.msg_dict(FakeMsg(text, ents, kb))
+        self.assertEqual(d["links"], [
+            {"url": "http://evil.example/y", "text": "жми", "via": "text"},
+            {"url": "http://a.example/x", "text": "http://a.example/x", "via": "url"},
+            {"url": "http://btn.example/", "text": "Открыть", "via": "button"}])
+        self.assertEqual(d["buttons"], [[{"text": "Открыть", "url": "http://btn.example/"},
+                                         {"text": "Да", "url": ""}]])
+        plain = tg.msg_dict(FakeMsg("привет"))
+        self.assertNotIn("links", plain)
+        self.assertNotIn("buttons", plain)
+
+        class Broken(FakeMsg):
+            def get_entities_text(self):
+                raise RuntimeError("odd")
+        self.assertEqual(tg.msg_dict(Broken("x"))["text"], "x")
+
+    def test_service_chat_never_found(self):
+        import asyncio
+        t = _demo()
+        t._chats["777000"] = {"name": "Telegram", "kind": "private", "msgs": []}
+        got = asyncio.run(t.search_global("Telegram"))
+        self.assertNotIn("777000", [r["id"] for r in got])
+
+    def test_protect_store_roundtrip_and_caps(self):
+        import tempfile
+        from pathlib import Path
+        p = Path(tempfile.mkdtemp()) / "protect.json"
+        s = protect.Protect(p)
+        self.assertIsNone(s.mark("1", 2))
+        s.set_mark("1", 2, {"level": "danger"})
+        s.dismiss("1", 2)
+        self.assertTrue(s.see_device("h1", {"device": "x"}))
+        self.assertFalse(s.see_device("h1", {"device": "x"}))
+        s.trust("h1", True)
+        s.alert("link", "плохо", cid="1")
+        s.ai_used()
+        s.ai_used()
+        r = protect.Protect(p)
+        self.assertEqual(r.mark("1", 2)["level"], "danger")
+        self.assertTrue(r.mark("1", 2)["dismissed"])
+        self.assertTrue(r.devices()["h1"]["trusted"])
+        self.assertEqual(r.alerts()[0]["cid"], "1")
+        self.assertEqual(r.ai_today(), 2)
+        for i in range(2100):
+            r.set_mark("c", i, {"t": i})
+        for i in range(350):
+            r.alert("k", str(i))
+        r2 = protect.Protect(p)
+        self.assertEqual(len(r2._marks), protect.Protect.MARKS)
+        self.assertIsNotNone(r2.mark("c", 2099))
+        self.assertIsNone(r2.mark("c", 0))
+        self.assertEqual(len(r2._alerts), protect.Protect.ALERTS)
+        self.assertEqual(r2.alerts(1)[0]["text"], "349")
+
+    def test_login_code_not_logged(self):
+        import asyncio
+        import logging
+
+        class H(logging.Handler):
+            def __init__(self):
+                super().__init__(0)
+                self.lines = []
+
+            def emit(self, rec):
+                self.lines.append(rec.getMessage())
+        h = H()
+        root = logging.getLogger()
+        root.addHandler(h)
+        old = root.level
+        root.setLevel(0)
+        try:
+            code = asyncio.run(_demo().latest_login_code())
+        finally:
+            root.removeHandler(h)
+            root.setLevel(old)
+        self.assertEqual(code, "12345")
+        self.assertFalse([x for x in h.lines if code in x])
+
+    def test_classify_service_text(self):
+        c = tg.classify_service
+        self.assertEqual(c("Код для входа: 12345. Никому не говорите"), "code")
+        self.assertEqual(c("Login code: 12345. Do not give this code"), "code")
+        self.assertEqual(c("Новый вход в аккаунт с устройства Windows"), "login")
+        self.assertEqual(c("New login. Dear X, we detected a login"), "login")
+        self.assertEqual(c("просто текст"), "")
+        self.assertEqual(c(None), "")
+        self.assertEqual(tg.find_login_code("Login code: 12345. ..."), "12345")
+        self.assertEqual(tg.find_login_code("ничего"), "")
+
+    def test_demo_authorizations(self):
+        import asyncio
+        t = _demo()
+        a = asyncio.run(t.authorizations())
+        self.assertTrue(a[0]["current"])
+        self.assertTrue(any(x["pending"] for x in a))
+        asyncio.run(t.reset_authorization(a[-1]["hash"]))
+        self.assertEqual(len(asyncio.run(t.authorizations())), len(a) - 1)
+        self.assertFalse(asyncio.run(t.password_enabled()))
 
 
 if __name__ == "__main__":
