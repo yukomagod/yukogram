@@ -146,12 +146,15 @@ class Outbox(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(k("application/pdf", "a.pdf", 10, True), "file")
 
     def test_plan_groups(self):
-        items = [{"kind": x, "n": i} for i, x in enumerate("ppfvpaff")]
+        K = {"p": "photo", "v": "video", "a": "audio", "f": "file"}
+        items = [{"kind": K[x], "n": i} for i, x in enumerate("ppfvpaff")]
         groups = outbox.plan_groups(items, True)
         self.assertEqual([[x["n"] for x in g] for g in groups], [[0, 1, 3, 4], [2, 6, 7], [5]])
         eleven = [{"kind": "photo", "n": i} for i in range(11)]
         self.assertEqual([len(g) for g in outbox.plan_groups(eleven, True)], [10, 1])
         self.assertEqual([len(g) for g in outbox.plan_groups(eleven[:10], True)], [10])
+        voice_plan = outbox.plan_groups([{"kind": "photo"}, {"kind": "voice"}], True)
+        self.assertEqual([[x["kind"] for x in g] for g in voice_plan], [["photo"], ["voice"]])
         self.assertEqual(outbox.caption_limit(False), 1024)
         self.assertEqual(outbox.caption_limit(True), 4096)
 

@@ -61,8 +61,7 @@ def plan_groups(items: list[dict], compress: bool) -> list[list[dict]]:
     """
     baskets: dict[str, list[dict]] = {}
     for it in items:
-        # первой буквы хватает: photo/video — одна корзина (в тестах kind бывает и «p», «v»)
-        key = "media" if it["kind"][:1] in ("p", "v") else it["kind"]
+        key = "media" if it["kind"] in ("photo", "video") else ("audio" if it["kind"] == "audio" else "file")
         baskets.setdefault(key, []).append(it)
     return [b[i:i + ALBUM] for b in baskets.values() for i in range(0, len(b), ALBUM)]
 
