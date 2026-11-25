@@ -49,13 +49,19 @@ _BUDGET = {
               "xhigh": (32000, 600), "max": (32000, 600)},
     "profile": {"auto": (32000, 600), "low": (12000, 300), "medium": (16000, 400), "high": (32000, 600),
                 "xhigh": (48000, 900), "max": (64000, 900)},
+    # ответ — один короткий JSON, думать подолгу незачем
+    "scam": {"auto": (600, 40), "low": (600, 40), "medium": (1200, 60), "high": (2000, 90),
+             "xhigh": (3000, 120), "max": (3000, 120)},
 }
 # пары (модель, уровень), которые модель не приняла, — больше их не отправляем
 _bad_effort: set[tuple[str, str]] = set()
 
 
 def pick_effort(settings, purpose: str, override: str | None = None) -> str:
-    level = override or (settings["effort"] if purpose == "reply" else settings["profile_effort"])
+    if purpose == "scam":
+        level = override or "low"
+    else:
+        level = override or (settings["effort"] if purpose == "reply" else settings["profile_effort"])
     return level if level in EFFORTS else "low"
 
 
