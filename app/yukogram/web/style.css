@@ -1179,3 +1179,128 @@ html.vt-theme::view-transition-new(root) { z-index: 2; }
 @keyframes bootpulse { 50% { transform: scale(1.08) rotate(-5deg); filter: drop-shadow(0 10px 24px rgba(116, 87, 255, .45)); } }
 .empty-chat .logo { width: 92px; height: 92px; animation: floaty 4.6s ease-in-out infinite; filter: drop-shadow(0 12px 26px rgba(116, 87, 255, .3)); }
 .dr-head .logo { width: 54px; height: 54px; }
+
+/* 2.1 — проверка файлов: карточка файла со щитом, окно разбора, инструмент «Проверка файлов» */
+.fcard { --st: var(--muted); display: flex; align-items: center; gap: 11px; padding: 8px 10px 8px 8px; margin: 2px 0 4px; min-width: min(260px, 100%);
+  max-width: 100%; border-radius: 12px; background: color-mix(in srgb, var(--panel) 55%, transparent); border: 1px solid color-mix(in srgb, var(--st) 30%, transparent);
+  cursor: pointer; white-space: normal; transition: border-color .25s, box-shadow .25s, transform .2s var(--spring); }
+.b.out .fcard { background: color-mix(in srgb, #fff 18%, transparent); }
+.fcard:hover { box-shadow: 0 4px 16px color-mix(in srgb, var(--st) 22%, transparent); transform: translateY(-1px); }
+.fcard.ok { --st: #22a86b; } .fcard.warn { --st: #f0a020; } .fcard.danger { --st: #ff3b5c; } .fcard.checking { --st: var(--double); }
+.fcard.danger { background: color-mix(in srgb, #ff3b5c 10%, var(--panel)); box-shadow: 0 0 0 1px color-mix(in srgb, #ff3b5c 40%, transparent); }
+.fcard.alarm { animation: alarm .7s var(--ease-out); }
+@keyframes alarm { 15%, 55% { transform: translateX(-5px); } 35%, 75% { transform: translateX(5px); } }
+.fico { position: relative; width: 44px; height: 48px; flex: none; border-radius: 9px; display: grid; place-items: center; overflow: hidden;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--st) 75%, #fff), var(--st)); color: #fff; box-shadow: inset 0 -10px 18px rgba(0, 0, 0, .12); }
+.fcard.none .fico, .fcard.unknown .fico { background: linear-gradient(160deg, #9aa3b5, #6f788b); }
+.fico b { font-size: 11px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
+.fico svg { width: 22px; height: 22px; fill: none; stroke: #fff; stroke-width: 1.8; }
+.fico.sm { width: 34px; height: 38px; border-radius: 8px; background: linear-gradient(160deg, #9aa3b5, #6f788b); }
+.fico.sm b { font-size: 9.5px; }
+.fico .scan { position: absolute; left: 0; right: 0; height: 30%; top: -30%; background: linear-gradient(transparent, rgba(255, 255, 255, .75), transparent); opacity: 0; }
+.fcard.checking .fico .scan { opacity: 1; animation: scanline 1.1s linear infinite; }
+@keyframes scanline { to { top: 100%; } }
+.fmeta { display: grid; gap: 3px; min-width: 0; }
+.fname { font-weight: 600; font-size: 14px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.b.out .fname { color: inherit; }
+.fsub { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
+.b.out .fsub { color: var(--t-out, inherit); }
+.fbadge { --st: var(--muted); display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px 1px 5px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  color: var(--st); background: color-mix(in srgb, var(--st) 14%, transparent); white-space: nowrap; }
+.fbadge.ok { --st: #18995e; } .fbadge.warn { --st: #c97d00; } .fbadge.danger { --st: #e8264a; } .fbadge.checking { --st: var(--double); }
+.fbadge .shd, .fc-reasons .shd { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.fbadge.danger { animation: dangerglow 1.8s ease-in-out infinite; }
+@keyframes dangerglow { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, #ff3b5c 18%, transparent); } }
+.fbadge.checking .shd { animation: spin 1.4s linear infinite; }
+:root[data-theme="dark"] .fbadge.ok, :root[data-theme="night"] .fbadge.ok { --st: #3fd68f; }
+:root[data-theme="dark"] .fbadge.warn, :root[data-theme="night"] .fbadge.warn { --st: #ffb547; }
+:root[data-theme="dark"] .fbadge.danger, :root[data-theme="night"] .fbadge.danger { --st: #ff6b85; }
+
+.fcmodal { z-index: 41; }
+.fc-panel { width: min(600px, calc(100vw - 32px)); height: auto; max-height: min(calc(100vh / var(--zoom, 1) - 40px), 860px); }
+.fc-body { padding: 2px 20px 18px; display: grid; gap: 14px; align-content: start; grid-auto-rows: max-content; }
+.lim-body { grid-auto-rows: max-content; }
+.fc-hero { --st: var(--muted); display: flex; align-items: center; gap: 18px; padding: 16px; border-radius: 18px; position: relative; overflow: hidden;
+  background: radial-gradient(130% 120% at 0% 0%, color-mix(in srgb, var(--st) 22%, transparent), transparent 65%), var(--panel-2);
+  border: 1px solid color-mix(in srgb, var(--st) 35%, var(--line)); animation: cardin .55s var(--ease-out) both; }
+.fc-hero.ok { --st: #22a86b; } .fc-hero.warn { --st: #f0a020; } .fc-hero.danger { --st: #ff3b5c; } .fc-hero.unknown { --st: #8790a5; }
+.fc-big { --st: inherit; position: relative; width: 78px; height: 78px; flex: none; display: grid; place-items: center; }
+.fc-big .shd { width: 64px; height: 64px; fill: color-mix(in srgb, var(--st) 20%, transparent); stroke: var(--st); stroke-width: 1.6; stroke-linecap: round;
+  stroke-linejoin: round; filter: drop-shadow(0 6px 14px color-mix(in srgb, var(--st) 45%, transparent)); animation: shieldin .7s var(--spring) both; position: relative; z-index: 1; }
+.fc-big .shd path + path { stroke-width: 2.4; stroke-dasharray: 30; stroke-dashoffset: 30; animation: drawmark .6s .35s var(--ease-out) forwards; }
+@keyframes shieldin { from { transform: scale(.4) rotate(-12deg); opacity: 0; } }
+@keyframes drawmark { to { stroke-dashoffset: 0; } }
+.fc-big i { position: absolute; inset: 6px; border-radius: 50%; border: 2px solid var(--st); opacity: 0; animation: ripplering 2.4s ease-out infinite; }
+.fc-big i + i { animation-delay: 1.2s; }
+@keyframes ripplering { 0% { transform: scale(.6); opacity: .55; } 100% { transform: scale(1.45); opacity: 0; } }
+.fc-hero.ok .fc-big i { animation-iteration-count: 1; }
+.fc-big.checking { --st: var(--double); }
+.fc-big.checking .shd { fill: none; }
+.fc-big .beam { position: absolute; left: 10px; right: 10px; height: 3px; top: 12px; border-radius: 3px; z-index: 2;
+  background: linear-gradient(90deg, transparent, var(--double), #3fc6ff, transparent); box-shadow: 0 0 12px #3fc6ff; animation: beam 1.3s ease-in-out infinite alternate; }
+@keyframes beam { to { top: 62px; } }
+.fc-big.unknown { --st: #8790a5; }
+.fc-head { display: grid; gap: 4px; min-width: 0; }
+.fc-head b { font-family: var(--display); font-size: 21px; font-weight: 600; letter-spacing: -.02em; color: var(--st); line-height: 1.2; }
+.fc-hero.ok .fc-head b { color: #18995e; }
+.fc-head span { color: var(--ink-2); font-size: 13.5px; overflow-wrap: anywhere; }
+.fc-head p { margin: 4px 0 0; font-size: 13.5px; color: var(--ink-2); }
+.fc-meter { height: 8px; border-radius: 999px; background: color-mix(in srgb, var(--ink) 8%, transparent); overflow: hidden; }
+.fc-meter i { display: block; height: 100%; width: calc(var(--w) * 100%); border-radius: inherit; background: linear-gradient(90deg, #22c07a, #f0b429 50%, #ff3b5c);
+  background-size: calc(100% / max(var(--w), .02)) 100%; animation: barin 1.3s var(--ease-out) both; }
+.fc-about { margin: -4px 0 0; font-size: 12.5px; }
+.fc-sec { display: grid; gap: 6px; animation: cardin .5s var(--ease-out) both; }
+.fc-sec:nth-child(4) { animation-delay: .06s; } .fc-sec:nth-child(5) { animation-delay: .12s; } .fc-sec:nth-child(6) { animation-delay: .18s; }
+.fc-sec h3 { margin: 0; font-size: 12.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
+.fc-reasons { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.fc-reasons li { display: flex; gap: 9px; align-items: flex-start; padding: 8px 10px; border-radius: 10px; background: var(--panel-2); font-size: 13.5px; line-height: 1.4; }
+.fc-reasons li .shd { margin-top: 1px; }
+.fc-reasons li.danger { color: var(--red); background: var(--red-soft); }
+.fc-reasons li.warn { background: var(--amber-soft); }
+.fc-reasons li.warn .shd { color: var(--amber); }
+.fc-reasons li.ok { background: var(--green-soft); }
+.fc-reasons li.ok .shd { color: var(--green); }
+.fc-reasons li.info .shd { color: var(--muted); }
+.fc-row { display: grid; grid-template-columns: minmax(0, 130px) minmax(0, 1fr); gap: 10px; padding: 7px 10px; border-radius: 9px; background: var(--panel-2); font-size: 13.5px; }
+.fc-row span { color: var(--muted); }
+.fc-row b { font-weight: 500; overflow-wrap: anywhere; }
+.fc-row.danger b { color: var(--red); } .fc-row.warn b { color: var(--amber); } .fc-row.ok b { color: var(--green); }
+.fc-inner { display: flex; flex-wrap: wrap; gap: 6px; max-height: 180px; overflow-y: auto; }
+.fc-file { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 8px; background: var(--panel-2); font-size: 12.5px; max-width: 100%; overflow-wrap: anywhere; }
+.fc-file svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; flex: none; }
+.fc-file em { font-style: normal; color: var(--muted); }
+.fc-file.risky { background: var(--red-soft); color: var(--red); }
+.fc-urls { display: grid; gap: 4px; }
+.fc-urls code, .fc-hash code { font-size: 12px; padding: 4px 8px; border-radius: 7px; background: var(--panel-2); overflow-wrap: anywhere; }
+.fc-advice { padding: 12px 14px; border-radius: 14px; background: var(--panel-2); border-left: 4px solid var(--muted); }
+.fc-advice.danger { background: var(--red-soft); border-color: var(--red); }
+.fc-advice.warn { background: var(--amber-soft); border-color: var(--amber); }
+.fc-advice.ok { background: var(--green-soft); border-color: var(--green); }
+.fc-advice p { margin: 0; font-size: 13.5px; }
+.fc-ai { display: flex; gap: 10px; padding: 12px 14px; border-radius: 14px; background: linear-gradient(135deg, color-mix(in srgb, #7b6cff 14%, var(--panel-2)), var(--panel-2));
+  border: 1px solid color-mix(in srgb, #7b6cff 30%, var(--line)); animation: cardin .5s var(--ease-out) both; }
+.fc-ai svg { width: 20px; height: 20px; flex: none; fill: none; stroke: #7b6cff; stroke-width: 1.8; animation: twinkle 2.6s ease-in-out infinite; }
+.fc-ai p { margin: 0; white-space: pre-wrap; font-size: 13.5px; }
+.fc-aibtn { justify-self: start; }
+.fc-aibtn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.fc-hash { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
+.fc-checking { display: grid; justify-items: center; text-align: center; gap: 8px; padding: 34px 10px 30px; }
+.fc-checking .fc-big { width: 96px; height: 96px; }
+.fc-checking .fc-big .shd { width: 80px; height: 80px; }
+.fc-checking .fc-big .beam { left: 16px; right: 16px; }
+.fc-checking p { margin: 0; max-width: 420px; overflow-wrap: anywhere; }
+.fc-drop { display: grid; justify-items: center; gap: 8px; text-align: center; padding: 26px 16px; border-radius: 18px;
+  border: 2px dashed color-mix(in srgb, var(--double) 45%, var(--line)); background: color-mix(in srgb, var(--double) 5%, transparent); transition: background .2s, transform .2s var(--spring); }
+.fc-drop > .shd { width: 54px; height: 54px; fill: color-mix(in srgb, var(--double) 14%, transparent); stroke: var(--double); stroke-width: 1.5; animation: floaty 3.6s ease-in-out infinite; }
+.fc-drop .small { font-size: 12px; max-width: 400px; }
+body.fc-dragging .fc-drop { background: color-mix(in srgb, var(--double) 14%, transparent); transform: scale(1.02); }
+.fc-list { display: grid; gap: 4px; }
+.fc-li { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border-radius: 11px; border: 0; background: var(--panel-2); color: inherit; font: inherit;
+  text-align: left; cursor: pointer; transition: background .15s; }
+.fc-li:hover { background: color-mix(in srgb, var(--double) 10%, var(--panel-2)); }
+.fc-li .fmeta { flex: 1; }
+.fc-li.risky .fico.sm { background: linear-gradient(160deg, #ffb547, #f0a020); }
+body.fc-dragging::after { content: "Отпусти — проверю файл на вирусы"; position: fixed; inset: 14px; z-index: 90; pointer-events: none; display: grid; place-items: center;
+  border: 3px dashed var(--double); border-radius: 24px; background: color-mix(in srgb, var(--panel) 72%, transparent); backdrop-filter: blur(4px);
+  font: 600 22px var(--display); color: var(--double); animation: fade .2s ease-out; }
+@media (max-width: 560px) { .fc-row { grid-template-columns: 1fr; gap: 2px; } .fc-hero { flex-direction: column; text-align: center; } }

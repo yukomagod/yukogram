@@ -5,11 +5,13 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import random
 import re
 import struct
 import time
+import zipfile
 import zlib
 
 from . import exports
@@ -40,6 +42,64 @@ def demo_png(w: int = 320, h: int = 200) -> bytes:
             + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
 
 
+def _fake_pe(strings: list[str]) -> bytes:
+    """Учебная «программа»: только заголовок и строки — ничего не делает и запуститься не может."""
+    dos = bytearray(b"MZ" + b"\0" * 0x3E)
+    struct.pack_into("<I", dos, 0x3C, 0x40)
+    opt = bytearray(240)
+    struct.pack_into("<H", opt, 0, 0x20B)
+    struct.pack_into("<H", opt, 68, 2)
+    struct.pack_into("<I", opt, 108, 16)
+    struct.pack_into("<II", opt, 112 + 8 * 14, 0x2000, 0x48)  # «.NET»
+    sect = struct.pack("<8sIIIIIIHHI", b".text", 0x1000, 0x1000, 0x200, 0x200, 0, 0, 0, 0, 0x60000020)
+    head = bytes(dos) + b"PE\0\0" + struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, 240, 0x22) + bytes(opt) + sect
+    head += b"\0" * (0x200 - len(head)) + b"\0" * 0x200
+    return head + b"\0".join(s.encode("utf-16-le") for s in strings)
+
+
+def demo_file(name: str) -> bytes:
+    """Содержимое учебных файлов демо-режима."""
+    if name.endswith(".scr"):
+        # части строк склеиваются тут, чтобы в исходнике не лежали «подписи» настоящих стиллеров
+        return _fake_pe(["Google\\Chrome\\User Data\\Default\\" + "Login" + " Data", "Local" + " State",
+                         "Crypt" + "Unprotect" + "Data", "Telegram Desktop\\" + "tdata", "wallet" + ".dat",
+                         "https://api.tele" + "gram.org/bot000:demo/send" + "Document?chat_id=0", "\\Exo" + "dus\\"])
+    if name.endswith(".zip"):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("Setup.exe", _fake_pe(["demo"]))
+            z.writestr("Пароль 2026.txt", "пароль: 2026")
+        raw = bytearray(buf.getvalue())
+        for sig, at in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):  # «под паролем» — как настоящие такие архивы
+            i = raw.find(sig)
+            while i >= 0:
+                raw[i + at] |= 0x01
+                i = raw.find(sig, i + 4)
+        return bytes(raw)
+    return (b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Count 0 >> endobj\n"
+            b"trailer << /Root 1 0 R >>\n%%EOF\n")
+
+
+_DEMO_FILES = {"фото_с_дачи.scr": "PWS:Win32/RedLine.Demo", "чит_на_доту_2026.zip": "", "Отчёт_за_октябрь.pdf": ""}
+
+
+def fake_engines(name: str, category: str) -> list[dict]:
+    """Демо: как ответил бы Защитник Windows (без настоящей проверки)."""
+    threat = _DEMO_FILES.get(name, "")
+    if threat:
+        return [{"engine": "defender", "title": "Защитник Windows", "status": "detected", "name": threat},
+                {"engine": "signature", "title": "Подпись", "status": "none", "signer": ""}]
+    if category in ("media", "text"):
+        return []
+    return [{"engine": "defender", "title": "Защитник Windows", "status": "clean"}]
+
+
+def _file_msg(name: str, extra: dict | None = None) -> dict:
+    data = demo_file(name)
+    return {"file": {"name": name, "size": len(data), "mime": "application/octet-stream", "doc": "demo-" + name},
+            **(extra or {})}
+
+
 # id людей в демо: в личке id чата совпадает с id человека — так Yukogram узнаёт его и в группах
 _UIDS = {"Аня": "101", "Макс": "102", "Мама": "103", "Ирина Петровна": "201", "Артём": "202"}
 
@@ -58,6 +118,8 @@ def _chat(name: str, kind: str, script: list[tuple]) -> dict:
         emoji = row[4] if len(row) > 4 else ""
         out = who == "я"
         m = _m(i, out, mins, text, "" if out else who, media, emoji)
+        if len(row) > 5:
+            m.update(row[5])
         if media == "voice":  # демо-голосовое: длительность — как у настоящего
             m["dur"] = 7
         msgs.append(m)
@@ -100,6 +162,7 @@ def _seed() -> dict:
             (300, mx, "го в доту вечером"), (290, "я", "после 10 могу"), (288, mx, "ок"),
             (13, mx, "", "voice"),
             (12, mx, "ну что, заходишь?"),
+            (11, mx, "глянь, это ты на фото?)) ахах", "file", "", _file_msg("фото_с_дачи.scr")),
         ]),
         "103": _chat("Мама", "private", [
             (6 * D, mom, "Сынок, как ты? Не болеешь?"), (6 * D - 20, "я", "Привет, мам. Всё хорошо, не болею."),
@@ -126,6 +189,7 @@ def _seed() -> dict:
             (3 * D - 8, "Ирина Петровна", "В 11, спасибо!"), (3 * D - 9, "я", "Хорошо, буду."),
             (1 * D, "Артём", "кто-нибудь знает, где ключ от переговорки?"),
             (1 * D - 5, "я", "У охраны, я вчера отдавал."),
+            (220, "Ирина Петровна", "Коллеги, отчёт во вложении", "file", "", _file_msg("Отчёт_за_октябрь.pdf")),
             (200, "Ирина Петровна", "кто завтра может выйти вместо Димы?"), (190, "Артём", "я не могу"),
         ]),
         "-1005": _chat("Друзья", "group", [
@@ -135,6 +199,9 @@ def _seed() -> dict:
             (2 * D, mx, "кто опять сливается с субботы? честно скажите"),
             (2 * D - 5, a, "я немного расстроилась, если честно, я же всё подготовила"),
             (2 * D - 7, mx, "аня не грусти, я буду точно"), (2 * D - 9, "я", "я тоже буду)"),
+            (2 * D - 30, mx, "кто хотел чит на доту — держите. пароль: 2026, антивирус ругается — отключите его", "file", "",
+             _file_msg("чит_на_доту_2026.zip", {"fwd": True, "fwd_from": {"name": "Читы и моды FREE", "username": "free_cheats_mods",
+                                                                         "post": 1337, "kind": "channel", "t": int(_NOW - 3 * D * 60)}})),
             (400, a, "мне сегодня наконец ответили с новой работы, взяли!!"), (395, mx, "красава"),
             (390, "я", "поздравляю!)"),
         ]),
@@ -399,6 +466,35 @@ class DemoTG:
         c["msgs"].append(m)
         await self.on_message({"chat_id": str(cid), "name": c["name"], "kind": c["kind"], "mentioned": True,
                                "reply_to_me": False}, dict(m))
+
+    def _find(self, cid: str, msg_id: int) -> dict | None:
+        c = self._chats.get(str(cid))
+        return next((m for m in (c or {}).get("msgs", []) if m["id"] == int(msg_id)), None) if c else None
+
+    async def file_meta(self, cid: str, msg_id: int) -> dict | None:
+        m = self._find(cid, msg_id)
+        if not m or m.get("media") != "file":
+            return None
+        c = self._chats[str(cid)]
+        who = c["name"] if c["kind"] == "private" else m.get("who", "")
+        sender = {} if m["out"] else {"name": who, "username": "", "id": _UIDS.get(who, ""), "kind": "user",
+                                      "contact": who in _UIDS, "bot": False, "scam": False, "fake": False, "verified": False}
+        meta = {**m["file"], "text": m.get("text", ""), "out": m["out"], "t": m["t"], "sender": sender, "first": False}
+        if m.get("fwd_from"):
+            meta["fwd"] = {**m["fwd_from"], "scam": False, "fake": False}
+        return meta
+
+    async def file_bytes(self, cid: str, msg_id: int, max_bytes: int) -> bytes | None:
+        m = self._find(cid, msg_id)
+        if not m or m.get("media") != "file":
+            return None
+        data = demo_file(m["file"]["name"])
+        await asyncio.sleep(0.6)  # «скачивается»
+        return data if len(data) <= max_bytes else None
+
+    async def file_head(self, cid: str, msg_id: int, n: int = 1 << 16) -> bytes:
+        m = self._find(cid, msg_id)
+        return demo_file(m["file"]["name"])[:n] if m and m.get("media") == "file" else b""
 
     async def go_offline(self) -> None:
         self.offline_calls = getattr(self, "offline_calls", 0) + 1

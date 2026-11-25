@@ -492,6 +492,39 @@ def create_app(engine: Engine, port: int) -> Starlette:
         from .changelog import CHANGELOG
         return {"version": __version__, "versions": CHANGELOG}
 
+    async def fc_check(request, body):
+        try:
+            return await engine.file_check(str(body.get("cid", "")), int(body.get("mid")), force=bool(body.get("force")))
+        except (TypeError, ValueError):
+            raise UserError("Не понял, какой файл проверить")
+
+    async def fc_get(request, body):
+        return engine.file_check_get(request.query_params.get("key", ""))
+
+    async def fc_upload(request, body):
+        name = urllib.parse.unquote(request.headers.get("x-filename", "") or "файл")
+        if int(request.headers.get("content-length") or 0) > 200 * 1024 * 1024:
+            raise UserError("Файл больше 200 МБ — выбери его кнопкой «Выбрать файл», так он проверится по месту")
+        data = await request.body()
+        if not data:
+            raise UserError("Файл пустой")
+        return await engine.file_check_bytes(name, data)
+
+    async def fc_pick(request, body):
+        return await engine.file_check_pick()
+
+    async def fc_path(request, body):
+        return await engine.file_check_path(str(body.get("path", "")))
+
+    async def fc_downloads(request, body):
+        return await engine.file_check_downloads()
+
+    async def fc_history(request, body):
+        return engine.file_check_history()
+
+    async def fc_explain(request, body):
+        return await engine.file_check_explain(str(body.get("key", "")))
+
     async def limits_get(request, body):
         return await engine.limits_refresh()
 
@@ -624,6 +657,14 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/demo/scenario", demo_scenario, P),
         r("/api/quit", quit_, P),
         r("/api/limits", limits_get),
+        r("/api/filecheck", fc_check, P),
+        r("/api/filecheck/get", fc_get),
+        r("/api/filecheck/upload", fc_upload, P),
+        r("/api/filecheck/pick", fc_pick, P),
+        r("/api/filecheck/path", fc_path, P),
+        r("/api/filecheck/downloads", fc_downloads),
+        r("/api/filecheck/history", fc_history),
+        r("/api/filecheck/explain", fc_explain, P),
         r("/api/limits/probe", limits_probe, P),
         Route("/api/control/{action}", control, methods=["GET", "POST"]),
         Mount("/static", Static(directory=str(WEB)), name="static"),

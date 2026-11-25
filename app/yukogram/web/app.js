@@ -30,6 +30,7 @@ const S = {
   digest: null, digestDay: 'today', promisesList: null, remindOpen: null, exporting: false,
   shot: null, schedOpen: false, sched: {}, schedShow: false, stats: null, statSel: null, statData: null,
   globHits: null, loadingOlder: false, csearch: null,
+  fc: {}, fcOpen: null, fcReport: null, fcExplain: false,
   // Панель «Собеседник»: на широком экране помним, открыта ли она; на узком открываем только по кнопке
   personOpen: store.get('dv-person') !== '0', personTemp: false,
 };
@@ -71,6 +72,8 @@ const ICON = {
   camera: '<svg viewBox="0 0 24 24"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.8l1.5-2h4.4l1.5 2h1.8A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.5"/></svg>',
   clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
   gauge: '<svg viewBox="0 0 24 24"><path d="M4.2 17a8.5 8.5 0 1 1 15.6 0"/><path d="M12 13.6l3.6-4.4"/><circle cx="12" cy="14" r="1.4"/><path d="M7 17h10"/></svg>',
+  file: '<svg viewBox="0 0 24 24"><path d="M6.5 3h7l4 4v13.5a.5.5 0 0 1-.5.5h-10.5a.5.5 0 0 1-.5-.5V3.5a.5.5 0 0 1 .5-.5z"/><path d="M13.5 3v4h4"/></svg>',
+  shield: '<svg viewBox="0 0 24 24"><path d="M12 2.8l7.6 3v5.7c0 4.7-3.2 8.4-7.6 9.7-4.4-1.3-7.6-5-7.6-9.7V5.8z"/><path d="M8.6 12.2l2.4 2.4 4.5-4.7"/></svg>',
   chart: '<svg viewBox="0 0 24 24"><path d="M4 20V4M4 20h16"/><path d="M8 16v-4M12 16V8M16 16v-6"/></svg>',
   brief: '<svg viewBox="0 0 24 24"><path d="M5 6h14M5 10h14M5 14h9M5 18h6"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M14.5 3.5l6 6-3 1.5-3.5 3.5.5 4-2 1-3.5-3.5L5 20.5 3.5 19l4.5-4L4.5 11.5l1-2 4 .5L13 6.5z"/></svg>',
@@ -245,6 +248,7 @@ function onEvent(ev) {
       if (S.journal) { S.journal.unshift(ev.entry); if (S.page === 'journal') renderJournalList(); }
       break;
     case 'usage': if (S.state) { S.state.usage = ev.usage; renderTop(); } break;
+    case 'filecheck': onFilecheck(ev); break;
     case 'limits':
       if (!S.state) break;
       S.state.limits = ev.limits;
@@ -463,6 +467,7 @@ function renderDrawer() {
       <button class="dr-item" data-act="toggle-set" data-k="ghost">${ICON.ghost}<span>Режим призрака</span><span class="mini-sw ${st.settings.ghost ? 'on' : ''}"></span></button>
       <button class="dr-item" data-act="toggle-set" data-k="streamer">${ICON.streamer}<span>Режим стримера</span><span class="mini-sw ${st.settings.streamer ? 'on' : ''}"></span></button>
       <button class="dr-item" data-act="read-all">${ICON.readall}<span>Прочитать все чаты</span></button>
+      <button class="dr-item" data-act="fc-tool">${ICON.shield}<span>Проверка файлов</span></button>
       <button class="dr-item" data-act="limits">${ICON.gauge}<span>Лимиты ИИ</span>${(() => { const M = limitsMain(st.limits); return M ? `<span class="dr-lim ${M.local ? 'ok' : limLevel(M.left)}">${M.local ? '∞' : pct(M.left) + '%'}</span>` : ''; })()}</button>
       <nav class="dr-menu">${items.map(([id, n, ic]) => `<a class="dr-item" href="#${id}" data-act="drawer-go">${ic}<span>${n}</span>${id === 'help' && fresh ? '<b class="nbadge new">новое</b>' : ''}${id === 'digest' && dueCount() ? `<b class="nbadge warn">${dueCount()}</b>` : ''}</a>`).join('')}</nav>
       <div class="dr-foot">Yukogram ${esc(st.version)}${st.ai.provider === 'claude_code' ? ' · по подписке Claude' : ' · ' + money(st.usage.today) + ' сегодня'}</div>
@@ -819,6 +824,179 @@ function popBadges(container) {
     if (b && n > was) b.classList.add('pop');
     S.unreadSeen[el.dataset.id] = n;
   });
+}
+
+// ------------------------------------------------------------------ проверка файлов
+
+const SHIELD_PATH = 'M12 2.8l7.6 3v5.7c0 4.7-3.2 8.4-7.6 9.7-4.4-1.3-7.6-5-7.6-9.7V5.8z';
+const SHIELD_MARK = {
+  ok: '<path d="M8.4 12.3l2.5 2.5 4.8-5"/>', warn: '<path d="M12 7.8v5.2"/><path d="M12 16.2h.01"/>',
+  danger: '<path d="M9.3 9.3l5.4 5.4M14.7 9.3l-5.4 5.4"/>', unknown: '<path d="M10.2 9.6a1.9 1.9 0 0 1 3.7.6c0 1.3-1.9 1.6-1.9 2.9"/><path d="M12 16h.01"/>',
+  checking: '', none: '<path d="M12 8v4.5M9.8 10.3h4.4"/>',
+};
+const shield = (st) => `<svg class="shd" viewBox="0 0 24 24" aria-hidden="true"><path d="${SHIELD_PATH}"/>${SHIELD_MARK[st] ?? ''}</svg>`;
+const FC_LABEL = { ok: 'безопасно', warn: 'осторожно', danger: 'опасно', unknown: 'не проверить', checking: 'проверяю…', none: 'проверить' };
+function fmtSize(n) {
+  n = +n || 0;
+  if (n < 1024) return `${n} Б`;
+  if (n < 1048576) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0).replace('.', ',')} КБ`;
+  if (n < 1073741824) return `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0).replace('.', ',')} МБ`;
+  return `${(n / 1073741824).toFixed(1).replace('.', ',')} ГБ`;
+}
+const fileExt = (name) => ((String(name || '').match(/\.([^.\s]{1,8})$/) || [])[1] || '').toLowerCase();
+const fcBadge = (m) => S.fc[S.cur + ':' + m.id] || m.fc || null;
+
+function fileCard(m) {
+  const f = m.file || { name: 'файл', size: 0 };
+  const b = fcBadge(m);
+  const st = b?.status || 'none';
+  const label = st === 'danger' && b.kind ? 'опасно: ' + (KIND_SHORT[b.kind] || 'вирус') : st === 'warn' && b.kind ? 'подозрительно' : FC_LABEL[st];
+  const ext = fileExt(f.name);
+  return `<div class="fcard ${st}" data-act="fc-open" data-id="${esc(m.id)}" role="button" tabindex="0" title="${esc(b?.title || 'Проверить файл на вирусы')}">
+    <span class="fico">${ext ? `<b>${esc(ext.slice(0, 4))}</b>` : ICON.file}<i class="scan"></i></span>
+    <span class="fmeta"><span class="fname">${esc(f.name)}</span><span class="fsub">${fmtSize(f.size)}<span class="fbadge ${st}">${shield(st)}${esc(label)}</span></span></span></div>`;
+}
+const KIND_SHORT = {
+  stealer: 'стиллер', rat: 'троян RAT', trojan: 'троян', downloader: 'загрузчик', ransomware: 'шифровальщик', miner: 'майнер',
+  banker: 'банковский троян', spyware: 'шпион', keylogger: 'кейлоггер', virus: 'вирус', worm: 'червь', backdoor: 'бэкдор',
+  phishing: 'фишинг', adware: 'нежелательная', hacktool: 'хактул', exploit: 'эксплойт',
+};
+
+function fcAdvice(r) {
+  if (r.status === 'danger') {
+    if (r.kind === 'banker') return ['Не устанавливай это приложение. Если уже установил — удали его, позвони в банк по номеру с карты и смени пароли от банка и почты.'];
+    return ['Не открывай и не распаковывай файл, удали сообщение. Не отключай антивирус — об этом просят как раз мошенники.',
+      'Если уже открывал: с другого устройства смени пароли (почта, банки, Steam, Discord), в Telegram — Настройки → Устройства → «Завершить все другие сеансы» и включи облачный пароль.',
+      'Проверь компьютер Защитником Windows: «Безопасность Windows» → «Защита от вирусов и угроз» → «Параметры сканирования» → «Полное сканирование».'];
+  }
+  if (r.status === 'warn') return ['Открывай, только если ждал этот файл и уверен, что его прислал сам человек, — уточни у него голосом или в другом мессенджере. Аккаунты друзей угоняют и рассылают с них вирусы.',
+    'Если файл просит включить макросы, отключить антивирус или ввести пароль — не делай этого.'];
+  if (r.status === 'unknown') return ['Файл не удалось проверить целиком. Не открывай его, пока не убедишься, что всё в порядке: сохрани файл и проверь его кнопкой «Выбрать файл» в «Проверке файлов».'];
+  return ['Признаков опасности нет. Но если файл после открытия просит включить макросы, ввести пароль или отключить антивирус — закрой его.'];
+}
+
+function fcReportHtml(r) {
+  const f = r.facts || {};
+  const rows = (list) => list.map((x) => `<div class="fc-row ${esc(x.level || '')}"><span>${esc(x.label)}</span><b>${esc(x.value)}</b></div>`).join('');
+  const reasons = (r.reasons || []).map((x) => `<li class="${esc(x.level)}">${shield(x.level === 'info' ? 'none' : x.level)}<span>${esc(x.text)}</span></li>`).join('');
+  const engines = (r.engines || []).map((e) => {
+    const txt = e.engine === 'signature'
+      ? ({ valid: `подписана: ${e.signer || 'подпись действительна'}`, none: 'подписи разработчика нет', broken: 'подпись повреждена', untrusted: `подпись недоверенная${e.signer ? ' (' + e.signer + ')' : ''}` }[e.status] || 'не удалось проверить')
+      : ({ clean: e.detail || 'угроз не найдено', detected: `угроза: ${e.name || 'найдена'}`, removed: 'удалил файл сразу — это угроза', suspicious: e.detail || 'подозрительный', unknown: e.detail || 'не знает этот файл', unavailable: e.detail ? `недоступен (${e.detail})` : 'недоступен', error: e.detail || 'ошибка проверки' }[e.status] || e.status);
+    const lvl = { detected: 'danger', removed: 'danger', suspicious: 'warn', broken: 'danger', clean: 'ok', valid: 'ok', none: '', untrusted: 'warn' }[e.status] || '';
+    return `<div class="fc-row ${lvl}"><span>${esc(e.title)}</span><b>${esc(txt)}${e.link ? ` <a href="${esc(e.link)}" target="_blank" rel="noopener">отчёт</a>` : ''}</b></div>`;
+  }).join('');
+  const inner = (f.inner || []).length ? `<section class="fc-sec"><h3>Что внутри${f.inner_count > f.inner.length ? ` (${f.inner_count})` : ''}</h3><div class="fc-inner">${f.inner.map((x) => `<span class="fc-file ${esc(x.flag || '')}">${x.enc ? ICON.lock : ''}${esc(x.name)}${x.size ? `<em>${fmtSize(x.size)}</em>` : ''}</span>`).join('')}</div></section>` : '';
+  const urls = (f.urls || []).length ? `<section class="fc-sec"><h3>Адреса внутри файла</h3><div class="fc-urls">${f.urls.slice(0, 10).map((u) => `<code>${esc(u)}</code>`).join('')}</div></section>` : '';
+  const about = [f.type, f.built, f.packer ? 'упаковщик ' + f.packer : '', f.company ? 'выдаёт себя за: ' + f.company : '', f.original && f.original !== r.name ? 'исходное имя: ' + f.original : '', f.lnk_target ? 'ведёт на: ' + f.lnk_target : ''].filter(Boolean);
+  const ai = r.ai ? `<div class="fc-ai">${ICON.spark}<p>${esc(r.ai)}</p></div>`
+    : `<button class="btn fc-aibtn" data-act="fc-explain" data-key="${esc(r.key)}" ${S.fcExplain ? 'disabled' : ''}>${S.fcExplain ? '<span class="spin"></span> ИИ разбирает файл…' : ICON.spark + ' Разобрать с ИИ'}</button>`;
+  return `<div class="fc-hero ${esc(r.status)}">
+      <div class="fc-big">${shield(r.status)}<i></i><i></i></div>
+      <div class="fc-head"><b>${esc(r.title || 'Проверка файла')}</b><span>${esc(r.name || '')}${r.size ? ' · ' + fmtSize(r.size) : ''}</span>
+        ${r.kind_about ? `<p>Это ${esc(KIND_SHORT[r.kind] || '')}: ${esc(r.kind_about)}.</p>` : ''}</div>
+    </div>
+    <div class="fc-meter ${esc(r.status)}" title="Насколько опасно: ${r.score || 0} из 100"><i style="--w:${((r.score || 0) / 100).toFixed(3)}"></i></div>
+    ${about.length ? `<p class="fc-about muted">${about.map(esc).join(' · ')}</p>` : ''}
+    ${reasons ? `<section class="fc-sec"><h3>Почему так</h3><ul class="fc-reasons">${reasons}</ul></section>` : ''}
+    ${engines ? `<section class="fc-sec"><h3>Антивирусы и подпись</h3>${engines}</section>` : ''}
+    ${(r.origin || []).length ? `<section class="fc-sec"><h3>Откуда файл</h3>${rows(r.origin)}</section>` : ''}
+    ${inner}${urls}
+    <section class="fc-sec fc-advice ${esc(r.status)}"><h3>Что делать</h3>${fcAdvice(r).map((t) => `<p>${esc(t)}</p>`).join('')}</section>
+    <section class="fc-sec">${ai}</section>
+    ${f.sha256 ? `<div class="fc-hash"><span class="muted">SHA-256</span><code>${esc(f.sha256)}</code><button class="linkbtn" data-act="fc-copy" data-v="${esc(f.sha256)}">копировать</button>
+      <a class="linkbtn" href="https://www.virustotal.com/gui/file/${esc(f.sha256)}" target="_blank" rel="noopener" title="Откроется в браузере; туда уйдёт только хэш, не файл">открыть в VirusTotal</a></div>` : ''}`;
+}
+
+function fcModal(body, foot = '') {
+  const m = modalHost('fcmodal', 'fcmodal');
+  m.innerHTML = `<div class="sm-back" data-act="fc-close"></div>
+    <div class="sm-panel fc-panel" role="dialog" aria-label="Проверка файла">
+      <header class="sm-head"><b>Проверка файла</b><span class="spacer"></span><button class="iconbtn" data-act="fc-close" aria-label="Закрыть">${ICON.close}</button></header>
+      <div class="sm-body fc-body">${body}</div>${foot ? `<footer class="lim-foot">${foot}</footer>` : ''}
+    </div>`;
+  return m;
+}
+const fcChecking = (name) => `<div class="fc-checking"><div class="fc-big checking">${shield('checking')}<i></i><i></i><span class="beam"></span></div>
+  <b>Проверяю файл…</b><p class="muted">${esc(name || '')}</p><p class="muted">Скачиваю в память, разбираю содержимое, спрашиваю Защитник Windows${S.state?.settings?.vt_key ? ' и VirusTotal' : ''}.</p></div>`;
+
+function showFcReport(r) {
+  S.fcOpen = r.key;
+  S.fcReport = r;
+  const when = r.t ? new Date(r.t * 1000).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+  const again = r.cid ? `<button class="btn" data-act="fc-again" data-cid="${esc(r.cid)}" data-id="${esc(r.mid)}">Проверить заново</button>` : '';
+  fcModal(fcReportHtml(r), `<span class="muted">${when ? 'Проверено ' + when : ''}</span><span class="spacer"></span>${again}`);
+}
+
+async function openFileCheck(cid, mid, force = false) {
+  const m = S.view?.messages.find((x) => String(x.id) === String(mid));
+  S.fcOpen = 'tg:' + cid + ':' + mid;
+  fcModal(fcChecking(m?.file?.name));
+  try {
+    const r = await api('/api/filecheck', { cid, mid: +mid, force });
+    if (S.fcOpen === 'tg:' + cid + ':' + mid) showFcReport(r);
+  } catch (e) {
+    if (S.fcOpen === 'tg:' + cid + ':' + mid) fcModal(`<div class="fc-checking"><div class="fc-big unknown">${shield('unknown')}</div><b>Проверить не вышло</b><p class="muted">${esc(e.message)}</p></div>`);
+  }
+}
+
+function onFilecheck(ev) {
+  const k = ev.chat_id + ':' + ev.msg_id;
+  if (ev.badge) S.fc[k] = ev.badge; else delete S.fc[k];
+  if (S.cur === ev.chat_id && S.view) {
+    const m = S.view.messages.find((x) => String(x.id) === String(ev.msg_id));
+    const card = $(`#msgs .fcard[data-id="${CSS.escape(String(ev.msg_id))}"]`);
+    if (m && card) {
+      card.outerHTML = fileCard(m);
+      if (ev.badge?.status === 'danger') $(`#msgs .fcard[data-id="${CSS.escape(String(ev.msg_id))}"]`)?.classList.add('alarm');
+    }
+  }
+  if (ev.badge?.status === 'danger' && S.cur !== ev.chat_id && windowFocused()) toast(`⚠ Опасный файл в чате «${chatName(ev.chat_id)}»: ${ev.badge.title}`, 'err', 9000);
+}
+
+// Окно «Проверка файлов»: перетащить, выбрать на компьютере, недавние загрузки, история
+async function openFcTool() {
+  S.fcOpen = 'tool';
+  const m = modalHost('fcmodal', 'fcmodal');
+  const draw = (dl, hist) => {
+    if (S.fcOpen !== 'tool') return;
+    const st = (x) => `<span class="fbadge ${esc(x.status)}">${shield(x.status)}${esc(x.kind ? (KIND_SHORT[x.kind] || x.title) : FC_LABEL[x.status] || x.status)}</span>`;
+    m.innerHTML = `<div class="sm-back" data-act="fc-close"></div>
+      <div class="sm-panel fc-panel" role="dialog" aria-label="Проверка файлов">
+        <header class="sm-head"><b>Проверка файлов</b><span class="spacer"></span><button class="iconbtn" data-act="fc-close" aria-label="Закрыть">${ICON.close}</button></header>
+        <div class="sm-body fc-body">
+          <div class="fc-drop" id="fc-drop">${shield('none')}<b>Перетащи файл сюда</b><span class="muted">или</span>
+            <button class="btn primary" data-act="fc-pick">Выбрать файл…</button>
+            <span class="muted small">Выбранный кнопкой файл проверится вместе с тем, с какого сайта он скачан. Сам файл никуда не отправляется.</span></div>
+          ${S.state?.demo ? '' : `<section class="fc-sec"><h3>Недавние загрузки</h3>${dl === null ? '<p class="muted"><span class="spin"></span> смотрю папку «Загрузки»…</p>'
+            : dl.items.length ? `<div class="fc-list">${dl.items.map((x) => `<button class="fc-li ${x.risky ? 'risky' : ''}" data-act="fc-path" data-path="${esc(x.path)}"><span class="fico sm"><b>${esc(fileExt(x.name).slice(0, 4))}</b></span><span class="fmeta"><span class="fname">${esc(x.name)}</span><span class="fsub">${fmtSize(x.size)}${x.host ? ' · с ' + esc(x.host) : ''} · ${esc(listTime(x.t))}</span></span></button>`).join('')}</div>` : '<p class="muted">В папке «Загрузки» пусто.</p>'}</section>`}
+          <section class="fc-sec"><h3>Уже проверено</h3>${hist === null ? '<p class="muted"><span class="spin"></span></p>' : hist.items.length
+            ? `<div class="fc-list">${hist.items.map((x) => `<button class="fc-li" data-act="fc-show" data-key="${esc(x.key)}"><span class="fmeta"><span class="fname">${esc(x.name || 'файл')}</span><span class="fsub">${x.chat ? esc(x.chat) + ' · ' : ''}${esc(listTime(x.t))}</span></span>${st(x)}</button>`).join('')}</div>`
+            : '<p class="muted">Пока ничего. Присланные файлы проверяются сами — значок-щит у файла в переписке.</p>'}</section>
+        </div>
+      </div>`;
+  };
+  draw(null, null);
+  const [dl, hist] = await Promise.all([S.state?.demo ? { items: [] } : api('/api/filecheck/downloads').catch(() => ({ items: [] })), api('/api/filecheck/history').catch(() => ({ items: [] }))]);
+  draw(dl, hist);
+}
+
+async function fcRun(promise, name) {
+  S.fcOpen = 'local';
+  fcModal(fcChecking(name));
+  try {
+    const r = await promise;
+    if (r.cancelled) { openFcTool(); return; }
+    showFcReport(r);
+  } catch (e) {
+    fcModal(`<div class="fc-checking"><div class="fc-big unknown">${shield('unknown')}</div><b>Проверить не вышло</b><p class="muted">${esc(e.message)}</p></div>`);
+  }
+}
+function fcCheckFiles(files) {
+  const f = files && files[0];
+  if (!f) return;
+  if (f.size > 200 * 1048576) { toast('Файл больше 200 МБ — выбери его кнопкой «Выбрать файл», так он проверится на месте', 'err'); return; }
+  fcRun(f.arrayBuffer().then((buf) => api('/api/filecheck/upload', undefined, { raw: buf, filename: f.name })), f.name);
 }
 
 // Папки: как в Telegram, слева
@@ -1275,7 +1453,8 @@ function msgHtml(m, fresh) {
       ? `<img class="${pv}" loading="lazy" alt="${m.media === 'sticker' ? 'стикер ' + esc(m.emoji || '') : 'фото'}" data-photo src="${photoUrl(S.cur, m.id)}">`
       : `<span class="vbox ${pv}"><img loading="lazy" alt="" data-photo src="${photoUrl(S.cur, m.id)}"><i>▶${esc(dur)}</i></span>`)
     : '';
-  const media = m.media ? `<span class="media">${esc(mediaLabel(m.media, m.emoji))}</span>${m.text ? ' ' : ''}` : '';
+  const media = m.media === 'file' && m.id && !m.deleted ? fileCard(m)
+    : m.media ? `<span class="media">${esc(mediaLabel(m.media, m.emoji))}</span>${m.text ? ' ' : ''}` : '';
   const heard = m.heard ? `<span class="heard" title="Расшифровка Telegram — её же видит ИИ">«${esc(m.heard)}»</span>` : '';
   const who = !m.out && S.view?.chat.kind === 'group' && m.who
     ? `<span class="who" style="color:${nameColor(m.sid || m.who)}"${m.sid ? ` data-act="profile" data-id="${esc(m.sid)}" role="button" title="Профиль"` : ''}>${esc(m.who)}</span>` : '';
@@ -2782,6 +2961,17 @@ function renderSettings() {
       ${field('daily_max_calls', 'Дневной лимит запросов', `<div class="pair">${num('daily_max_calls', 0, 100000, 'в день')}</div>`, `Сегодня: ${fmtNum((st.limit || {}).today || 0)}. При 80% Yukogram предупредит, при 100% — до завтра перестанет отвечать и подбирать варианты сам (по кнопке — можно). 0 — без лимита.`)}
     </section>
 
+    <section class="sec" id="sec-files"><h2>Проверка файлов</h2>
+      <p class="hint">Присланный файл Yukogram скачивает в память и разбирает: настоящий тип (не прячется ли программа под фото), что умеет программа (пароли браузеров, вход Telegram, кошельки, отправка в бота), сценарии, архивы, ярлыки, документы, приложения Android. Потом — Защитник Windows. У файла в переписке появляется щит: безопасно, осторожно или опасно и что это — стиллер, троян, шифровальщик. Сам файл никуда не отправляется.</p>
+      <div class="actions" style="margin-bottom:10px"><button class="btn" data-act="fc-tool">${ICON.shield} Проверить файл с компьютера</button></div>
+      ${field('filecheck_auto', 'Проверять присланные файлы сразу', sw('filecheck_auto'), 'Иначе — по щелчку по файлу.')}
+      ${field('filecheck_where', 'Где', `<div class="seg">${[['private', 'Только лички'], ['groups', 'Лички и группы'], ['all', 'И каналы']].map(([v, n]) => `<button class="${s.filecheck_where === v ? 'on' : ''}" data-act="set-ui" data-k="filecheck_where" data-v="${v}">${n}</button>`).join('')}</div>`)}
+      ${field('filecheck_max_mb', 'Скачивать для проверки', `<div class="pair">${num('filecheck_max_mb', 1, 200, 'МБ и меньше')}</div>`, 'Файлы больше проверяются по имени и началу файла. Фото, видео и музыка, присланные файлом, — только по началу (не прячется ли там программа).')}
+      ${field('filecheck_notify', 'Предупреждать об опасных', sw('filecheck_notify'), 'Уведомление, если прислали вирус, стиллер или фишинг.')}
+      ${S.state.windows ? field('filecheck_defender', 'Защитник Windows', sw('filecheck_defender'), 'Ещё одна проверка — базами Защитника и облаком Microsoft. Если он найдёт угрозу, Windows может и сама показать уведомление — это нормально.') : ''}
+      ${field('vt_key', 'Ключ VirusTotal', txt('vt_key', 'необязательно', 'password'), 'Бесплатный ключ: зарегистрируйся на <a href="https://www.virustotal.com/gui/join-us" target="_blank" rel="noopener">virustotal.com</a> → профиль → API Key. Тогда к итогу добавится мнение ~70 антивирусов. Туда уходит только хэш (отпечаток) файла, сам файл — нет.')}
+    </section>
+
     <section class="sec" id="sec-privacy"><h2>Журнал и приватность</h2>
       <p class="hint">Что уходит в ИИ: портрет твоего стиля, примеры из выученных переписок (вместе с репликами собеседников), последние сообщения чата, свежие фото собеседника и карточка собеседника. Целиком переписки не отправляются, но фрагменты чужих сообщений — да. Голосовые расшифровывает Telegram, в ИИ уходит только текст. Чат, который не хочешь показывать ИИ, убери в «Моём стиле».</p>
       ${field('journal_days', 'Хранить журнал', `<div class="pair">${num('journal_days', 1, 3650, 'дней')}</div>`)}
@@ -2811,6 +3001,7 @@ const SET_GROUPS = [
   ['auto', 'Авто-ответы', 'modes', ['auto', 'typing']],
   ['promises', 'Обещания, сводка, стиль', 'digest', ['promises']],
   ['archive', 'Удалённые и изменённые', 'trash', ['archive']],
+  ['files', 'Проверка файлов', 'shield', ['files']],
   ['look', 'Оформление', 'moon', ['look']],
   ['privacy', 'Журнал и приватность', 'lock', ['privacy']],
   ['money', 'Расходы на ИИ', 'chart', ['money']],
@@ -2826,6 +3017,7 @@ function settingsValue(id) {
     case 'ai': return st.ai.provider === 'claude_code' ? 'по подписке' : st.ai.provider === 'openai' ? 'свой сервис' : 'ключ API';
     case 'notify': return { smart: 'только важные', all: 'обо всех', off: 'выключены' }[s.msg_notify] || '';
     case 'auto': return s.paused ? 'на паузе' : '';
+    case 'files': return s.filecheck_auto ? 'проверяю сам' : 'по кнопке';
     case 'look': return { system: 'как в системе', light: 'светлая', dark: 'тёмная', night: 'ночная' }[s.theme] || '';
     case 'app': return st.version;
     default: return '';
@@ -2843,12 +3035,12 @@ function settingsMenuHtml() {
         ${me.username ? `<span class="muted">@${esc(me.username)}</span>` : ''}</div>
     </div>
     <div class="sm-group">${item(SET_GROUPS[0])}</div>
-    <div class="sm-group">${SET_GROUPS.slice(1, 9).map(item).join('')}</div>
+    <div class="sm-group">${SET_GROUPS.slice(1, 10).map(item).join('')}</div>
     <div class="sm-group">
       <label class="sm-item sm-toggle">${ICON.zoom}<span>Масштаб интерфейса</span><span class="sw"><input type="checkbox" data-act="scale-toggle" ${scale !== 100 ? 'checked' : ''}><span></span></span></label>
       ${scale !== 100 ? `<div class="sm-scale"><input type="range" class="range" id="ui-scale" min="80" max="160" step="5" value="${scale}"><b id="ui-scale-v">${scale}%</b></div>` : ''}
     </div>
-    <div class="sm-group">${SET_GROUPS.slice(9).map(item).join('')}</div>
+    <div class="sm-group">${SET_GROUPS.slice(10).map(item).join('')}</div>
     <div class="sm-group">
       <a class="sm-item" href="#style">${ICON.style}<span>Мой стиль</span><em></em></a>
       <a class="sm-item" href="#modes">${ICON.modes}<span>Режимы ответа</span><em></em></a>
@@ -3118,6 +3310,26 @@ const ACT = {
     renderDrawer();
   },
   limits: () => { if (S.drawer) { S.drawer = false; renderDrawer(); } openLimits(); },
+  'fc-open': (a) => openFileCheck(S.cur, a.dataset.id),
+  'fc-again': (a) => openFileCheck(a.dataset.cid, a.dataset.id, true),
+  'fc-close': () => { S.fcOpen = null; closeModal($('#fcmodal')); },
+  'fc-tool': () => { if (S.drawer) { S.drawer = false; renderDrawer(); } openFcTool(); },
+  'fc-pick': () => fcRun(api('/api/filecheck/pick', {}), ''),
+  'fc-path': (a) => fcRun(api('/api/filecheck/path', { path: a.dataset.path }), a.dataset.path.split(/[\\/]/).pop()),
+  'fc-show': async (a) => {
+    try { showFcReport(await api('/api/filecheck/get?key=' + enc(a.dataset.key))); } catch (e) { toast(e.message, 'err'); }
+  },
+  'fc-explain': async (a) => {
+    if (S.fcExplain || !S.fcReport) return;
+    const rep = S.fcReport;
+    S.fcExplain = true;
+    showFcReport(rep);
+    const r = await run(() => api('/api/filecheck/explain', { key: a.dataset.key }));
+    S.fcExplain = false;
+    if (r && r.text) rep.ai = r.text;
+    if (S.fcOpen === rep.key) showFcReport(rep);
+  },
+  'fc-copy': (a) => { navigator.clipboard?.writeText(a.dataset.v).then(() => toast('Скопировано'), () => {}); },
   'limits-close': () => { S.limOpen = false; renderLimits(); },
   'limits-probe': async () => {
     if (S.limBusy) return;
@@ -3621,7 +3833,9 @@ document.addEventListener('keydown', (e) => {
     if (t.id === 'tg-code') { ACT['tg-signin'](); return; }
     if (t.id === 'tg-pass') { ACT['tg-password'](); return; }
     if (t.classList?.contains('citem')) { ACT['open-chat'](t); return; }
+    if (t.classList?.contains('fcard')) { ACT['fc-open'](t); return; }
   }
+  if (e.key === 'Escape' && $('#fcmodal')) { ACT['fc-close'](); return; }
   if (e.key === 'Escape' && S.limOpen) { ACT['limits-close'](); return; }
   if (e.key === 'Escape' && $('#profmodal')) { closeModal($('#profmodal')); return; }
   if (e.key === 'Escape' && S.csearch) { S.csearch = null; renderChatHead(); return; }
@@ -3634,6 +3848,19 @@ document.addEventListener('dragover', (e) => {
   if (d) { e.preventDefault(); d.classList.add('over'); }
 });
 document.addEventListener('dragleave', (e) => { e.target.closest?.('#drop')?.classList.remove('over'); });
+// Файл перетащили в окно (не в поле загрузки стиля) — проверить его на вирусы
+document.addEventListener('dragover', (e) => {
+  if (e.target.closest?.('#drop') || ![...(e.dataTransfer?.types || [])].includes('Files')) return;
+  e.preventDefault();
+  document.body.classList.add('fc-dragging');
+});
+document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('fc-dragging'); });
+document.addEventListener('drop', (e) => {
+  document.body.classList.remove('fc-dragging');
+  if (e.target.closest?.('#drop') || !e.dataTransfer?.files?.length) return;
+  e.preventDefault();
+  fcCheckFiles([...e.dataTransfer.files]);
+});
 document.addEventListener('drop', (e) => {
   const d = e.target.closest?.('#drop');
   if (!d) return;

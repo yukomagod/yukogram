@@ -143,6 +143,8 @@ def msg_dict(m, who: str = "") -> dict:
     }
     if kind in ("voice", "videonote", "audio", "video"):
         d["dur"] = _duration(m)
+    if kind == "file":
+        d["file"] = file_brief(m)
     for rc in getattr(getattr(m, "reactions", None), "results", None) or []:  # реакция, которую поставил ты
         if getattr(rc, "chosen_order", None) is not None and getattr(rc.reaction, "emoticon", None):
             d["my_reaction"] = rc.reaction.emoticon
@@ -153,6 +155,29 @@ def msg_dict(m, who: str = "") -> dict:
     if getattr(m, "edit_date", None):
         d["edit_t"] = int(m.edit_date.timestamp())
     return d
+
+
+def file_brief(m) -> dict:
+    """Имя, размер и тип присланного файла — для карточки файла в переписке."""
+    doc = getattr(m, "document", None)
+    name = ""
+    try:
+        name = (m.file.name or "") if m.file else ""
+    except Exception:
+        pass
+    return {"name": name or "файл", "size": int(getattr(doc, "size", 0) or 0),
+            "mime": str(getattr(doc, "mime_type", "") or ""), "doc": str(getattr(doc, "id", "") or "")}
+
+
+def _who(ent) -> dict:
+    """Кто это: имя, @username, в контактах ли, не пометил ли его Telegram как мошенника."""
+    if ent is None:
+        return {}
+    kind = "user" if type(ent).__name__ == "User" else ("channel" if getattr(ent, "broadcast", False) else "group")
+    return {"name": _name(ent), "username": getattr(ent, "username", "") or "", "id": str(getattr(ent, "id", "") or ""),
+            "kind": kind, "contact": bool(getattr(ent, "contact", False)), "bot": bool(getattr(ent, "bot", False)),
+            "scam": bool(getattr(ent, "scam", False)), "fake": bool(getattr(ent, "fake", False)),
+            "verified": bool(getattr(ent, "verified", False))}
 
 
 def _pick_size(photo, limit: int = PHOTO_MAX_SIDE):
@@ -643,6 +668,57 @@ class TG:
         self._require()
         peer = await self._peer(chat_id)
         await self._guard(self.client.send_read_acknowledge(peer))
+
+    async def file_meta(self, chat_id: str, msg_id: int) -> dict | None:
+        """Присланный файл и откуда он: имя, размер, кто прислал, откуда переслан, первое ли это сообщение."""
+        peer, m = await self._message(chat_id, msg_id)
+        if m is None or not getattr(m, "document", None) or is_link_preview(m):
+            return None
+        meta = {**file_brief(m), "text": getattr(m, "raw_text", "") or "", "out": bool(getattr(m, "out", False)),
+                "t": int(m.date.timestamp()) if getattr(m, "date", None) else 0}
+        try:
+            meta["sender"] = _who(await m.get_sender())
+        except Exception:
+            meta["sender"] = {}
+        fwd = getattr(m, "forward", None)
+        if fwd is not None:
+            src = None
+            for getter in ("get_chat", "get_sender"):
+                try:
+                    src = await getattr(fwd, getter)()
+                except Exception:
+                    src = None
+                if src is not None:
+                    break
+            info = _who(src) if src is not None else {"name": getattr(fwd, "from_name", "") or "скрытый отправитель"}
+            info["t"] = int(fwd.date.timestamp()) if getattr(fwd, "date", None) else 0
+            info["post"] = int(getattr(fwd, "channel_post", 0) or 0)
+            meta["fwd"] = info
+        try:  # было ли в этом чате что-нибудь раньше — или файл пришёл первым же сообщением
+            earlier = await self._guard(self.client.get_messages(peer, limit=1, max_id=int(msg_id)))
+            meta["first"] = not earlier
+        except Exception:
+            meta["first"] = False
+        return meta
+
+    async def file_bytes(self, chat_id: str, msg_id: int, max_bytes: int) -> bytes | None:
+        """Сам файл — в память, не на диск (None — если он больше max_bytes)."""
+        _, m = await self._message(chat_id, msg_id)
+        doc = getattr(m, "document", None) if m is not None else None
+        if doc is None or int(getattr(doc, "size", 0) or 0) > max_bytes:
+            return None
+        return await self._guard(self.client.download_media(m, file=bytes))
+
+    async def file_head(self, chat_id: str, msg_id: int, n: int = 1 << 16) -> bytes:
+        """Начало файла — чтобы узнать настоящий тип, не скачивая всё."""
+        _, m = await self._message(chat_id, msg_id)
+        doc = getattr(m, "document", None) if m is not None else None
+        if doc is None:
+            return b""
+        out = b""
+        async for chunk in self.client.iter_download(doc, request_size=n, limit=1):
+            out += bytes(chunk)
+        return out[:n]
 
     async def message_text(self, chat_id: str, msg_id: int) -> str:
         _, m = await self._message(chat_id, msg_id)

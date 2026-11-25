@@ -189,6 +189,13 @@ DEFAULTS: dict = {
     "ui_scale": 100,            # масштаб интерфейса, %
     "ui_rail": True,            # папки слева
     "ui_motion": "full",        # анимации: full — все | light — лёгкие | off — без анимаций
+    # Проверка присланных файлов: вирус, троян, стиллер — или безопасно
+    "filecheck_auto": True,     # проверять присланные файлы сразу
+    "filecheck_where": "groups",  # private — только лички | groups — лички и группы | all — и каналы
+    "filecheck_max_mb": 50,     # файлы больше — только по началу и по имени
+    "filecheck_notify": True,   # уведомлять, если прислали опасный файл
+    "filecheck_defender": True, # проверять ещё и Защитником Windows
+    "vt_key": "",               # ключ VirusTotal (по желанию): туда уходит только хэш файла
     "ui_enter": "suggest",      # Enter в поле: suggest — Yukogram сформулирует | send — отправить как есть
     # Как Premium, только локально
     "ghost": False,             # режим призрака
@@ -216,7 +223,7 @@ DEFAULTS: dict = {
     "keep_awake": "auto",       # не давать ПК засыпать: auto (пока есть чаты с «Авто») | always | off
 }
 
-SECRET_KEYS = ("anthropic_key", "openai_key", "tg_api_hash")
+SECRET_KEYS = ("anthropic_key", "openai_key", "tg_api_hash", "vt_key")
 
 LIMITS = {
     "variants": (1, 5),
@@ -237,6 +244,7 @@ LIMITS = {
     "ui_font": (12, 22),
     "ui_radius": (4, 24),
     "ui_scale": (80, 160),
+    "filecheck_max_mb": (1, 200),
 }
 
 # Предельная длина текстовых настроек
@@ -254,6 +262,7 @@ CHOICES = {
     "ui_bubble": ("tint", "green", "solid"),
     "ui_enter": ("suggest", "send"),
     "ui_motion": ("full", "light", "off"),
+    "filecheck_where": ("private", "groups", "all"),
     "msg_notify": ("off", "smart", "all"),
     "keep_awake": ("auto", "always", "off"),
 }
