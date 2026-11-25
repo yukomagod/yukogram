@@ -1,5 +1,5 @@
 'use strict';
-/* Двойник — интерфейс. Чистый JavaScript без сборки и внешних библиотек. */
+/* Yukogram — интерфейс. Чистый JavaScript без сборки и внешних библиотек. */
 
 const TOKEN = window.DV_TOKEN;
 const $ = (s, el = document) => el.querySelector(s);
@@ -7,7 +7,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const enc = encodeURIComponent;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// Окно Двойника (Dvoinik.exe): ссылки на сайты — в обычный браузер, уведомления — через значок у часов
+// Окно Yukogram (Yukogram.exe): ссылки на сайты — в обычный браузер, уведомления — через значок у часов
 const NATIVE = () => !!window.dvNative && typeof window.dvNotify === 'function';
 const windowFocused = () => window.dvShown !== false && document.visibilityState === 'visible' && document.hasFocus();
 const store = {
@@ -96,7 +96,7 @@ const MODES = [{ id: 'off', name: 'Выкл' }, { id: 'suggest', name: 'Подс
 const MEDIA = { sticker: 'стикер', photo: 'фото', voice: 'голосовое', videonote: 'кружок', video: 'видео', gif: 'гифка',
   audio: 'аудио', file: 'файл', poll: 'опрос', geo: 'геолокация', contact: 'контакт', dice: 'кубик', other: 'вложение' };
 const AVA = ['#6d5df5', '#df6c4b', '#2a9a91', '#c4920c', '#4a82e6', '#c0518d', '#4b9a52', '#8a7461'];
-const FLAG_TITLE = { busy: 'Двойник думает', job: 'Скоро ответит сам', needs: 'Нужен ты', suggest: 'Есть варианты ответа' };
+const FLAG_TITLE = { busy: 'Yukogram думает', job: 'Скоро ответит сам', needs: 'Нужен ты', suggest: 'Есть варианты ответа' };
 
 // ------------------------------------------------------------------ мелочи
 
@@ -136,8 +136,8 @@ function avatar(name, id, mode) {
   // Настоящее фото профиля поверх букв: не скачалось — картинка убирается, видно буквы
   const img = id && S.state?.settings?.ui_avatars && !S.state?.demo
     ? `<img alt="" data-ava loading="lazy" src="/api/avatar/${enc(id)}?token=${enc(TOKEN || '')}">` : '';
-  const badge = mode === 'auto' ? '<i class="ava-mode auto" title="Двойник отвечает сам">A</i>'
-    : mode === 'suggest' ? '<i class="ava-mode suggest" title="Двойник подсказывает">✦</i>' : '';
+  const badge = mode === 'auto' ? '<i class="ava-mode auto" title="Yukogram отвечает сам">A</i>'
+    : mode === 'suggest' ? '<i class="ava-mode suggest" title="Yukogram подсказывает">✦</i>' : '';
   return `<span class="ava" style="background:${AVA[h % AVA.length]}" aria-hidden="true">${esc(ini)}${img}${badge}</span>`;
 }
 // Цвет имени участника группы — как в Telegram, у каждого свой
@@ -168,7 +168,7 @@ async function api(path, body, opt = {}) {
     init.headers['Content-Type'] = 'application/json';
   }
   let res;
-  try { res = await fetch(path, init); } catch (e) { throw new Error('Двойник не отвечает — проверь, что окно программы открыто'); }
+  try { res = await fetch(path, init); } catch (e) { throw new Error('Yukogram не отвечает — проверь, что окно программы открыто'); }
   let data = {};
   try { data = await res.json(); } catch (e) { /* пустой ответ */ }
   if (!res.ok) throw new Error(data.error || `Ошибка ${res.status}`);
@@ -273,7 +273,7 @@ function setState(st) {
       toast(`Перенёс твой стиль, настройки и вход в Telegram из прошлой версии${m.from_version ? ' ' + m.from_version : ''} — всё на месте.`, '', 9000);
       api('/api/migrated/ack', {}).catch(() => { /* покажем ещё раз — не страшно */ });
     }
-    if (st.settings.seen_version !== st.version && S.page !== 'help') toast(`Это Двойник ${st.version}. Что нового — в разделе «Справка».`);
+    if (st.settings.seen_version !== st.version && S.page !== 'help') toast(`Это Yukogram ${st.version}. Что нового — в разделе «Справка».`);
     return;
   }
   renderNav();
@@ -335,7 +335,7 @@ function renderLogin() {
   $('#main').innerHTML = `<div class="login"><div class="login-card">
     ${LOGO}
     <h1>Вход в Telegram</h1>
-    <p class="muted">Двойник входит в твой аккаунт как ещё одно устройство — так же, как Telegram на компьютере. Переписка остаётся на этом компьютере.</p>
+    <p class="muted">Yukogram входит в твой аккаунт как ещё одно устройство — так же, как Telegram на компьютере. Переписка остаётся на этом компьютере.</p>
     <div id="tg-block" class="login-form"></div>
     <button class="linkbtn" data-act="skip-login">Пока без Telegram — посмотреть, как он отвечает</button>
   </div></div>`;
@@ -446,13 +446,13 @@ function renderDrawer() {
       <button class="dr-item" data-act="toggle-set" data-k="streamer">${ICON.streamer}<span>Режим стримера</span><span class="mini-sw ${st.settings.streamer ? 'on' : ''}"></span></button>
       <button class="dr-item" data-act="read-all">${ICON.readall}<span>Прочитать все чаты</span></button>
       <nav class="dr-menu">${items.map(([id, n, ic]) => `<a class="dr-item" href="#${id}" data-act="drawer-go">${ic}<span>${n}</span>${id === 'help' && fresh ? '<b class="nbadge new">новое</b>' : ''}${id === 'digest' && dueCount() ? `<b class="nbadge warn">${dueCount()}</b>` : ''}</a>`).join('')}</nav>
-      <div class="dr-foot">Двойник ${esc(st.version)}${st.ai.provider === 'claude_code' ? ' · по подписке Claude' : ' · ' + money(st.usage.today) + ' сегодня'}</div>
+      <div class="dr-foot">Yukogram ${esc(st.version)}${st.ai.provider === 'claude_code' ? ' · по подписке Claude' : ' · ' + money(st.usage.today) + ' сегодня'}</div>
     </aside>`;
 }
 
 // Папки: как в Telegram, слева
 const FOLDERS = [['all', 'Все чаты', 'chat'], ['private', 'Личные', 'user'], ['group', 'Группы', 'group'],
-  ['channel', 'Каналы', 'megaphone'], ['on', 'Двойник', 'spark'], ['needs', 'Нужен ты', 'bell']];
+  ['channel', 'Каналы', 'megaphone'], ['on', 'Yukogram', 'spark'], ['needs', 'Нужен ты', 'bell']];
 function inFolder(c, f) {
   if (f === 'private') return c.kind === 'private';
   if (f === 'group') return c.kind === 'group';
@@ -479,7 +479,7 @@ function renderNav() {
     + `<a href="#digest" class="rail-btn ${S.page === 'digest' ? 'on' : ''}">${ICON.digest}<span>Сводка</span>${dueCount() ? `<b class="nbadge warn">${dueCount()}</b>` : ''}</a>`
     + `<a href="#deleted" class="rail-btn ${S.page === 'deleted' ? 'on' : ''}">${ICON.trash}<span>Удалённые</span></a>`
     + `<a href="#settings" class="rail-btn ${S.page === 'settings' ? 'on' : ''}">${ICON.gear}<span>Настройки</span></a>`;
-  document.title = n ? `(${n}) Двойник` : 'Двойник';
+  document.title = n ? `(${n}) Yukogram` : 'Yukogram';
 }
 
 
@@ -569,8 +569,8 @@ function renderChatList() {
   if (q.length >= 2) searchGlobal(q);
   else S.globHits = null;
   if (!items.length && !(q.length >= 3)) {
-    const empty = { on: 'Двойник пока не включён ни в одном чате. Открой чат и выбери «Подсказки» или «Авто».',
-      needs: 'Сейчас Двойник никого к тебе не зовёт.' };
+    const empty = { on: 'Yukogram пока не включён ни в одном чате. Открой чат и выбери «Подсказки» или «Авто».',
+      needs: 'Сейчас Yukogram никого к тебе не зовёт.' };
     el.innerHTML = `<div class="empty-list">${!q && empty[S.filter] ? empty[S.filter] : 'Ничего не нашлось.'}</div>`;
     return;
   }
@@ -614,7 +614,7 @@ function globHtml() {
     </div>`).join('');
 }
 
-// Поиск по всем сообщениям, которые сохранил Двойник (и удалённым тоже)
+// Поиск по всем сообщениям, которые сохранил Yukogram (и удалённым тоже)
 let hitsTimer = 0, hitsQ = '';
 function searchMessages(q) {
   if (q === hitsQ) return;
@@ -681,15 +681,15 @@ function setupHtml() {
   const st = S.state;
   const steps = [
     { done: st.ai.ready, title: 'Claude', text: 'Ответы пишет Claude — по твоей подписке (через Claude Code) или по ключу API.', btn: 'Подключить', href: '#settings/ai' },
-    { done: st.tg.state === 'ready', title: 'Telegram', text: 'Войди в свой аккаунт — Двойник подключится как ещё одно устройство.', btn: 'Подключить', href: '#settings/telegram' },
-    { done: st.style.messages > 0, title: 'Твой стиль', text: 'Дай Двойнику почитать твои переписки, чтобы он писал как ты.', btn: 'Выучить стиль', href: '#style' },
+    { done: st.tg.state === 'ready', title: 'Telegram', text: 'Войди в свой аккаунт — Yukogram подключится как ещё одно устройство.', btn: 'Подключить', href: '#settings/telegram' },
+    { done: st.style.messages > 0, title: 'Твой стиль', text: 'Дай Yukogram почитать твои переписки, чтобы он писал как ты.', btn: 'Выучить стиль', href: '#style' },
   ];
   if (steps.every((s) => s.done)) {
     return `<div class="empty-chat"><div>${LOGO}<p>Выбери чат слева.</p><p>В каждом чате можно включить подсказки или авто-ответы,<br>а варианты попросить в любой момент.</p></div></div>`;
   }
   const next = steps.findIndex((s) => !s.done);
   return `<div class="setup">
-    <h1 class="ptitle">Настроим Двойника</h1>
+    <h1 class="ptitle">Настроим Yukogram</h1>
     <p class="psub">Три шага — и он начнёт отвечать твоими словами.</p>
     <ol class="steps">${steps.map((s, i) => `<li class="${s.done ? 'done' : ''}">
       <span class="num">${s.done ? '✓' : i + 1}</span>
@@ -718,17 +718,17 @@ function renderChat() {
     <div class="composer">
       <div class="cbar" id="cbar"></div>
       <div class="composer-main">
-        <textarea id="compose" rows="1" aria-label="Сообщение или смысл ответа" placeholder="${S.state.settings.ui_enter === 'send' ? 'Сообщение' : 'Сообщение — или смысл ответа для Двойника'}"></textarea>
+        <textarea id="compose" rows="1" aria-label="Сообщение или смысл ответа" placeholder="${S.state.settings.ui_enter === 'send' ? 'Сообщение' : 'Сообщение — или смысл ответа для Yukogram'}"></textarea>
         <button class="cbtn" data-act="sched-open" title="Отправить позже: сообщение уйдёт в нужное время — его отправит сам Telegram" aria-label="Отправить позже">${ICON.clock}</button>
-        <button class="cbtn dbl" data-act="suggest-hint" title="Двойник предложит ответ твоими словами${S.state.settings.ui_enter === 'send' ? ' (Ctrl+Enter)' : ' (Enter)'}" aria-label="Предложить ответ">${ICON.spark}</button>
+        <button class="cbtn dbl" data-act="suggest-hint" title="Yukogram предложит ответ твоими словами${S.state.settings.ui_enter === 'send' ? ' (Ctrl+Enter)' : ' (Enter)'}" aria-label="Предложить ответ">${ICON.spark}</button>
         <button class="cbtn send" data-act="send-raw" title="Отправить как есть${S.state.settings.ui_enter === 'send' ? ' (Enter)' : ' (Ctrl+Enter)'}" aria-label="Отправить как есть">${ICON.send}</button>
       </div>
       <div class="composer-row">
-        ${c.kind === 'group' ? '<span class="to-pick" id="to-pick"></span>' : `<span class="kbd-hint">${S.state.settings.ui_enter === 'send' ? 'Enter — отправить как есть, Ctrl+Enter — Двойник сформулирует' : 'Enter — Двойник сформулирует твоими словами, Ctrl+Enter — отправить как есть'}</span>`}
+        ${c.kind === 'group' ? '<span class="to-pick" id="to-pick"></span>' : `<span class="kbd-hint">${S.state.settings.ui_enter === 'send' ? 'Enter — отправить как есть, Ctrl+Enter — Yukogram сформулирует' : 'Enter — Yukogram сформулирует твоими словами, Ctrl+Enter — отправить как есть'}</span>`}
         <span class="spacer"></span>
         ${S.state.tones.filter((t) => t.argue).slice(0, 3).map((t) => `<button class="chip argue-chip" data-act="quick-tone" data-tone="${esc(t.id)}" title="Разобрать спор и предложить ответы в режиме «${esc(t.name)}»">${esc(t.emoji)} ${esc(t.name)}</button>`).join('')}
         ${S.state.demo ? '<button class="btn small" data-act="demo-msg" title="Демо: текст из поля придёт от собеседника">Демо: написать за собеседника</button>' : ''}
-        ${S.state.demo ? `<select class="inp demo-chaos" id="demo-chaos" aria-label="Демо: трудный случай" title="Проверить, как Двойник ведёт себя в трудных случаях">
+        ${S.state.demo ? `<select class="inp demo-chaos" id="demo-chaos" aria-label="Демо: трудный случай" title="Проверить, как Yukogram ведёт себя в трудных случаях">
           <option value="">Демо: трудный случай…</option>
           <option value="photo">Прислали фото</option>
           <option value="voice">Прислали голосовое</option>
@@ -798,11 +798,11 @@ const replyToNow = () => (S.view?.chat?.kind === 'group' && S.replyTo[S.cur] ? +
 
 function modeHint(mode, tone) {
   const s = S.state.settings;
-  if (mode === 'auto' && isArgue(tone)) return 'В споре Двойник не отвечает сам: на каждое новое сообщение он разбирает слабые места собеседника и предлагает варианты, а выбираешь ты.';
-  if (mode === 'off') return 'Двойник ничего не делает сам. Варианты ответа — по кнопке «Предложить ответ».';
-  if (mode === 'suggest') return s.auto_suggest ? 'На каждое новое сообщение Двойник предлагает варианты. Отправляешь ты.'
-    : 'Двойник сообщит о новом сообщении, варианты — по кнопке.';
-  let t = `Двойник отвечает сам через ${s.auto_delay_min}–${s.auto_delay_max} сек — пока идёт отсчёт, можно отменить.`;
+  if (mode === 'auto' && isArgue(tone)) return 'В споре Yukogram не отвечает сам: на каждое новое сообщение он разбирает слабые места собеседника и предлагает варианты, а выбираешь ты.';
+  if (mode === 'off') return 'Yukogram ничего не делает сам. Варианты ответа — по кнопке «Предложить ответ».';
+  if (mode === 'suggest') return s.auto_suggest ? 'На каждое новое сообщение Yukogram предлагает варианты. Отправляешь ты.'
+    : 'Yukogram сообщит о новом сообщении, варианты — по кнопке.';
+  let t = `Yukogram отвечает сам через ${s.auto_delay_min}–${s.auto_delay_max} сек — пока идёт отсчёт, можно отменить.`;
   if (s.auto_ask_if_unsure) t += ' Если не уверен, позовёт тебя.';
   if (s.paused) t += ' Сейчас авто-ответы на паузе.';
   return t;
@@ -819,12 +819,12 @@ function renderChatHead() {
       <div class="ctitle-wrap"><div class="ctitle">${esc(c.name)}</div><div class="csub" id="csub">${chatSub(c)}</div></div></button>
       <span class="spacer"></span>
       <button class="iconbtn" data-act="chat-search" title="Поиск в этом чате" aria-label="Поиск в чате">${ICON.search}</button>
-      ${dv ? `<div class="seg seg-sm" role="group" aria-label="Что делает Двойник в этом чате" title="${esc(modeHint(c.mode, c.tone))}">${MODES.map((m) => `<button data-act="set-mode" data-v="${m.id}" aria-pressed="${c.mode === m.id}" class="${c.mode === m.id ? 'on ' + m.id : ''}">${m.name}</button>`).join('')}</div>
+      ${dv ? `<div class="seg seg-sm" role="group" aria-label="Что делает Yukogram в этом чате" title="${esc(modeHint(c.mode, c.tone))}">${MODES.map((m) => `<button data-act="set-mode" data-v="${m.id}" aria-pressed="${c.mode === m.id}" class="${c.mode === m.id ? 'on ' + m.id : ''}">${m.name}</button>`).join('')}</div>
       <select class="inp tone-sel" id="tone-sel" aria-label="Режим ответа в этом чате">${S.state.tones.map((t) => `<option value="${esc(t.id)}" ${t.id === c.tone ? 'selected' : ''}>${esc(t.emoji)} ${esc(t.name)}</option>`).join('')}</select>` : ''}
       <button class="iconbtn starbtn ${c.star ? 'on' : ''}" data-act="star" title="${c.star ? 'Важный чат: уведомления о сообщениях всегда, даже в тихие часы. Нажми, чтобы снять' : 'Сделать важным: уведомления о сообщениях всегда, даже в тихие часы'}" aria-label="Важный чат">${ICON.star}</button>
       <button class="iconbtn" data-act="shot" title="Скриншот сообщений: выбери сообщения и сохрани картинку" aria-label="Скриншот">${ICON.camera}</button>
       <button class="iconbtn" data-act="summary" title="Что я пропустил: Claude коротко перескажет последние сообщения" aria-label="Кратко">${ICON.brief}</button>
-      ${S.state.settings.ghost ? `<button class="iconbtn" data-act="mark-read" title="Отметить прочитанным (в режиме призрака Двойник сам не отмечает)" aria-label="Прочитать">${ICON.eye}</button>` : ''}
+      ${S.state.settings.ghost ? `<button class="iconbtn" data-act="mark-read" title="Отметить прочитанным (в режиме призрака Yukogram сам не отмечает)" aria-label="Прочитать">${ICON.eye}</button>` : ''}
       ${dv ? `<button class="iconbtn pbtn" id="pbtn" data-act="person-toggle" aria-controls="person" aria-expanded="false"
           title="Собеседник: какой это человек, его портрет и то, как он пишет">${ICON.person}</button>` : ''}
     </div>
@@ -833,7 +833,7 @@ function renderChatHead() {
   if (S.csearch) setTimeout(() => $('#csearch-q')?.focus(), 0);
 }
 
-// Двойник работает только там, где ты участвуешь и можешь писать (в каналах он только показывает)
+// Yukogram работает только там, где ты участвуешь и можешь писать (в каналах он только показывает)
 const dvChat = (c) => c.kind !== 'channel' && c.joined !== false;
 
 function csearchHtml() {
@@ -846,7 +846,7 @@ function csearchHtml() {
 
 function chatSub(c) {
   if (isTyping(c.id)) return '<span class="typing">печатает…</span>';
-  const mode = c.mode === 'auto' ? ' · Двойник отвечает сам' : c.mode === 'suggest' ? ' · Двойник подсказывает' : '';
+  const mode = c.mode === 'auto' ? ' · Yukogram отвечает сам' : c.mode === 'suggest' ? ' · Yukogram подсказывает' : '';
   const kind = c.kind === 'channel' ? 'канал' : c.kind === 'group' ? 'группа' : 'личная переписка';
   return esc(kind + (c.username ? ` · @${c.username}` : '') + (c.joined === false ? ' · ты не подписан' : mode));
 }
@@ -864,7 +864,7 @@ function onTyping(ev) {
   if (ev.active) S.typingTimers[ev.chat_id] = setTimeout(upd, 6100);
 }
 
-// Фото из сообщения — прямо в окне чата (Двойник скачивает его из Telegram по запросу)
+// Фото из сообщения — прямо в окне чата (Yukogram скачивает его из Telegram по запросу)
 const photoUrl = (cid, id) => `/api/media/${enc(cid)}/${enc(id)}?token=${enc(window.DV_TOKEN || '')}`;
 
 // В сообщении есть текст не на русском — можно перевести
@@ -934,7 +934,7 @@ function onDeleted(ev) {
   if (changed) { S.view.messages.sort((a, b) => (a.t - b.t) || (a.id - b.id)); renderMsgs(); }
 }
 
-// Голосовые, которые Двойник только что расшифровал, — сразу в окно чата
+// Голосовые, которые Yukogram только что расшифровал, — сразу в окно чата
 function onHeard(ev) {
   if (S.cur !== ev.chat_id || !S.view) return;
   let changed = false;
@@ -1081,7 +1081,7 @@ function renderDouble() {
     h += `<div class="dnote"><span>${esc(lv.waiting.note || 'Новое сообщение.')}</span><button class="btn small primary" data-act="suggest">Предложить ответ</button></div>`;
   }
   if (lv.job) h += jobHtml(lv.job);
-  if (lv.busy) h += '<div class="thinking"><span class="dots"><i></i><i></i><i></i></span>Двойник подбирает ответ</div>';
+  if (lv.busy) h += '<div class="thinking"><span class="dots"><i></i><i></i><i></i></span>Yukogram подбирает ответ</div>';
   else if (lv.suggest) h += suggestHtml(lv.suggest);
   el.innerHTML = h;
   tick();
@@ -1109,7 +1109,7 @@ const weakHtml = (s) => (s && s.weak_points && s.weak_points.length
   ? `<div class="argue-box"><div class="ab-title">${ICON.swords}<b>Разбор спора</b><span>— где собеседник уязвим</span></div>
       <ul>${s.weak_points.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : '');
 
-// «[стикер 😂]» — черновик-стикер; реакция — что Двойник поставит на сообщение собеседника
+// «[стикер 😂]» — черновик-стикер; реакция — что Yukogram поставит на сообщение собеседника
 const STICKER_RE = /^\[\s*(?:стикер|sticker)\s*([^\]]*?)\s*\]$/i;
 function ghostMsg(t) {
   const m = STICKER_RE.exec(String(t).trim());
@@ -1148,7 +1148,7 @@ function suggestHtml(s) {
   return h;
 }
 
-// Что Двойник посмотрел и послушал перед ответом
+// Что Yukogram посмотрел и послушал перед ответом
 function seenHtml(s) {
   const v = s && s.seen;
   if (!v) return '';
@@ -1159,7 +1159,7 @@ function seenHtml(s) {
   if (v.voices) bits.push(`послушал ${v.voices} ${plural(v.voices, 'голосовое', 'голосовых', 'голосовых')}`);
   let h = bits.length ? `<div class="considered seen">👁<span><b>Перед ответом:</b> ${esc(bits.join(', '))}</span></div>` : '';
   if (v.voice_errors && v.voice_errors.length) {
-    h += `<div class="dnote warn"><span><b>Голосовое не расшифровано:</b> ${esc(v.voice_errors[0])}. Двойник отвечал, не зная, что там сказано.</span></div>`;
+    h += `<div class="dnote warn"><span><b>Голосовое не расшифровано:</b> ${esc(v.voice_errors[0])}. Yukogram отвечал, не зная, что там сказано.</span></div>`;
   }
   if (v.video_errors && v.video_errors.length) {
     h += `<div class="dnote warn"><span><b>Видео не посмотрел:</b> ${esc(v.video_errors[0])}.</span></div>`;
@@ -1236,7 +1236,7 @@ function onLive(ev) {
 
 function onJobDone(ev) {
   const j = ev.job, name = chatName(ev.chat_id);
-  if (j.status === 'sent') toast(`Двойник ответил в чате «${name}»`);
+  if (j.status === 'sent') toast(`Yukogram ответил в чате «${name}»`);
   else if (j.status === 'cancelled' && j.reason && j.reason !== 'отменил ты') toast(`Ответ в «${name}» не отправлен: ${j.reason}`);
 }
 
@@ -1281,7 +1281,7 @@ function onNotify(ev) {
 }
 
 function askNotifyPermission() {
-  if (NATIVE()) return; // в окне Двойника уведомления идут через значок у часов
+  if (NATIVE()) return; // в окне Yukogram уведомления идут через значок у часов
   if (S.state.settings.notify && 'Notification' in window && Notification.permission === 'default') {
     Notification.requestPermission().then(() => { const b = $('#perm-btn'); if (b) b.textContent = permText(); });
   }
@@ -1326,7 +1326,7 @@ async function setChatField(field, value) {
   if (field === 'note') flashSaved();
   if (field === 'mode') {
     if (value !== 'off') askNotifyPermission();
-    if (value === 'auto') toast('Авто включено: Двойник будет отвечать в этом чате сам. Пока идёт отсчёт, ответ можно отменить.');
+    if (value === 'auto') toast('Авто включено: Yukogram будет отвечать в этом чате сам. Пока идёт отсчёт, ответ можно отменить.');
   }
 }
 
@@ -1368,7 +1368,7 @@ function personSourceText(d) {
     return `По выученной переписке: ${fmtNum(d.mine)} ${plural(d.mine, 'твоё сообщение', 'твоих сообщения', 'твоих сообщений')}${since ? `, начиная с ${since.replace(/ г\.$/, ' года')}` : ''}.`;
   }
   if (d.origin === 'recent') return `По последним ${fmtNum(d.count)} ${plural(d.count, 'сообщению', 'сообщениям', 'сообщениям')} чата, твоих — ${fmtNum(d.mine)}.`;
-  return 'Двойник ещё не видел переписку с этим человеком.';
+  return 'Yukogram ещё не видел переписку с этим человеком.';
 }
 
 function personLearnHtml(d) {
@@ -1403,10 +1403,10 @@ function renderPerson() {
   const card = P.draft !== undefined ? P.draft : d.card;
   const busy = P.building;
   el.innerHTML = head + `<div class="person-body">
-    ${off ? `<div class="dnote warn"><span>Учёт собеседника выключен — Двойник отвечает всем одинаково, не думая о том, кто перед ним.</span><a href="#settings/suggest">Включить</a></div>` : ''}
+    ${off ? `<div class="dnote warn"><span>Учёт собеседника выключен — Yukogram отвечает всем одинаково, не думая о том, кто перед ним.</span><a href="#settings/suggest">Включить</a></div>` : ''}
     <section>
       <h3>${c.kind === 'group' ? 'Что это за группа' : 'Какой это человек'}</h3>
-      <p class="hint">${c.kind === 'group' ? 'Кто здесь и что это за люди: характер, что им важно, на что обижаются.' : 'Характер, что для него важно, чем живёт, что радует и что задевает.'} Двойник отвечает с оглядкой на это, но пишет в твоём обычном стиле. ИИ составит по переписке, а ты поправишь.</p>
+      <p class="hint">${c.kind === 'group' ? 'Кто здесь и что это за люди: характер, что им важно, на что обижаются.' : 'Характер, что для него важно, чем живёт, что радует и что задевает.'} Yukogram отвечает с оглядкой на это, но пишет в твоём обычном стиле. ИИ составит по переписке, а ты поправишь.</p>
       <textarea class="inp pcard" id="person-card" rows="8" placeholder="Пока пусто. Нажми «Составить с ИИ» или напиши сам: например, «спокойный, ценит прямоту, обижается на шутки про работу, сейчас переезжает».">${esc(card)}</textarea>
       <div class="actions">
         <button class="btn small primary" data-act="person-build" ${busy ? 'disabled' : ''}>${busy ? '<span class="spin"></span> Составляю…' : (d.card ? 'Составить заново' : 'Составить с ИИ')}</button>
@@ -1419,7 +1419,7 @@ function renderPerson() {
     <section>
       <h3>Переписка</h3>
       <p class="pmeta">${esc(personSourceText(d))}</p>
-      ${d.group_count ? `<p class="pmeta">Ещё ${fmtNum(d.group_count)} ${plural(d.group_count, 'его сообщение', 'его сообщения', 'его сообщений')} в общих группах: ${esc(d.group_chats.join(', '))}. Это тот же человек — Двойник учитывает и их.</p>` : ''}
+      ${d.group_count ? `<p class="pmeta">Ещё ${fmtNum(d.group_count)} ${plural(d.group_count, 'его сообщение', 'его сообщения', 'его сообщений')} в общих группах: ${esc(d.group_chats.join(', '))}. Это тот же человек — Yukogram учитывает и их.</p>` : ''}
       ${noChat}
       ${personLearnHtml(d)}
     </section>
@@ -1445,7 +1445,7 @@ function renderSandbox() {
   const f = S.sb;
   $('#main').innerHTML = `<div class="page"><div class="page-in wide">
     <h1 class="ptitle">Проверка</h1>
-    <p class="psub">Напиши, что тебе прислали, — и посмотри, как ответил бы Двойник и почему. Ничего никуда не отправляется, Telegram не нужен.</p>
+    <p class="psub">Напиши, что тебе прислали, — и посмотри, как ответил бы Yukogram и почему. Ничего никуда не отправляется, Telegram не нужен.</p>
     <div class="sb-grid">
       <div class="sb-form">
         <label>Собеседник из твоих переписок
@@ -1453,7 +1453,7 @@ function renderSandbox() {
             <option value="">Никто — только то, что написано ниже</option>
             ${(S.people || []).map((p) => `<option value="${esc(p.key)}" ${f.person === p.key ? 'selected' : ''}>${esc(p.name)}${p.kind === 'group' ? ' (группа)' : ''}${p.mine ? ` — ${fmtNum(p.mine)} ${plural(p.mine, 'твоё сообщение', 'твоих сообщения', 'твоих сообщений')}` : ''}${p.card ? ', есть карточка' : ''}</option>`).join('')}
           </select>
-          <span class="help">${S.people === null ? 'Загружаю список…' : S.people.length ? 'Двойник учтёт, какой это человек: его карточку и то, как он пишет.' : 'Список появится, когда Двойник выучит твои переписки.'}</span></label>
+          <span class="help">${S.people === null ? 'Загружаю список…' : S.people.length ? 'Yukogram учтёт, какой это человек: его карточку и то, как он пишет.' : 'Список появится, когда Yukogram выучит твои переписки.'}</span></label>
         <div class="two">
           <label>Кто пишет<input class="inp" id="sb-who" value="${esc(f.who)}" maxlength="60"></label>
           <label>Кто это для тебя<input class="inp" id="sb-note" value="${esc(f.note)}" placeholder="подруга, общаемся легко"></label>
@@ -1492,12 +1492,12 @@ function renderSbOut() {
   if (!el) return;
   const f = S.sb;
   if (!f.history.length) {
-    el.innerHTML = '<div class="sb-empty">Здесь появится переписка и варианты ответа — с объяснением, почему Двойник ответил бы именно так.</div>';
+    el.innerHTML = '<div class="sb-empty">Здесь появится переписка и варианты ответа — с объяснением, почему Yukogram ответил бы именно так.</div>';
     return;
   }
   let h = f.history.map((m) => `<div class="b ${m.out ? 'out' : 'in'}">${esc(m.text)}</div>`).join('');
   h += '<div class="double">';
-  if (f.busy) h += '<div class="thinking"><span class="dots"><i></i><i></i><i></i></span>Двойник подбирает ответ</div>';
+  if (f.busy) h += '<div class="thinking"><span class="dots"><i></i><i></i><i></i></span>Yukogram подбирает ответ</div>';
   else if (f.res) {
     if (f.res.needs_you) h += `<div class="dnote warn"><span><b>В жизни тут лучше ответить самому.</b> ${esc(f.res.reason)}</span></div>`;
     h += consideredHtml(f.res) + weakHtml(f.res);
@@ -1560,11 +1560,11 @@ function renderStyle() {
   const draft = portrait && portrait.dataset.dirty === '1' ? portrait.value : null;
   $('#main').innerHTML = `<div class="page"><div class="page-in">
     <h1 class="ptitle">Мой стиль</h1>
-    <p class="psub">${st.n ? `Двойник выучил ${fmtNum(st.n)} ${plural(st.n, 'твоё сообщение', 'твоих сообщения', 'твоих сообщений')} из ${st.chats} ${plural(st.chats, 'чата', 'чатов', 'чатов')}. Чем больше переписок, тем точнее он попадает в твою манеру.`
-      : 'Дай Двойнику почитать твои переписки — он выучит, как ты пишешь: длину, словечки, скобочки, мат, как шутишь и как отказываешь.'}</p>
+    <p class="psub">${st.n ? `Yukogram выучил ${fmtNum(st.n)} ${plural(st.n, 'твоё сообщение', 'твоих сообщения', 'твоих сообщений')} из ${st.chats} ${plural(st.chats, 'чата', 'чатов', 'чатов')}. Чем больше переписок, тем точнее он попадает в твою манеру.`
+      : 'Дай Yukogram почитать твои переписки — он выучит, как ты пишешь: длину, словечки, скобочки, мат, как шутишь и как отказываешь.'}</p>
     ${s.needs_owner ? ownerHtml(s) : ''}
     <section class="sec"><h2>Выучить из Telegram</h2>
-      <p class="hint">Самый простой способ: Двойник сам скачает историю выбранных чатов. Лучше брать чаты, где ты много пишешь.</p>
+      <p class="hint">Самый простой способ: Yukogram сам скачает историю выбранных чатов. Лучше брать чаты, где ты много пишешь.</p>
       <div id="learn"></div>
     </section>
     <section class="sec"><h2>Загрузить экспорт</h2>
@@ -1582,7 +1582,7 @@ function renderStyle() {
     ${s.sources.length ? sourcesHtml(s) : ''}
     ${st.n ? habitsHtml(st) : ''}
     <section class="sec"><h2>Портрет стиля</h2>
-      <p class="hint">Твоя манера, описанная словами. ИИ составляет его по перепискам, а ты можешь поправить — Двойник опирается на портрет в каждом ответе.</p>
+      <p class="hint">Твоя манера, описанная словами. ИИ составляет его по перепискам, а ты можешь поправить — Yukogram опирается на портрет в каждом ответе.</p>
       <textarea class="inp portrait" id="portrait" rows="12" placeholder="Пока пусто. Нажми «Составить с ИИ» или опиши свою манеру сам: как пишешь, какие словечки, чего никогда не делаешь.">${esc(draft ?? s.profile)}</textarea>
       <div class="actions">
         <button class="btn primary" data-act="build-profile" ${st.n ? '' : 'disabled'}>${s.profile ? 'Составить заново с ИИ' : 'Составить с ИИ'}</button>
@@ -1603,11 +1603,11 @@ function transferHtml() {
   let ask = '';
   if (R && R.busy) ask = `<div class="dnote"><span class="spin"></span><span>Загружаю «${esc(R.name)}»…</span></div>`;
   else if (R) {
-    ask = `<div class="dnote warn restore-ask"><span>Загрузить «${esc(R.name)}»? Твой стиль, режимы ответа, заметки и карточки собеседников заменятся данными из файла. Перед этим Двойник сохранит копию нынешних данных в папку backups.</span>
+    ask = `<div class="dnote warn restore-ask"><span>Загрузить «${esc(R.name)}»? Твой стиль, режимы ответа, заметки и карточки собеседников заменятся данными из файла. Перед этим Yukogram сохранит копию нынешних данных в папку backups.</span>
       <span class="ask-btns"><button class="btn small primary" data-act="restore-go">Загрузить</button><button class="btn small" data-act="restore-cancel">Отмена</button></span></div>`;
   }
   return `<section class="sec" id="sec-transfer"><h2>Перенос и резервная копия</h2>
-    <p class="hint">Новые версии Двойника подхватывают твой стиль сами: он хранится в общей папке на этом компьютере, а не рядом с программой. Файл нужен, чтобы перенести стиль на другой компьютер или сохранить копию на всякий случай.</p>
+    <p class="hint">Новые версии Yukogram подхватывают твой стиль сами: он хранится в общей папке на этом компьютере, а не рядом с программой. Файл нужен, чтобы перенести стиль на другой компьютер или сохранить копию на всякий случай.</p>
     <div class="actions">
       <a class="btn primary" href="${href(false)}" download data-act="backup-style">Сохранить стиль в файл</a>
       <button class="btn" data-act="restore-pick">Загрузить из файла</button>
@@ -1628,18 +1628,18 @@ function autostartHtml() {
   const a = S.state.autostart || {};
   if (!a.available) return field('autostart', 'Запускать вместе с Windows', `<span class="muted">${esc(a.reason || 'Недоступно')}</span>`);
   const seg = `<div class="seg" role="group" aria-label="Автозапуск">${AUTOSTART.map(([v, n]) => `<button class="${a.mode === v ? 'on' : ''}" data-act="set-autostart" data-v="${v}" aria-pressed="${a.mode === v}">${n}</button>`).join('')}</div>`;
-  const help = a.mode === 'tray' ? 'Когда ты входишь в Windows, Двойник тихо запускается у часов и сразу отвечает. Окно — по щелчку на значке.'
-    : a.mode === 'window' ? 'Когда ты входишь в Windows, Двойник запускается и сразу открывает окно.'
-      : 'Сейчас Двойник запускается, только когда ты сам открываешь Dvoinik.exe.';
-  return field('autostart', 'Запускать вместе с Windows', seg, help + (a.other ? ' Сейчас автозапуск указывает на другую копию Двойника — выбери режим ещё раз, чтобы запускалась эта.' : ''))
-    + field('shortcuts', 'Ярлыки «Двойник»', '<button class="btn small" data-act="make-shortcuts">На рабочий стол и в «Пуск»</button>', 'Открывать Двойника как обычное приложение — с окном. Окно можно закрыть: Двойник продолжит отвечать из трея.');
+  const help = a.mode === 'tray' ? 'Когда ты входишь в Windows, Yukogram тихо запускается у часов и сразу отвечает. Окно — по щелчку на значке.'
+    : a.mode === 'window' ? 'Когда ты входишь в Windows, Yukogram запускается и сразу открывает окно.'
+      : 'Сейчас Yukogram запускается, только когда ты сам открываешь Yukogram.exe.';
+  return field('autostart', 'Запускать вместе с Windows', seg, help + (a.other ? ' Сейчас автозапуск указывает на другую копию Yukogram — выбери режим ещё раз, чтобы запускалась эта.' : ''))
+    + field('shortcuts', 'Ярлыки «Yukogram»', '<button class="btn small" data-act="make-shortcuts">На рабочий стол и в «Пуск»</button>', 'Открывать Yukogram как обычное приложение — с окном. Окно можно закрыть: Yukogram продолжит отвечать из трея.');
 }
 
 const dataDirHtml = () => `<div class="datadir"><span class="lbl">Папка с данными</span><code>${esc(S.state.data_dir || '')}</code><button class="btn small" data-act="data-open">Открыть</button></div>`;
 
 function ownerHtml(s) {
   return `<section class="sec owner-sec"><h2>Кто из них ты?</h2>
-    <p class="hint">В загруженных файлах несколько авторов. Отметь себя — Двойник будет учиться на твоих сообщениях, а не на чужих.</p>
+    <p class="hint">В загруженных файлах несколько авторов. Отметь себя — Yukogram будет учиться на твоих сообщениях, а не на чужих.</p>
     <div class="owners">${s.authors.map((a) => `<button class="btn" data-act="set-owner" data-key="${esc(a.key)}">${esc(a.name)} <span class="muted">${fmtNum(a.count)} сообщ., ${a.chats} ${plural(a.chats, 'чат', 'чата', 'чатов')}</span></button>`).join('')}</div>
   </section>`;
 }
@@ -1660,7 +1660,7 @@ function habitsHtml(st) {
     ['Скобочка вместо смайла', st.smile], ['Эмодзи', st.emoji], ['Смех: ахах, ору', st.laugh], ['Вопросы', st.question], ['Мат', st.mat]];
   const chips = (arr) => (arr && arr.length ? `<div class="chips">${arr.map((w) => `<span class="chip">${esc(w)}</span>`).join('')}</div>` : '<span class="muted">пока не видно</span>');
   return `<section class="sec"><h2>Привычки в цифрах</h2>
-    <p class="hint">Доля твоих сообщений с каждой особенностью. Двойник держится этих пропорций.</p>
+    <p class="hint">Доля твоих сообщений с каждой особенностью. Yukogram держится этих пропорций.</p>
     <div class="habits">${bars.map(([n, v]) => `<div class="habit"><span>${n}</span><div class="bar"><i style="width:${Math.round((v || 0) * 100)}%"></i></div><b>${Math.round((v || 0) * 100)}%</b></div>`).join('')}</div>
     <div class="facts">
       <div><span>Обычная длина</span><span>${st.med_len} ${plural(st.med_len, 'символ', 'символа', 'символов')}, около ${String(st.avg_words).replace('.', ',')} слова</span></div>
@@ -1675,7 +1675,7 @@ function renderLearn() {
   const el = $('#learn');
   if (!el) return;
   const st = S.state, L = st.learning;
-  if (st.tg.state !== 'ready') { el.innerHTML = '<p class="hint">Подключи Telegram в <a href="#settings/telegram">настройках</a> — и Двойник сам скачает нужные переписки.</p>'; return; }
+  if (st.tg.state !== 'ready') { el.innerHTML = '<p class="hint">Подключи Telegram в <a href="#settings/telegram">настройках</a> — и Yukogram сам скачает нужные переписки.</p>'; return; }
   if (L && L.running) {
     el.innerHTML = `<div class="progress"><i style="width:${Math.round((L.done / Math.max(1, L.total)) * 100)}%"></i></div>
       <p class="hint"><span class="spin"></span> ${esc(L.current || 'Готовлюсь…')} — ${L.done} из ${L.total}${L.fetched ? `, скачано ${fmtNum(L.fetched)} сообщений` : ''}</p>`;
@@ -1687,7 +1687,7 @@ function renderLearn() {
   if (!S.learnPick) {
     el.innerHTML = h + `<div class="actions"><button class="btn primary" data-act="learn-pick">Выбрать чаты</button>
       ${learned.size ? `<button class="btn" data-act="learn-refresh" title="Только сообщения, которые пришли после прошлого обучения">Докачать новое во всех выученных (${learned.size})</button>` : ''}</div>
-      ${learned.size ? '<p class="help">Уже выученные чаты заново не пролистываются: Двойник докачивает только новые сообщения и добавляет их к тому, что уже знает.</p>' : ''}`;
+      ${learned.size ? '<p class="help">Уже выученные чаты заново не пролистываются: Yukogram докачивает только новые сообщения и добавляет их к тому, что уже знает.</p>' : ''}`;
     return;
   }
   el.innerHTML = h + `<div class="learn-list">${S.learnPick.map((c) => `<label><input type="checkbox" data-learn="${esc(c.id)}" ${S.learnSel.has(c.id) ? 'checked' : ''}> ${esc(c.name)}${c.kind === 'group' ? ' <span class="muted">группа</span>' : ''}${learned.has(String(c.id)) ? ' <span class="muted">выучен — докачаю только новое</span>' : ''}</label>`).join('')}</div>
@@ -1696,7 +1696,7 @@ function renderLearn() {
       <button class="btn primary" data-act="learn-go" ${S.learnSel.size ? '' : 'disabled'}>Выучить: ${S.learnSel.size} ${plural(S.learnSel.size, 'чат', 'чата', 'чатов')}</button>
       <button class="btn" data-act="learn-close">Отмена</button>
     </div>
-    <p class="help">Чем больше сообщений, тем точнее стиль и портреты собеседников. Весь чат качается дольше: Telegram отдаёт около 100 сообщений в секунду, так что чат на 50 000 сообщений займёт минут десять. Скачанное сохраняется по ходу: если обучение прервётся, запусти его снова — Двойник продолжит с того же места.</p>`;
+    <p class="help">Чем больше сообщений, тем точнее стиль и портреты собеседников. Весь чат качается дольше: Telegram отдаёт около 100 сообщений в секунду, так что чат на 50 000 сообщений займёт минут десять. Скачанное сохраняется по ходу: если обучение прервётся, запусти его снова — Yukogram продолжит с того же места.</p>`;
 }
 
 // Чаты, уже выученные из Telegram (по ним докачиваются только новые сообщения)
@@ -1723,7 +1723,7 @@ function renderModes() {
   const top = scrollBefore('modes');
   $('#main').innerHTML = `<div class="page"><div class="page-in">
     <h1 class="ptitle">Режимы ответа</h1>
-    <p class="psub">Режим задаёт, как Двойник отвечает. Его выбирают для каждого чата отдельно, а в подсказках можно попросить ещё варианты в другом режиме. Тексты можно править — изменения сохраняются сами.</p>
+    <p class="psub">Режим задаёт, как Yukogram отвечает. Его выбирают для каждого чата отдельно, а в подсказках можно попросить ещё варианты в другом режиме. Тексты можно править — изменения сохраняются сами.</p>
     <div class="tones">${S.state.tones.map((t) => `<div class="tone" data-id="${esc(t.id)}">
       <div class="tone-head">
         <input class="inp emoji-in" data-tone-field="emoji" value="${esc(t.emoji)}" maxlength="4" aria-label="Значок">
@@ -1732,14 +1732,14 @@ function renderModes() {
         ${t.id === 'me' ? '<span class="muted">основной</span>' : `<button class="btn small danger" data-act="tone-del" data-id="${esc(t.id)}">${S.ask === 'tone:' + t.id ? 'Точно удалить?' : 'Удалить'}</button>`}
       </div>
       <textarea class="inp" data-tone-field="prompt" rows="2" aria-label="Как отвечать">${esc(t.prompt)}</textarea>
-      ${t.id === 'me' ? '' : `<label class="argue-chk"><input type="checkbox" data-tone-field="argue" ${t.argue ? 'checked' : ''}> Для споров — Двойник разбирает слабые места собеседника и сам никогда не отвечает</label>`}
+      ${t.id === 'me' ? '' : `<label class="argue-chk"><input type="checkbox" data-tone-field="argue" ${t.argue ? 'checked' : ''}> Для споров — Yukogram разбирает слабые места собеседника и сам никогда не отвечает</label>`}
     </div>`).join('')}</div>
     <section class="sec"><h2>Свой режим</h2>
       <div class="tone-new">
         <div class="tn-row"><input class="inp emoji-in" id="nt-emoji" maxlength="4" placeholder="💬" aria-label="Значок">
           <input class="inp" id="nt-name" maxlength="40" placeholder="Название, например «С начальником»"></div>
         <textarea class="inp" id="nt-prompt" rows="3" placeholder="Как отвечать в этом режиме. Например: коротко, на «вы», без смайлов, всегда подтверждать время."></textarea>
-        <label class="argue-chk"><input type="checkbox" id="nt-argue"> Для споров — Двойник разбирает слабые места собеседника и сам никогда не отвечает</label>
+        <label class="argue-chk"><input type="checkbox" id="nt-argue"> Для споров — Yukogram разбирает слабые места собеседника и сам никогда не отвечает</label>
         <div class="actions"><button class="btn primary" data-act="tone-add">Добавить режим</button></div>
       </div>
     </section>
@@ -1782,7 +1782,7 @@ const JF = [['all', 'Всё'], ['auto_sent', 'Ответил сам'], ['needs_y
 async function renderJournal() {
   $('#main').innerHTML = `<div class="page"><div class="page-in">
     <h1 class="ptitle">Журнал</h1>
-    <p class="psub">Что Двойник делал: какие ответы отправил сам, где позвал тебя и почему что-то не ушло.</p>
+    <p class="psub">Что Yukogram делал: какие ответы отправил сам, где позвал тебя и почему что-то не ушло.</p>
     <div class="seg seg-sm jfilter" id="jfilter">${JF.map(([k, n]) => `<button class="${S.jfilter === k ? 'on' : ''}" data-act="jfilter" data-v="${k}">${n}</button>`).join('')}</div>
     <div class="jlist" id="jlist"><div class="loading"><span class="spin"></span> Загружаю…</div></div>
   </div></div>`;
@@ -1796,7 +1796,7 @@ function renderJournalList() {
   const el = $('#jlist');
   if (!el || !S.journal) return;
   const items = S.journal.filter((x) => S.jfilter === 'all' || x.kind === S.jfilter);
-  if (!items.length) { el.innerHTML = '<div class="empty-list">Пока пусто. Здесь появятся авто-ответы и случаи, когда Двойник позвал тебя.</div>'; return; }
+  if (!items.length) { el.innerHTML = '<div class="empty-list">Пока пусто. Здесь появятся авто-ответы и случаи, когда Yukogram позвал тебя.</div>'; return; }
   el.innerHTML = items.slice(0, 300).map((x) => {
     const [label, cls] = JK[x.kind] || [x.kind, ''];
     return `<div class="jrow"><time>${fullTime(x.t)}</time><span class="jkind ${cls}">${label}</span>
@@ -1948,7 +1948,7 @@ function shotCanvas() {
     y += it.h + 6;
   }
   ctx.font = small; ctx.fillStyle = muted;
-  ctx.fillText(`${S.view.chat.name} · Двойник`, PAD, H - PAD + 2);
+  ctx.fillText(`${S.view.chat.name} · Yukogram`, PAD, H - PAD + 2);
   return cv;
 }
 
@@ -2059,7 +2059,7 @@ function dueLabel(ts) {
 function renderDigest() {
   $('#main').innerHTML = `<div class="page"><div class="page-in">
     <h1 class="ptitle">Сводка</h1>
-    <p class="psub">Что Двойник сделал за день, где звал тебя, кто ждёт ответа — и что ты обещал.</p>
+    <p class="psub">Что Yukogram сделал за день, где звал тебя, кто ждёт ответа — и что ты обещал.</p>
     <div class="seg seg-sm" id="digest-day">${[['today', 'Сегодня'], ['yesterday', 'Вчера']].map(([k, n]) => `<button class="${S.digestDay === k ? 'on' : ''}" data-act="digest-day" data-v="${k}">${n}</button>`).join('')}</div>
     <div id="digest"><div class="loading"><span class="spin"></span> Собираю…</div></div>
   </div></div>`;
@@ -2087,7 +2087,7 @@ function renderDigestBody() {
   const tile = (n, label, cls = '') => `<div class="tile ${cls}"><b>${fmtNum(n)}</b><span>${label}</span></div>`;
   const now = Date.now() / 1000;
   const prow = (x) => `<div class="prow ${x.due <= now ? 'due' : ''}">
-      <div class="pmain"><div class="ptop"><b>${esc(x.chat_name)}</b><span class="tag ${x.kind === 'promise' ? 'edit' : 'info'}">${x.kind === 'promise' ? (x.by === 'auto' ? 'обещал Двойник' : 'ты обещал') : 'напоминание'}</span>
+      <div class="pmain"><div class="ptop"><b>${esc(x.chat_name)}</b><span class="tag ${x.kind === 'promise' ? 'edit' : 'info'}">${x.kind === 'promise' ? (x.by === 'auto' ? 'обещал Yukogram' : 'ты обещал') : 'напоминание'}</span>
         <span class="muted">${x.due <= now ? 'пора: ' : ''}${esc(dueLabel(x.due))}</span></div>
         <div class="ptext">${x.who ? `<span class="muted">${esc(x.who)}: </span>` : ''}«${esc(x.text)}»</div></div>
       <div class="pacts"><button class="btn small primary" data-act="promise-act" data-id="${esc(x.id)}" data-v="done">Сделано</button>
@@ -2096,17 +2096,17 @@ function renderDigestBody() {
         <button class="btn small ghost" data-act="promise-act" data-id="${esc(x.id)}" data-v="remove">Убрать</button></div>
     </div>`;
   el.innerHTML = `
-    <div class="tiles">${tile(g.auto_sent, 'ответил сам', 'green')}${tile(g.needs_you.length, 'звал тебя', 'amber')}${tile(g.you_sent, 'ты отправил через Двойника')}${tile(g.deleted, 'удалили сообщений', 'red')}</div>
+    <div class="tiles">${tile(g.auto_sent, 'ответил сам', 'green')}${tile(g.needs_you.length, 'звал тебя', 'amber')}${tile(g.you_sent, 'ты отправил через Yukogram')}${tile(g.deleted, 'удалили сообщений', 'red')}</div>
     ${g.auto_chats.length ? `<p class="muted dg-line">Отвечал сам: ${g.auto_chats.map(([n, k]) => `${esc(n)} (${k})`).join(', ')}</p>` : ''}
     <section class="sec"><h2>Обещания и напоминания ${pl.open.length ? `<span class="muted">· ${pl.open.length}</span>` : ''}</h2>
-      ${pl.open.length ? `<div class="plist">${pl.open.map(prow).join('')}</div>` : '<p class="hint">Пока ничего. Напиши «завтра скину» — и Двойник напомнит. Или нажми будильник на любом сообщении.</p>'}
+      ${pl.open.length ? `<div class="plist">${pl.open.map(prow).join('')}</div>` : '<p class="hint">Пока ничего. Напиши «завтра скину» — и Yukogram напомнит. Или нажми будильник на любом сообщении.</p>'}
     </section>
     ${S.digestDay === 'today' ? `<section class="sec"><h2>Ждут ответа ${g.waiting.length ? `<span class="muted">· ${g.waiting.length}</span>` : ''}</h2>
       ${g.waiting.length ? `<div class="wlist">${g.waiting.map((c) => `<div class="citem" data-act="open-chat-go" data-id="${esc(c.id)}" role="button" tabindex="0">${avatar(c.name, c.id)}
         <div class="cbody"><div class="cline"><span class="cname">${esc(c.name)}</span><span class="ctime">${listTime(c.t)}</span></div>
         <div class="cline"><span class="clast">${esc(c.last || '')}</span><span class="cflags"><b class="unread">${c.unread}</b></span></div></div></div>`).join('')}</div>` : '<p class="hint">Никто не ждёт — все прочитаны.</p>'}
     </section>` : ''}
-    <section class="sec"><h2>Где Двойник звал тебя ${g.needs_you.length ? `<span class="muted">· ${g.needs_you.length}</span>` : ''}</h2>
+    <section class="sec"><h2>Где Yukogram звал тебя ${g.needs_you.length ? `<span class="muted">· ${g.needs_you.length}</span>` : ''}</h2>
       ${g.needs_you.length ? `<div class="jlist">${g.needs_you.map((x) => `<div class="jrow"><time>${hhmm(x.t)}</time><span class="jkind amber">Позвал тебя</span>
         <div class="jtext"><span class="chat-name">${esc(x.chat)}</span>${x.text ? ': ' + esc(x.text) : ''}${x.note ? `<span class="jnote">${esc(x.note)}</span>` : ''}</div></div>`).join('')}</div>` : '<p class="hint">Ни разу.</p>'}
     </section>`;
@@ -2134,7 +2134,7 @@ const ARCH_KINDS = [['all', 'Все'], ['deleted', 'Удалённые'], ['edit
 function renderDeleted() {
   $('#main').innerHTML = `<div class="page"><div class="page-in">
     <h1 class="ptitle">Удалённые и изменённые</h1>
-    <p class="psub">Сообщения, которые удалили или изменили после отправки, — во всех чатах. Двойник видит только то, что пришло, пока он работал.</p>
+    <p class="psub">Сообщения, которые удалили или изменили после отправки, — во всех чатах. Yukogram видит только то, что пришло, пока он работал.</p>
     <div class="arch-bar">
       <div class="seg seg-sm" id="arch-kind">${ARCH_KINDS.map(([k, n]) => `<button class="${S.archKind === k ? 'on' : ''}" data-act="arch-kind" data-v="${k}">${n}</button>`).join('')}</div>
       <input class="inp" id="arch-q" type="search" placeholder="Поиск по тексту, имени, чату" value="${esc(S.archQ)}" autocomplete="off">
@@ -2188,18 +2188,18 @@ function renderDeletedList() {
 // ------------------------------------------------------------------ справка
 
 const HELP_TIPS = [
-  ['Режим чата', '«Выкл» — Двойник молчит, варианты только по кнопке. «Подсказки» — предлагает варианты на каждое новое сообщение. «Авто» — отвечает сам после отсчёта, который можно отменить.'],
+  ['Режим чата', '«Выкл» — Yukogram молчит, варианты только по кнопке. «Подсказки» — предлагает варианты на каждое новое сообщение. «Авто» — отвечает сам после отсчёта, который можно отменить.'],
   ['Режим ответа', 'Тон для каждого чата: «Как я», «Коротко», «С юмором» и другие. Под вариантами можно попросить ещё в другом тоне.'],
-  ['Нижнее поле в чате', 'Enter — Двойник сформулирует ответ твоими словами (можно написать смысл). Ctrl+Enter — отправить текст как есть.'],
+  ['Нижнее поле в чате', 'Enter — Yukogram сформулирует ответ твоими словами (можно написать смысл). Ctrl+Enter — отправить текст как есть.'],
   ['Уровень усилий', 'В Настройках → ИИ. Выше — модель дольше думает: точнее, но медленнее и затратнее. В «Проверке» можно сравнить уровни.'],
-  ['Собеседник', 'Кнопка «Собеседник» в чате: какой это человек — его характер, что ему важно, что его задевает, — и как он пишет. Двойник учитывает это в каждом ответе, но пишет в твоём обычном стиле, а над вариантами пишет, что учёл.'],
-  ['Спор и перепалка', 'Режимы «Переспорить» и «Перепалка» — внизу чата или в списке режимов. Двойник разбирает, где собеседник неправ, ищет, что он писал раньше, и предлагает ходы разными тактиками. В споре он никогда не отвечает сам.'],
+  ['Собеседник', 'Кнопка «Собеседник» в чате: какой это человек — его характер, что ему важно, что его задевает, — и как он пишет. Yukogram учитывает это в каждом ответе, но пишет в твоём обычном стиле, а над вариантами пишет, что учёл.'],
+  ['Спор и перепалка', 'Режимы «Переспорить» и «Перепалка» — внизу чата или в списке режимов. Yukogram разбирает, где собеседник неправ, ищет, что он писал раньше, и предлагает ходы разными тактиками. В споре он никогда не отвечает сам.'],
   ['Новая версия', 'Стиль, настройки и вход в Telegram хранятся в общей папке и подхватываются новой версией сами. На другой компьютер — «Мой стиль» → «Сохранить стиль в файл».'],
   ['Автозапуск', 'Настройки → Программа → «Запускать вместе с Windows»: не запускать, тихо у часов или с окном.'],
-  ['Значок у часов', 'Щелчок — открыть окно Двойника. Правая кнопка — пауза авто-ответов, «Открыть в браузере» и выключение. Крестик в окне Двойника его не выключает.'],
-  ['Когда Двойник не отвечает сам', 'Стоп-слова (деньги, коды, пароли), темы из списка «О чём всегда звать тебя», ответ не в твоём стиле, пауза, спор, лимит запросов, ИИ не отвечает — тогда он показывает варианты и зовёт тебя. Почему — видно в «Журнале».'],
-  ['Фото и голосовые', 'Свежие фото собеседника Двойник показывает Claude, а голосовые и кружки расшифровывает Telegram, а когда тот не может (нет Premium) — распознаватель речи прямо на этом компьютере (звук Claude не принимает). И отвечает на них. Выключить — Настройки → Подсказки.'],
-  ['Учить стиль заново','Уже выученные чаты не пролистываются с начала: Двойник докачивает только новые сообщения. «Мой стиль» → «Докачать новое во всех выученных».'],
+  ['Значок у часов', 'Щелчок — открыть окно Yukogram. Правая кнопка — пауза авто-ответов, «Открыть в браузере» и выключение. Крестик в окне Yukogram его не выключает.'],
+  ['Когда Yukogram не отвечает сам', 'Стоп-слова (деньги, коды, пароли), темы из списка «О чём всегда звать тебя», ответ не в твоём стиле, пауза, спор, лимит запросов, ИИ не отвечает — тогда он показывает варианты и зовёт тебя. Почему — видно в «Журнале».'],
+  ['Фото и голосовые', 'Свежие фото собеседника Yukogram показывает Claude, а голосовые и кружки расшифровывает Telegram, а когда тот не может (нет Premium) — распознаватель речи прямо на этом компьютере (звук Claude не принимает). И отвечает на них. Выключить — Настройки → Подсказки.'],
+  ['Учить стиль заново','Уже выученные чаты не пролистываются с начала: Yukogram докачивает только новые сообщения. «Мой стиль» → «Докачать новое во всех выученных».'],
   ['Если что-то не так', 'Загляни в «Журнал». Подробный журнал программы — файлы log.txt и console.log в папке с данными: Настройки → Программа → «Открыть».'],
 ];
 
@@ -2274,7 +2274,7 @@ function sttHtml() {
   }
   return `<div class="actions"><button class="btn" data-act="stt-install">Установить распознавание речи (~${t.size_mb || 600} МБ)</button></div>
     ${t.error ? `<p class="help err">Не получилось: ${esc(t.error)}</p>` : ''}
-    <p class="help">Один раз скачается распознаватель речи Whisper — дальше голосовые расшифровываются на этом компьютере, бесплатно, звук никуда не уходит. Если Telegram сам не расшифрует голосовое, Двойник поставит распознаватель и без кнопки.</p>`;
+    <p class="help">Один раз скачается распознаватель речи Whisper — дальше голосовые расшифровываются на этом компьютере, бесплатно, звук никуда не уходит. Если Telegram сам не расшифрует голосовое, Yukogram поставит распознаватель и без кнопки.</p>`;
 }
 const area = (key, rows = 4) => `<textarea class="inp" id="f-${key}" data-set="${key}" rows="${rows}" spellcheck="false">${esc(S.state.settings[key])}</textarea>`;
 
@@ -2288,14 +2288,14 @@ function renderSettings() {
 
     <section class="sec" id="sec-suggest"><h2>Подсказки</h2>
       ${field('variants', 'Сколько вариантов предлагать', num('variants', 1, 5))}
-      ${field('auto_suggest', 'Предлагать варианты сразу', sw('auto_suggest'), 'Как только тебе написали в чате с подсказками. Если выключить — Двойник только сообщит о сообщении, а варианты будут по кнопке. Так дешевле.')}
+      ${field('auto_suggest', 'Предлагать варианты сразу', sw('auto_suggest'), 'Как только тебе написали в чате с подсказками. Если выключить — Yukogram только сообщит о сообщении, а варианты будут по кнопке. Так дешевле.')}
       ${field('history_len', 'Сколько сообщений видит ИИ', num('history_len', 6, 300, 'последних, твоих и чужих'))}
-      ${field('style_polish', 'Подгонять точки и заглавные', sw('style_polish'), 'Если ты почти не ставишь точку в конце и пишешь с маленькой буквы — Двойник тоже не будет.')}
-      ${field('consider_person', 'Учитывать собеседника', sw('consider_person'), 'Какой это человек: его характер, что для него важно, что его задевает (карточка собеседника), и как он пишет. Пишет Двойник всё равно в твоём общем стиле. Если выключить, Двойник отвечает всем одинаково.')}
+      ${field('style_polish', 'Подгонять точки и заглавные', sw('style_polish'), 'Если ты почти не ставишь точку в конце и пишешь с маленькой буквы — Yukogram тоже не будет.')}
+      ${field('consider_person', 'Учитывать собеседника', sw('consider_person'), 'Какой это человек: его характер, что для него важно, что его задевает (карточка собеседника), и как он пишет. Пишет Yukogram всё равно в твоём общем стиле. Если выключить, Yukogram отвечает всем одинаково.')}
       ${field('see_photos', 'Смотреть фото', sw('see_photos'), 'Фото из свежих сообщений собеседника (до 4 за раз) уходят в Claude вместе с перепиской: он видит, что на них, и отвечает с учётом этого.')}
-      ${field('see_videos', 'Смотреть видео', sw('see_videos'), 'Видео, гифки и кружки: Двойник берёт из ролика несколько кадров (Claude видит их картинками), а речь из видео расшифровывает распознаватель на этом компьютере. Видео больше 40 МБ — только обложка. По ссылкам Двойник не переходит никогда.')}
-      ${field('react_on', 'Ставить реакции', sw('react_on'), 'Двойник может ответить реакцией (😂, 👍, ❤…) — или поставить её вместе с ответом, — если ты сам так делаешь в этой переписке. Видит, где ты ставил реакции раньше.')}
-      ${field('stickers_on', 'Отвечать твоими стикерами', sw('stickers_on'), 'Только твоими: Двойник берёт стикеры, которые ты сам отправлял (из выученных переписок и новых), и выбирает по эмодзи. Чужих и выдуманных не бывает.')}
+      ${field('see_videos', 'Смотреть видео', sw('see_videos'), 'Видео, гифки и кружки: Yukogram берёт из ролика несколько кадров (Claude видит их картинками), а речь из видео расшифровывает распознаватель на этом компьютере. Видео больше 40 МБ — только обложка. По ссылкам Yukogram не переходит никогда.')}
+      ${field('react_on', 'Ставить реакции', sw('react_on'), 'Yukogram может ответить реакцией (😂, 👍, ❤…) — или поставить её вместе с ответом, — если ты сам так делаешь в этой переписке. Видит, где ты ставил реакции раньше.')}
+      ${field('stickers_on', 'Отвечать твоими стикерами', sw('stickers_on'), 'Только твоими: Yukogram берёт стикеры, которые ты сам отправлял (из выученных переписок и новых), и выбирает по эмодзи. Чужих и выдуманных не бывает.')}
       ${field('see_stickers', 'Смотреть стикеры', sw('see_stickers'), 'Claude видит сам стикер картинкой (у анимированных — первый кадр), а не только эмодзи, — и понимает, что им хотели сказать.')}
       ${field('hear_voice', 'Слушать голосовые', sw('hear_voice'), voiceHelp())}
       ${st.demo ? '' : `<div class="row"><label>Распознавание речи</label><div id="stt-box">${sttHtml()}</div></div>`}
@@ -2304,19 +2304,19 @@ function renderSettings() {
     <section class="sec" id="sec-auto"><h2>Авто-ответы</h2>
       <p class="hint">Работают только в чатах, где выбран режим «Авто».</p>
       ${field('auto_delay_min', 'Отвечать через', `<div class="pair">${num('auto_delay_min', 0, 3600)}<span>до</span>${num('auto_delay_max', 0, 3600, 'сек')}</div>`, 'Случайная пауза, как у живого человека. Пока идёт отсчёт, ответ можно отменить или поправить.')}
-      ${field('wait_typing', 'Ждать, пока собеседник допишет', `<div class="pair">${num('wait_typing', 0, 120, 'сек')}</div>`, 'Люди часто пишут несколькими сообщениями подряд. Если видно «печатает…», Двойник ждёт, пока собеседник перестанет, а не печатает 3 секунды — отвечает, не дожидаясь всей паузы. Касается и подсказок.')}
-      ${field('auto_ask_if_unsure', 'Если не уверен — звать тебя', sw('auto_ask_if_unsure'), 'Встречи, деньги, обещания, серьёзные разговоры, голосовые и незнакомцы: Двойник не отвечает сам, а показывает варианты тебе.')}
+      ${field('wait_typing', 'Ждать, пока собеседник допишет', `<div class="pair">${num('wait_typing', 0, 120, 'сек')}</div>`, 'Люди часто пишут несколькими сообщениями подряд. Если видно «печатает…», Yukogram ждёт, пока собеседник перестанет, а не печатает 3 секунды — отвечает, не дожидаясь всей паузы. Касается и подсказок.')}
+      ${field('auto_ask_if_unsure', 'Если не уверен — звать тебя', sw('auto_ask_if_unsure'), 'Встречи, деньги, обещания, серьёзные разговоры, голосовые и незнакомцы: Yukogram не отвечает сам, а показывает варианты тебе.')}
       ${field('escalate_topics', 'О чём всегда звать тебя', area('escalate_topics', 6), 'Каждая тема — с новой строки. ИИ видит этот список и в таких разговорах не отвечает сам, а зовёт тебя с объяснением.')}
       ${field('escalate_words', 'Стоп-слова', area('escalate_words', 3), 'Через запятую. Если в сообщении есть слово, которое начинается так, авто-ответ не уйдёт никогда — даже если ИИ уверен. Проверяется без ИИ.')}
       ${field('auto_pause_on_manual', 'Когда ты пишешь сам, не вмешиваться', `<div class="pair">${num('auto_pause_on_manual', 0, 1440, 'мин')}</div>`)}
       ${field('auto_max_per_hour', 'Не больше авто-ответов в чат', `<div class="pair">${num('auto_max_per_hour', 1, 120, 'в час')}</div>`)}
-      ${field('auto_typing', 'Показывать «печатает…»', sw('auto_typing'), 'Сколько печатать — в разделе «Как Двойник печатает».')}
+      ${field('auto_typing', 'Показывать «печатает…»', sw('auto_typing'), 'Сколько печатать — в разделе «Как Yukogram печатает».')}
       ${field('auto_mark_read', 'Отмечать прочитанным перед ответом', sw('auto_mark_read'))}
       ${field('groups_only_mentions', 'В группах — только когда обращаются к тебе', sw('groups_only_mentions'), 'Когда тебя упомянули или ответили на твоё сообщение.')}
     </section>
 
-    <section class="sec" id="sec-typing"><h2>Как Двойник печатает</h2>
-      <p class="hint">Пока Двойник «печатает», собеседник видит «печатает…». Общее для авто-ответов и для отправки из подсказок.</p>
+    <section class="sec" id="sec-typing"><h2>Как Yukogram печатает</h2>
+      <p class="hint">Пока Yukogram «печатает», собеседник видит «печатает…». Общее для авто-ответов и для отправки из подсказок.</p>
       ${field('typing_speed', 'Скорость печати', `<div class="pair">${num('typing_speed', 1, 60, 'символов в секунду')}</div>`, 'Длинное сообщение печатается дольше, короткое — быстрее. Обычный человек на телефоне — около 5–15 символов в секунду.')}
       ${field('typing_max', 'Не дольше', `<div class="pair">${num('typing_max', 1, 120, 'сек на сообщение')}</div>`)}
       ${field('typing_gap', 'Пауза между сообщениями', `<div class="pair">${num('typing_gap', 0, 60, 'сек')}</div>`, 'Когда ответ — несколько коротких сообщений подряд.')}
@@ -2325,25 +2325,25 @@ function renderSettings() {
     </section>
 
     <section class="sec" id="sec-premium"><h2>Как Premium — только локально</h2>
-      <p class="hint">То, что в Telegram за Premium или есть только в модах вроде AyuGram, — здесь, на этом компьютере. Голосовые Двойник уже расшифровывает сам, удалённые сообщения — ниже.</p>
-      ${field('ghost', 'Режим призрака', sw('ghost'), 'Двойник не выдаёт, что ты здесь. Включается и в меню ☰. Касается того, что делает Двойник; Telegram на телефоне живёт своей жизнью.')}
-      ${field('ghost_read', '…не отмечать прочитанным', sw('ghost_read'), 'Даже когда Двойник отвечает. Отметить вручную — кнопка с глазом в заголовке чата или «Прочитать все чаты» в меню.')}
+      <p class="hint">То, что в Telegram за Premium или есть только в модах вроде AyuGram, — здесь, на этом компьютере. Голосовые Yukogram уже расшифровывает сам, удалённые сообщения — ниже.</p>
+      ${field('ghost', 'Режим призрака', sw('ghost'), 'Yukogram не выдаёт, что ты здесь. Включается и в меню ☰. Касается того, что делает Yukogram; Telegram на телефоне живёт своей жизнью.')}
+      ${field('ghost_read', '…не отмечать прочитанным', sw('ghost_read'), 'Даже когда Yukogram отвечает. Отметить вручную — кнопка с глазом в заголовке чата или «Прочитать все чаты» в меню.')}
       ${field('ghost_typing', '…не показывать «печатает…»', sw('ghost_typing'))}
-      ${field('ghost_offline', '…не появляться в сети', sw('ghost_offline'), 'Двойник сам говорит Telegram, что ты не в сети, — и после каждой отправки.')}
+      ${field('ghost_offline', '…не появляться в сети', sw('ghost_offline'), 'Yukogram сам говорит Telegram, что ты не в сети, — и после каждой отправки.')}
       ${field('streamer', 'Режим стримера', sw('streamer'), 'Имена, фото и тексты размыты, пока не наведёшь мышь, — чтобы показывать экран без лишнего.')}
-      ${field('filters', 'Фильтры', area('filters', 4), 'Сообщения с этими словами Двойник скрывает в чате (их можно раскрыть). Каждое правило — с новой строки: слово или /регулярное выражение/. Проверяется и имя отправителя.')}
-      ${field('filters_skip', 'Не отвечать на скрытое', sw('filters_skip'), 'На сообщения, скрытые фильтром, Двойник не отвечает и не предлагает вариантов.')}
+      ${field('filters', 'Фильтры', area('filters', 4), 'Сообщения с этими словами Yukogram скрывает в чате (их можно раскрыть). Каждое правило — с новой строки: слово или /регулярное выражение/. Проверяется и имя отправителя.')}
+      ${field('filters_skip', 'Не отвечать на скрытое', sw('filters_skip'), 'На сообщения, скрытые фильтром, Yukogram не отвечает и не предлагает вариантов.')}
       <div class="row"><label>Ещё</label><div class="help" style="margin:0">Перевод: кнопка «Перевести» на сообщении не на русском. «Что я пропустил»: кнопка со строчками в заголовке чата. Поиск по всем сообщениям, и удалённым тоже: в поиске над чатами, от трёх букв.</div></div>
     </section>
 
     <section class="sec" id="sec-promises"><h2>Обещания, сводка, стиль</h2>
-      ${field('promises_on', 'Напоминать об обещаниях', sw('promises_on'), 'Ты (или Двойник за тебя) написал «завтра скину», «позвоню вечером», «ща гляну» — Двойник напомнит в это время. Если когда — не сказано, через 3 часа. Без ИИ. Напоминание на любое сообщение — кнопка с будильником на сообщении.')}
-      ${field('digest_on', 'Сводка за день', `<div class="pair">${sw('digest_on')}<span class="muted">в</span><input class="inp time" type="time" id="f-digest_time" data-set="digest_time" value="${esc(s.digest_time)}"></div>`, 'Уведомлением: сколько Двойник ответил сам, где звал тебя, кто ждёт ответа, что ты обещал. Подробно — в разделе «Сводка».')}
-      ${field('auto_learn', 'Дообучать стиль само', sw('auto_learn'), 'Раз в сутки Двойник докачивает новые сообщения из уже выученных чатов — стиль не устаревает. Как кнопка «Докачать новое», только без тебя.')}
+      ${field('promises_on', 'Напоминать об обещаниях', sw('promises_on'), 'Ты (или Yukogram за тебя) написал «завтра скину», «позвоню вечером», «ща гляну» — Yukogram напомнит в это время. Если когда — не сказано, через 3 часа. Без ИИ. Напоминание на любое сообщение — кнопка с будильником на сообщении.')}
+      ${field('digest_on', 'Сводка за день', `<div class="pair">${sw('digest_on')}<span class="muted">в</span><input class="inp time" type="time" id="f-digest_time" data-set="digest_time" value="${esc(s.digest_time)}"></div>`, 'Уведомлением: сколько Yukogram ответил сам, где звал тебя, кто ждёт ответа, что ты обещал. Подробно — в разделе «Сводка».')}
+      ${field('auto_learn', 'Дообучать стиль само', sw('auto_learn'), 'Раз в сутки Yukogram докачивает новые сообщения из уже выученных чатов — стиль не устаревает. Как кнопка «Докачать новое», только без тебя.')}
     </section>
 
     <section class="sec" id="sec-archive"><h2>Удалённые и изменённые</h2>
-      <p class="hint">Двойник хранит у себя копию переписки — поэтому видно, что удалили и как было до правки. Только то, что пришло, пока Двойник работал. Всё лежит на этом компьютере.</p>
+      <p class="hint">Yukogram хранит у себя копию переписки — поэтому видно, что удалили и как было до правки. Только то, что пришло, пока Yukogram работал. Всё лежит на этом компьютере.</p>
       ${field('archive_on', 'Сохранять сообщения', sw('archive_on'), 'Удалённые сообщения остаются в чате с пометкой «удалено», у изменённых — кнопка «изменено» с прошлым текстом. Все сразу — в разделе «Удалённые».')}
       ${field('archive_photos', 'Сохранять фото из личек', sw('archive_photos'), 'Тогда видно и удалённые фото, и исчезающие.')}
       ${field('notify_deleted', 'Уведомлять об удалении', sw('notify_deleted'), 'Кто-то удалил сообщение — придёт уведомление с его текстом.')}
@@ -2363,9 +2363,9 @@ function renderSettings() {
       ${field('ui_bubble', 'Мои сообщения', `<div class="seg">${[['tint', 'Оттенок цвета'], ['green', 'Как в Telegram'], ['solid', 'Ярко']].map(([v, n]) => `<button class="${s.ui_bubble === v ? 'on' : ''}" data-act="set-ui" data-k="ui_bubble" data-v="${v}">${n}</button>`).join('')}</div>`)}
       ${field('ui_font', 'Размер текста', `<div class="pair"><input type="range" class="range" id="f-ui_font" data-set="ui_font" data-live="--fs" min="12" max="22" value="${s.ui_font}"><span class="suffix" id="v-ui_font">${s.ui_font} px</span></div>`)}
       ${field('ui_radius', 'Скругление сообщений', `<div class="pair"><input type="range" class="range" id="f-ui_radius" data-set="ui_radius" data-live="--br" min="4" max="24" value="${s.ui_radius}"><span class="suffix" id="v-ui_radius">${s.ui_radius} px</span></div>`)}
-      ${field('ui_enter', 'Enter в поле сообщения', `<div class="seg">${[['suggest', 'Двойник сформулирует'], ['send', 'Отправить как есть']].map(([v, n]) => `<button class="${s.ui_enter === v ? 'on' : ''}" data-act="set-ui" data-k="ui_enter" data-v="${v}">${n}</button>`).join('')}</div>`, 'Второе действие — Ctrl+Enter. Shift+Enter — новая строка.')}
-      ${field('ui_rail', 'Папки слева', sw('ui_rail'), 'Все чаты, Личные, Группы, с Двойником и «Нужен ты». Если выключить — папки вкладками над списком.')}
-      ${field('ui_avatars', 'Фото профилей', sw('ui_avatars'), 'Двойник скачивает маленькие фото из Telegram раз в несколько дней и хранит у себя.')}
+      ${field('ui_enter', 'Enter в поле сообщения', `<div class="seg">${[['suggest', 'Yukogram сформулирует'], ['send', 'Отправить как есть']].map(([v, n]) => `<button class="${s.ui_enter === v ? 'on' : ''}" data-act="set-ui" data-k="ui_enter" data-v="${v}">${n}</button>`).join('')}</div>`, 'Второе действие — Ctrl+Enter. Shift+Enter — новая строка.')}
+      ${field('ui_rail', 'Папки слева', sw('ui_rail'), 'Все чаты, Личные, Группы, с Yukogram и «Нужен ты». Если выключить — папки вкладками над списком.')}
+      ${field('ui_avatars', 'Фото профилей', sw('ui_avatars'), 'Yukogram скачивает маленькие фото из Telegram раз в несколько дней и хранит у себя.')}
       ${field('ui_compact', 'Плотный список чатов', sw('ui_compact'))}
       ${field('ui_seconds', 'Время с секундами', sw('ui_seconds'))}
       ${field('ui_scale', 'Масштаб интерфейса', `<div class="pair"><input type="range" class="range" id="ui-scale" min="80" max="160" step="5" value="${s.ui_scale || 100}"><span class="suffix" id="ui-scale-v">${s.ui_scale || 100}%</span></div>`, 'Всё окно крупнее или мельче — как «Масштаб» в Telegram.')}
@@ -2373,16 +2373,16 @@ function renderSettings() {
     </section>
 
     <section class="sec" id="sec-notify"><h2>Уведомления о сообщениях</h2>
-      ${field('msg_notify', 'О новых сообщениях', `<div class="seg">${[['smart', 'Только важные'], ['all', 'Обо всех'], ['off', 'Не уведомлять']].map(([v, n]) => `<button class="${s.msg_notify === v ? 'on' : ''}" data-act="set-ui" data-k="msg_notify" data-v="${v}">${n}</button>`).join('')}</div>`, 'Важные: чаты со звёздочкой ★ (в заголовке чата), упоминания и ответы тебе в группах и сообщения с ключевыми словами. В чатах, где работает Двойник, он и так зовёт тебя сам.')}
+      ${field('msg_notify', 'О новых сообщениях', `<div class="seg">${[['smart', 'Только важные'], ['all', 'Обо всех'], ['off', 'Не уведомлять']].map(([v, n]) => `<button class="${s.msg_notify === v ? 'on' : ''}" data-act="set-ui" data-k="msg_notify" data-v="${v}">${n}</button>`).join('')}</div>`, 'Важные: чаты со звёздочкой ★ (в заголовке чата), упоминания и ответы тебе в группах и сообщения с ключевыми словами. В чатах, где работает Yukogram, он и так зовёт тебя сам.')}
       ${field('notify_words', 'Ключевые слова', txt('notify_words', 'например: срочно, созвон, деньги'), 'Через запятую. Сообщение с таким словом — всегда уведомление.')}
-      ${field('quiet_on', 'Тихие часы', `<div class="pair">${sw('quiet_on')}<span class="muted">с</span><input class="inp time" type="time" id="f-quiet_from" data-set="quiet_from" value="${esc(s.quiet_from)}"><span class="muted">до</span><input class="inp time" type="time" id="f-quiet_to" data-set="quiet_to" value="${esc(s.quiet_to)}"></div>`, 'Ночью уведомления молчат — кроме чатов со звёздочкой. Напоминания об обещаниях ждут утра, а утром — «пока ты спал»: что Двойник сделал сам и кто писал.')}
-      ${field('quiet_auto', 'Ночью отвечать самому', sw('quiet_auto'), 'В тихие часы чаты с режимом «Подсказки» работают как «Авто»: Двойник отвечает сам, со всеми обычными проверками. Утром всё снова как было.')}
+      ${field('quiet_on', 'Тихие часы', `<div class="pair">${sw('quiet_on')}<span class="muted">с</span><input class="inp time" type="time" id="f-quiet_from" data-set="quiet_from" value="${esc(s.quiet_from)}"><span class="muted">до</span><input class="inp time" type="time" id="f-quiet_to" data-set="quiet_to" value="${esc(s.quiet_to)}"></div>`, 'Ночью уведомления молчат — кроме чатов со звёздочкой. Напоминания об обещаниях ждут утра, а утром — «пока ты спал»: что Yukogram сделал сам и кто писал.')}
+      ${field('quiet_auto', 'Ночью отвечать самому', sw('quiet_auto'), 'В тихие часы чаты с режимом «Подсказки» работают как «Авто»: Yukogram отвечает сам, со всеми обычными проверками. Утром всё снова как было.')}
     </section>
 
     <section class="sec" id="sec-view"><h2>Уведомления на рабочем столе</h2>
       ${NATIVE()
-        ? field('notify', 'Уведомления на рабочем столе', sw('notify'), 'Когда Двойник предложил варианты или зовёт тебя, а его окно закрыто или свёрнуто. Уведомление приходит от значка у часов, щелчок по нему открывает нужный чат.')
-        : field('notify', 'Уведомления на рабочем столе', `<div class="pair">${sw('notify')}<button class="btn small" data-act="notify-perm" id="perm-btn">${permText()}</button></div>`, 'Когда Двойник предложил варианты или зовёт тебя. Вкладка с Двойником должна быть открыта.')}
+        ? field('notify', 'Уведомления на рабочем столе', sw('notify'), 'Когда Yukogram предложил варианты или зовёт тебя, а его окно закрыто или свёрнуто. Уведомление приходит от значка у часов, щелчок по нему открывает нужный чат.')
+        : field('notify', 'Уведомления на рабочем столе', `<div class="pair">${sw('notify')}<button class="btn small" data-act="notify-perm" id="perm-btn">${permText()}</button></div>`, 'Когда Yukogram предложил варианты или зовёт тебя. Вкладка с Yukogram должна быть открыта.')}
       ${field('sound', 'Звук', sw('sound'))}
     </section>
 
@@ -2392,7 +2392,7 @@ function renderSettings() {
            <p class="hint">Сколько лимита осталось, видно в настройках claude.ai (раздел об использовании) или командой /usage в Claude Code.</p>`
         : `<p>Сегодня ${money(st.usage.today)}, в этом месяце ${money(st.usage.month)}, всего ${money(st.usage.total)}. Запросов: ${fmtNum(st.usage.calls)}.</p>
            <p class="hint">Примерно: Haiku 5.5 — доли цента за ответ, Sonnet 5.5 — 1–2 цента. Точные цены — на platform.claude.com.</p>`}
-      ${field('daily_max_calls', 'Дневной лимит запросов', `<div class="pair">${num('daily_max_calls', 0, 100000, 'в день')}</div>`, `Сегодня: ${fmtNum((st.limit || {}).today || 0)}. При 80% Двойник предупредит, при 100% — до завтра перестанет отвечать и подбирать варианты сам (по кнопке — можно). 0 — без лимита.`)}
+      ${field('daily_max_calls', 'Дневной лимит запросов', `<div class="pair">${num('daily_max_calls', 0, 100000, 'в день')}</div>`, `Сегодня: ${fmtNum((st.limit || {}).today || 0)}. При 80% Yukogram предупредит, при 100% — до завтра перестанет отвечать и подбирать варианты сам (по кнопке — можно). 0 — без лимита.`)}
     </section>
 
     <section class="sec" id="sec-privacy"><h2>Журнал и приватность</h2>
@@ -2402,14 +2402,14 @@ function renderSettings() {
     </section>
 
     <section class="sec" id="sec-app"><h2>Программа</h2>
-      <p class="hint">Пока Двойник включён, он живёт в трее — значок у часов. ${NATIVE() ? 'Окно можно закрыть крестиком: Двойник продолжит отвечать. ' : ''}Выключить можно там или здесь. Снова включить — запустить Dvoinik.exe.</p>
+      <p class="hint">Пока Yukogram включён, он живёт в трее — значок у часов. ${NATIVE() ? 'Окно можно закрыть крестиком: Yukogram продолжит отвечать. ' : ''}Выключить можно там или здесь. Снова включить — запустить Yukogram.exe.</p>
       ${autostartHtml()}
-      ${S.state.windows ? field('keep_awake', 'Не давать компьютеру засыпать', `<div class="seg">${[['auto', 'Пока есть чаты с «Авто»'], ['always', 'Всегда'], ['off', 'Нет']].map(([v, n]) => `<button class="${s.keep_awake === v ? 'on' : ''}" data-act="set-ui" data-k="keep_awake" data-v="${v}">${n}</button>`).join('')}</div>`, `Пока Двойник отвечает, Windows не уходит в сон сама — экран при этом гаснет как обычно. Крышка ноутбука и кнопка питания всё равно усыпляют, а выключенный компьютер не отвечает. ${S.state.awake ? '<b>Сейчас: не даю засыпать.</b>' : 'Сейчас компьютер засыпает как обычно.'}`) : ''}
+      ${S.state.windows ? field('keep_awake', 'Не давать компьютеру засыпать', `<div class="seg">${[['auto', 'Пока есть чаты с «Авто»'], ['always', 'Всегда'], ['off', 'Нет']].map(([v, n]) => `<button class="${s.keep_awake === v ? 'on' : ''}" data-act="set-ui" data-k="keep_awake" data-v="${v}">${n}</button>`).join('')}</div>`, `Пока Yukogram отвечает, Windows не уходит в сон сама — экран при этом гаснет как обычно. Крышка ноутбука и кнопка питания всё равно усыпляют, а выключенный компьютер не отвечает. ${S.state.awake ? '<b>Сейчас: не даю засыпать.</b>' : 'Сейчас компьютер засыпает как обычно.'}`) : ''}
       ${NATIVE() ? '<div class="actions"><button class="btn" data-act="open-browser">Открыть в браузере</button></div>' : ''}
       ${dataDirHtml()}
-      <p class="help">Здесь стиль, настройки, вход в Telegram и журналы. Новые версии Двойника берут данные отсюда сами. Удалить Двойника полностью — удалить папку программы и эту папку. Ключи в настройках зашифрованы — на другом компьютере они не прочитаются.</p>
-      ${field('backup_dir', 'Ещё одна папка для копии стиля', txt('backup_dir', 'например, C:\\Users\\…\\OneDrive\\Двойник'), 'Раз в сутки Двойник сохраняет копию стиля в папку backups внутри папки с данными, а если указать здесь папку — ещё и туда (OneDrive, флешка). В копии нет ключей и входа в Telegram. При обновлении версии сам делает полную копию данных.')}
-      <div class="actions"><button class="btn danger" data-act="app-quit">${S.ask === 'quit' ? 'Точно выключить?' : 'Выключить Двойника'}</button></div>
+      <p class="help">Здесь стиль, настройки, вход в Telegram и журналы. Новые версии Yukogram берут данные отсюда сами. Удалить Yukogram полностью — удалить папку программы и эту папку. Ключи в настройках зашифрованы — на другом компьютере они не прочитаются.</p>
+      ${field('backup_dir', 'Ещё одна папка для копии стиля', txt('backup_dir', 'например, C:\\Users\\…\\OneDrive\\Yukogram'), 'Раз в сутки Yukogram сохраняет копию стиля в папку backups внутри папки с данными, а если указать здесь папку — ещё и туда (OneDrive, флешка). В копии нет ключей и входа в Telegram. При обновлении версии сам делает полную копию данных.')}
+      <div class="actions"><button class="btn danger" data-act="app-quit">${S.ask === 'quit' ? 'Точно выключить?' : 'Выключить Yukogram'}</button></div>
     </section>`;
   openSettingsModal(sections, top);
 }
@@ -2521,14 +2521,14 @@ function renderAiBlock() {
           ${cc.found ? `<button class="btn ${cc.logged_in === false ? 'primary' : ''}" data-act="cc-login">Войти в Claude</button>` : ''}
           <button class="btn" data-act="ai-check">Проверить</button>
         </div>
-        <div class="help">Двойник пишет ответы через официальный Claude Code, в который ты входишь своим аккаунтом Claude. Нужен план Pro, Max или Ultra. Ответы тратят те же лимиты, что и чаты с Claude (5-часовой и недельный), — пополнять баланс не нужно.</div>
+        <div class="help">Yukogram пишет ответы через официальный Claude Code, в который ты входишь своим аккаунтом Claude. Нужен план Pro, Max или Ultra. Ответы тратят те же лимиты, что и чаты с Claude (5-часовой и недельный), — пополнять баланс не нужно.</div>
         ${cc.found === false ? `<details class="how"><summary>Как установить вручную</summary>
           <p>Открой PowerShell (Win+X → «Терминал») и вставь эту команду:</p><code class="cmd">${esc(st.cc_install)}</code>
           <p>Потом выполни <code>claude</code>, войди своим аккаунтом Claude и нажми здесь «Проверить».</p></details>` : ''}
       </div></div>
       ${field('cc_model', 'Модель для ответов', ccSel('cc_model'), 'Для переписки обычно хватает Haiku. Если ответы не похожи на тебя — попробуй Sonnet.')}
       ${field('cc_profile_model', 'Модель для портрета стиля', ccSel('cc_profile_model'), 'Нужна редко — когда составляешь портрет стиля.')}
-      <details class="how"><summary>Дополнительно</summary>${field('claude_path', 'Путь к claude', txt('claude_path', 'находится сам'), 'Заполни, только если Двойник не находит установленный Claude Code.')}</details>`;
+      <details class="how"><summary>Дополнительно</summary>${field('claude_path', 'Путь к claude', txt('claude_path', 'находится сам'), 'Заполни, только если Yukogram не находит установленный Claude Code.')}</details>`;
   } else if (prov === 'anthropic') {
     body = `
       ${field('anthropic_key', 'Ключ Claude API', `<div class="keyrow">${txt('anthropic_key', 'sk-ant-…', 'password')}<button class="btn" data-act="ai-check">Проверить</button></div>`,
@@ -2545,7 +2545,7 @@ function renderAiBlock() {
   const costWord = prov === 'claude_code' ? 'быстрее тратят лимиты подписки' : prov === 'anthropic' ? 'стоят дороже' : 'могут стоить дороже';
   const effortHelp = `Чем выше уровень, тем дольше модель думает перед ответом: ответы точнее, но приходят медленнее и ${costWord}. Для переписки обычно хватает низкого.`
     + (prov === 'openai' ? ' Работает только с моделями, которые умеют рассуждать.' : '')
-    + ' Если модель не поддерживает выбранный уровень, Двойник возьмёт её обычный.';
+    + ' Если модель не поддерживает выбранный уровень, Yukogram возьмёт её обычный.';
   el.innerHTML = `
     ${field('provider', 'Кто пишет ответы', `<div class="seg">${[['claude_code', 'Claude по подписке'], ['anthropic', 'Claude по ключу API'], ['openai', 'Другой сервис']].map(([v, n]) => `<button class="${prov === v ? 'on' : ''}" data-act="set-provider" data-v="${v}">${n}</button>`).join('')}</div>`)}
     ${body}
@@ -2577,13 +2577,13 @@ function renderTgBlock() {
   const how = `<details class="how"><summary>Где взять api_id и api_hash</summary>
     <ol><li>Открой <a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a> и войди по своему номеру — код придёт в Telegram.</li>
       <li>Выбери «API development tools».</li>
-      <li>Впиши любое название и короткое имя приложения (например, Dvoinik), платформа — Desktop. Нажми «Create application».</li>
+      <li>Впиши любое название и короткое имя приложения (например, Yukogram), платформа — Desktop. Нажми «Create application».</li>
       <li>Скопируй сюда App api_id и App api_hash.</li></ol>
     <p>Это официальный способ подключать свои программы к Telegram. Ключи личные — никому их не показывай.</p></details>`;
   let h = '';
   switch (st.state) {
     case 'no_creds':
-      h = `<p class="hint">Двойник входит в твой аккаунт как ещё одно устройство — так же, как Telegram на компьютере. Для этого нужны два личных ключа.</p>
+      h = `<p class="hint">Yukogram входит в твой аккаунт как ещё одно устройство — так же, как Telegram на компьютере. Для этого нужны два личных ключа.</p>
         ${creds}${how}${st.error ? `<p class="err">${esc(st.error)}</p>` : ''}
         <div class="actions"><button class="btn primary" data-act="tg-start">Подключиться</button></div>`;
       break;
@@ -2612,7 +2612,7 @@ function renderTgBlock() {
       break;
     case 'ready':
       h = `<p>Подключено: <b>${esc(st.me?.name || '')}</b>${st.me?.username ? ` (@${esc(st.me.username)})` : ''}.</p>
-        <p class="help">Вход хранится в файле telegram.session в папке с данными. Это доступ к аккаунту — никому его не отдавай. В списке устройств Telegram он называется «Двойник (ПК)».</p>
+        <p class="help">Вход хранится в файле telegram.session в папке с данными. Это доступ к аккаунту — никому его не отдавай. В списке устройств Telegram он называется «Yukogram (ПК)».</p>
         <div class="actions"><button class="btn danger" data-act="tg-logout">${S.ask === 'logout' ? 'Точно выйти?' : 'Выйти из аккаунта'}</button></div>`;
       break;
     default:
@@ -2701,7 +2701,6 @@ const ACT = {
     setState(st);
     toast(st.settings.paused ? 'Авто-ответы на паузе. Подсказки продолжают работать.' : 'Авто-ответы снова включены');
   }),
-  'chat-filter': (a) => { S.filter = a.dataset.v; $$('#chat-filter button').forEach((b) => b.classList.toggle('on', b === a)); renderChatList(); },
   folder: (a) => {
     S.filter = a.dataset.v;
     if (S.page !== 'chats') { location.hash = '#chats'; return; }
@@ -2715,7 +2714,6 @@ const ACT = {
   'set-accent': (a) => saveSetting('ui_accent', a.dataset.v, true),
   'set-wall': (a) => { if (a.dataset.v === 'image') { $('#wall-file')?.click(); return; } saveSetting('ui_wall', a.dataset.v, true); },
   'drawer-go': (a) => { S.drawer = false; renderDrawer(); const h = a.getAttribute('href'); if (location.hash === h) renderMain(); else location.hash = h; },
-  'wall-upload': () => $('#wall-file')?.click(),
   'set-ui': (a) => saveSetting(a.dataset.k, a.dataset.v, true),
   'toggle-set': (a) => saveSetting(a.dataset.k, !S.state.settings[a.dataset.k]).then(() => {
     renderDrawer();
@@ -2895,7 +2893,7 @@ const ACT = {
     if (await run(() => api('/api/quit', {}))) {
       S.quitting = true;
       const box = $('#offline > div');
-      if (box) box.innerHTML = '<p><b>Двойник выключен</b></p><p class="muted">Чтобы включить снова, запусти Dvoinik.exe. Эту вкладку можно закрыть.</p>';
+      if (box) box.innerHTML = '<p><b>Yukogram выключен</b></p><p class="muted">Чтобы включить снова, запусти Yukogram.exe. Эту вкладку можно закрыть.</p>';
       $('#offline').hidden = false;
     }
   },
@@ -3053,13 +3051,13 @@ const ACT = {
   'scale-toggle': (a) => { saveSetting('ui_scale', a.checked ? 125 : 100, true); },
   'make-shortcuts': () => run(async () => {
     const r = await api('/api/shortcuts', {});
-    toast(r.paths.length ? `Готово: ярлыки «Двойник» на рабочем столе и в меню «Пуск»` : 'Ярлыки не создались', r.paths.length ? '' : 'err', 6000);
+    toast(r.paths.length ? `Готово: ярлыки «Yukogram» на рабочем столе и в меню «Пуск»` : 'Ярлыки не создались', r.paths.length ? '' : 'err', 6000);
   }),
   'set-autostart': (a) => run(async () => {
     const r = await api('/api/autostart', { mode: a.dataset.v });
     S.state.autostart = { available: r.available, reason: r.reason, mode: r.mode, other: r.other };
     if (S.page === 'settings') renderSettings();
-    const msg = { off: 'Автозапуск выключен', tray: 'Готово: Двойник будет тихо запускаться у часов вместе с Windows', window: 'Готово: Двойник будет запускаться вместе с Windows и открывать окно' }[r.mode];
+    const msg = { off: 'Автозапуск выключен', tray: 'Готово: Yukogram будет тихо запускаться у часов вместе с Windows', window: 'Готово: Yukogram будет запускаться вместе с Windows и открывать окно' }[r.mode];
     toast(msg + (r.removed && r.removed.length ? '. Старый ярлык из папки автозагрузки убран — теперь автозапуск настраивается здесь.' : ''), '', 6000);
   }),
   'backup-full': (a) => { location.href = a.href; toast('Сохраняю всё в файл. Храни его как пароль — в нём вход в Telegram.', '', 6000); },

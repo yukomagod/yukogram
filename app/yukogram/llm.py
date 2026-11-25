@@ -17,7 +17,8 @@ import urllib.request
 from . import claude_code
 from .config import DATA_DIR, UserError
 
-ANTHROPIC_URL = os.environ.get("DVOINIK_ANTHROPIC_URL", "https://api.anthropic.com").rstrip("/")
+ANTHROPIC_URL = (os.environ.get("YUKOGRAM_ANTHROPIC_URL") or os.environ.get("DVOINIK_ANTHROPIC_URL")
+                 or "https://api.anthropic.com").rstrip("/")
 ANTHROPIC_VERSION = "2023-06-01"
 
 CLAUDE_MODELS = [
@@ -266,7 +267,7 @@ async def _claude_code(settings, system: str, user: str, purpose: str,
 
 
 async def warm_up(settings, system: str) -> bool:
-    """Пришло сообщение — запускаем Claude Code заранее под ответ, пока Двойник ждёт, допишет ли собеседник.
+    """Пришло сообщение — запускаем Claude Code заранее под ответ, пока Yukogram ждёт, допишет ли собеседник.
 
     Только когда другой запрос к Claude Code не идёт (рядом с ним заранее запущенный процесс не держим)."""
     if settings["llm_provider"] != "claude_code" or FAKE is not None and not is_configured(settings):

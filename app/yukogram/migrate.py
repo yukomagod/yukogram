@@ -2,7 +2,7 @@
 
 До версии 1.4 данные лежали в папке data рядом с программой, и новая версия, распакованная
 в другую папку, начинала с чистого листа. Теперь данные живут в общей папке (см. paths.py),
-а при первом запуске Двойник сам находит папку data от старой версии и копирует её к себе.
+а при первом запуске Yukogram сам находит папку data от старой версии и копирует её к себе.
 Старую папку он не трогает — только кладёт в неё записку, куда всё переехало.
 """
 from __future__ import annotations
@@ -44,8 +44,9 @@ def has_user_data(d: Path) -> bool:
 
 def _looks_like_app(folder: Path) -> bool:
     try:
-        return (folder / "Dvoinik.exe").is_file() or (folder / "dvoinik" / "__init__.py").is_file() \
-            or (folder / "app" / "dvoinik" / "__init__.py").is_file()
+        return any((folder / exe).is_file() for exe in ("Yukogram.exe", "Dvoinik.exe")) \
+            or any((folder / pkg / "__init__.py").is_file() or (folder / "app" / pkg / "__init__.py").is_file()
+                   for pkg in ("yukogram", "dvoinik"))
     except OSError:
         return False
 
@@ -56,7 +57,7 @@ def _is_legacy_data(d: Path) -> bool:
 
 def app_version(data: Path) -> str:
     """Версия программы, которой принадлежала папка data (если удаётся понять)."""
-    for init in (data.parent / "app" / "dvoinik" / "__init__.py", data.parent / "dvoinik" / "__init__.py"):
+    for init in [data.parent / sub / pkg / "__init__.py" for pkg in ("yukogram", "dvoinik") for sub in ("app", ".")]:
         try:
             m = re.search(r'__version__\s*=\s*"([^"]+)"', init.read_text(encoding="utf-8"))
         except OSError:
@@ -172,7 +173,7 @@ def copy_data(src: Path, dst: Path) -> tuple[int, list[str]]:
 
 def run(data_dir: Path, app_root: Path, home: Path | None = None) -> dict | None:
     """Первый запуск в новой папке данных: переносим всё из самой свежей старой папки data."""
-    if os.environ.get("DVOINIK_NO_MIGRATE"):
+    if os.environ.get("YUKOGRAM_NO_MIGRATE") or os.environ.get("DVOINIK_NO_MIGRATE"):
         return None
     if has_user_data(data_dir) or (data_dir / INFO_FILE).exists() or (data_dir / CHECKED_FILE).exists():
         return None
@@ -198,8 +199,8 @@ def run(data_dir: Path, app_root: Path, home: Path | None = None) -> dict | None
     os.replace(tmp, data_dir / INFO_FILE)
     try:
         (src / NOTE_FILE).write_text(
-            "Данные Двойника переехали в общую папку:\r\n" + str(data_dir) + "\r\n\r\n"
-            "Новые версии Двойника берут стиль, настройки и вход в Telegram оттуда.\r\n"
+            "Данные Yukogram переехали в общую папку:\r\n" + str(data_dir) + "\r\n\r\n"
+            "Новые версии Yukogram берут стиль, настройки и вход в Telegram оттуда.\r\n"
             "Эту папку можно удалить вместе со старой версией программы.\r\n", encoding="utf-8-sig")
     except OSError:
         pass

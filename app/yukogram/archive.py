@@ -1,7 +1,7 @@
-"""Своя копия переписки: Двойник сохраняет каждое сообщение, которое видит, — и потом показывает удалённые
+"""Своя копия переписки: Yukogram сохраняет каждое сообщение, которое видит, — и потом показывает удалённые
 и изменённые (как было до правки).
 
-Telegram удалённое не хранит, поэтому видно только то, что пришло, пока Двойник был включён (или было в
+Telegram удалённое не хранит, поэтому видно только то, что пришло, пока Yukogram был включён (или было в
 открытой переписке). Хранится в data/archive.db (SQLite), фото из личек — в data/archive/.
 Обычные сообщения старше archive_days удаляются (они и так есть в Telegram); удалённые и изменённые —
 остаются, пока их не убрать.
@@ -20,7 +20,7 @@ from pathlib import Path
 
 from .config import data_path
 
-log = logging.getLogger("dvoinik")
+log = logging.getLogger("yukogram")
 
 PHOTO_MAX = 2_500_000  # байт: фото больше — не сохраняем
 
@@ -39,9 +39,6 @@ CREATE INDEX IF NOT EXISTS msgs_deleted ON msgs(deleted) WHERE deleted > 0;
 CREATE INDEX IF NOT EXISTS msgs_edited ON msgs(edited) WHERE edited > 0;
 CREATE INDEX IF NOT EXISTS msgs_chat_t ON msgs(chat, t);
 """
-
-COLS = ("chat", "id", "t", "out", "who", "sid", "text", "media", "emoji", "fwd", "dur", "ttl", "deleted", "edits",
-        "edited", "photo", "chat_name")
 
 
 def is_channel(chat: str) -> bool:
@@ -73,7 +70,7 @@ class Archive:
 
     def add(self, chat: str, msgs: list[dict], chat_name: str = "") -> dict[int, dict]:
         """Сохраняет сообщения. Если сохранённое раньше отличается текстом — это правка (могла случиться, пока
-        Двойник был выключен): прошлый текст уходит в историю правок. Возвращает {id: {"edits": [...]}} для
+        Yukogram был выключен): прошлый текст уходит в историю правок. Возвращает {id: {"edits": [...]}} для
         сообщений этого списка, у которых есть правки."""
         msgs = [m for m in msgs if m.get("id")]
         if not msgs:

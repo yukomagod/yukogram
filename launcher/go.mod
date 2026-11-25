@@ -1,4 +1,4 @@
-module dvoinik/launcher
+module yukogram/launcher
 
 go 1.24
 

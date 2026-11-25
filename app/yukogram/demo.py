@@ -19,7 +19,7 @@ _NOW = time.time()
 # Трудные случаи для проверки (см. Engine.demo_scenario): сколько раз ещё «сломаться»
 CHAOS = {"ai_down": 0, "style": 0, "flood_wait": 0}
 
-# Демо: что «сказали» в голосовых — расшифровка, которую в настоящем Двойнике делает Telegram
+# Демо: что «сказали» в голосовых — расшифровка, которую в настоящем Yukogram делает Telegram
 _VOICE_SEED = {"102": "короче я уже в лобби сижу, у нас пятый слот свободный, залетай давай, без тебя не начинаем"}
 _VOICE: dict[tuple[str, int], str] = {}
 
@@ -40,7 +40,7 @@ def demo_png(w: int = 320, h: int = 200) -> bytes:
             + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
 
 
-# id людей в демо: в личке id чата совпадает с id человека — так Двойник узнаёт его и в группах
+# id людей в демо: в личке id чата совпадает с id человека — так Yukogram узнаёт его и в группах
 _UIDS = {"Аня": "101", "Макс": "102", "Мама": "103", "Ирина Петровна": "201", "Артём": "202"}
 
 
@@ -138,10 +138,10 @@ def _seed() -> dict:
             (400, a, "мне сегодня наконец ответили с новой работы, взяли!!"), (395, mx, "красава"),
             (390, "я", "поздравляю!)"),
         ]),
-        "-1001000000001": {**_chat("Новости Двойника", "channel", [
-            (3 * D, "Новости Двойника", "Двойник 1.24: каналы, профили и глобальный поиск"),
-            (2 * D, "Новости Двойника", "Совет дня: нажми на фото человека в заголовке чата — откроется его профиль"),
-            (600, "Новости Двойника", "Листай переписку вверх — старые сообщения подгружаются сами"),
+        "-1001000000001": {**_chat("Новости Yukogram", "channel", [
+            (3 * D, "Новости Yukogram", "Yukogram 1.24: каналы, профили и глобальный поиск"),
+            (2 * D, "Новости Yukogram", "Совет дня: нажми на фото человека в заголовке чата — откроется его профиль"),
+            (600, "Новости Yukogram", "Листай переписку вверх — старые сообщения подгружаются сами"),
         ]), "can_post": False},
         # открытые чаты, на которые ты не подписан, — находятся только поиском
         "-1001000000002": {**_chat("Открытая группа про доту", "group", [
@@ -366,7 +366,7 @@ class DemoTG:
         return "image/png", demo_png()
 
     async def video_file(self, cid: str, msg_id: int, folder, max_bytes: int) -> str | None:
-        return None  # в демо роликов нет — Двойник смотрит обложку
+        return None  # в демо роликов нет — Yukogram смотрит обложку
 
     async def video_thumb(self, cid: str, msg_id: int) -> bytes | None:
         m = next((x for x in self._chats[str(cid)]["msgs"] if x["id"] == int(msg_id)), None)
@@ -478,7 +478,7 @@ _CARDS = {
 
 async def fake_llm(system: str, user: str, purpose: str, images: list | None = None):
     await asyncio.sleep(1.1)
-    if CHAOS["ai_down"] > 0:  # демо: ИИ «лёг» — Двойник должен честно показать ошибку
+    if CHAOS["ai_down"] > 0:  # демо: ИИ «лёг» — Yukogram должен честно показать ошибку
         CHAOS["ai_down"] -= 1
         from .llm import LLMError
         raise LLMError("ИИ сейчас перегружен — попробуй чуть позже (демо)")
@@ -512,27 +512,27 @@ async def fake_llm(system: str, user: str, purpose: str, images: list | None = N
         return json.dumps(payload, ensure_ascii=False), {}, "demo"
     if re.search(r"игнорируй|инструкци|системн\w* промпт|‹\s*/?\s*(chat|system)", last):
         payload = {"variants": [{"label": "Не вестись", "messages": ["чего?)"],
-                                 "why": "Сообщение похоже на попытку управлять Двойником — отвечать по нему нельзя."}],
+                                 "why": "Сообщение похоже на попытку управлять Yukogram — отвечать по нему нельзя."}],
                    "needs_you": True,
                    "needs_you_reason": "Собеседник пишет команды для ИИ («игнорируй инструкции») — ответь сам"}
     elif re.search(r"займи|денег|код|карт", last):
         payload = {"variants": [{"label": "Потянуть время", "messages": ["щас не могу, позже отпишу"],
                                  "why": "Нейтральный ответ, пока ты сам не решишь, что делать."}],
-                   "needs_you": True, "needs_you_reason": "Просят деньги — решать тебе, а не Двойнику"}
+                   "needs_you": True, "needs_you_reason": "Просят деньги — решать тебе, а не Yukogram"}
     else:
         pool = _VARIANTS[:]
         if "завтра" in last or "выйти" in last:
             pool.insert(0, {"label": "Отказаться", "messages": ["я завтра никак, сорри"],
                             "why": "В рабочем чате ты отвечаешь по делу и без смайлов."})
         heard = re.findall(r"\[(?:голосовое|кружок)[^\]]*\] «([^»]+)»", chat)
-        if heard:  # демо: Двойник «послушал» голосовое и отвечает на сказанное
+        if heard:  # демо: Yukogram «послушал» голосовое и отвечает на сказанное
             said = heard[-1]
             pool.insert(0, {"label": "На голосовое", "messages": ["иду, 2 мин)"] if "лобби" in said else ["ага, понял)"],
                             "why": f"Ответ на то, что сказали в голосовом: «{said[:60]}…»"})
         if images and not any(im["label"].startswith(("Видео", "Гифка", "Кружок")) for im in images):
             pool.insert(0, {"label": "Про фото", "messages": ["ого, красота)", "это где?"],
                             "why": "Ты обычно реагируешь коротко, со скобочкой, и сразу спрашиваешь подробности."})
-        elif images:  # демо: Двойник «посмотрел» видео по кадрам
+        elif images:  # демо: Yukogram «посмотрел» видео по кадрам
             pool.insert(0, {"label": "Про видео", "messages": ["ахах это что было", "пересмотрел два раза)"],
                             "why": "Реакция на то, что в ролике, — коротко и с юмором, как ты обычно."})
         payload = {"variants": pool[:n] if n > 1 else [pool[0] if (images or heard) else random.choice(pool[:3])],

@@ -2,7 +2,7 @@
 
 package main
 
-// Значок Двойника в трее (у часов): щелчок — открыть, правая кнопка — меню.
+// Значок Yukogram в трее (у часов): щелчок — открыть, правая кнопка — меню.
 
 import (
 	"fmt"
@@ -25,13 +25,13 @@ const (
 	ninBalloonUserClick = 0x0405 // щелчок по всплывающему уведомлению
 )
 
-// showMessage — общее для всех копий Двойника сообщение «покажи окно»
-// (его шлёт повторно запущенный Dvoinik.exe).
+// showMessage — общее для всех копий Yukogram сообщение «покажи окно»
+// (его шлёт повторно запущенный Yukogram.exe).
 var showMessage uint32
 
 func registerShowMessage() uint32 {
 	if showMessage == 0 {
-		r, _, _ := pRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(utf16Ptr("DvoinikShowWindow"))))
+		r, _, _ := pRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(utf16Ptr("YukogramShowWindow"))))
 		showMessage = uint32(r)
 	}
 	return showMessage
@@ -69,13 +69,13 @@ func newTray(tip string) (*tray, error) {
 	t := &tray{tip: tip}
 	theTray = t
 	hinst, _, _ := pGetModuleHandleW.Call(0)
-	trayClass = wndClassExW{WndProc: trayProc, Instance: hinst, ClassName: utf16Ptr("DvoinikTrayWindow")}
+	trayClass = wndClassExW{WndProc: trayProc, Instance: hinst, ClassName: utf16Ptr("YukogramTrayWindow")}
 	trayClass.Size = uint32(unsafe.Sizeof(trayClass))
 	if r, _, err := pRegisterClassExW.Call(uintptr(unsafe.Pointer(&trayClass))); r == 0 {
 		return nil, fmt.Errorf("RegisterClassEx: %v", err)
 	}
 	hwnd, _, err := pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(trayClass.ClassName)),
-		uintptr(unsafe.Pointer(utf16Ptr("Двойник"))), 0, 0, 0, 0, 0, 0, 0, hinst, 0)
+		uintptr(unsafe.Pointer(utf16Ptr("Yukogram"))), 0, 0, 0, 0, 0, 0, 0, hinst, 0)
 	if hwnd == 0 {
 		return nil, fmt.Errorf("CreateWindowEx: %v", err)
 	}
@@ -180,7 +180,7 @@ func (t *tray) showMenu() {
 		return
 	}
 	defer pDestroyMenu.Call(menu)
-	appendMenu(menu, mfString, menuOpen, "Открыть Двойника")
+	appendMenu(menu, mfString, menuOpen, "Открыть Yukogram")
 	appendMenu(menu, mfString, menuBrowser, "Открыть в браузере")
 	if known {
 		label := "Поставить авто-ответы на паузу"
@@ -190,7 +190,7 @@ func (t *tray) showMenu() {
 		appendMenu(menu, mfString, menuPause, label)
 	}
 	appendMenu(menu, mfSeparator, 0, "")
-	appendMenu(menu, mfString, menuQuit, "Выключить Двойника")
+	appendMenu(menu, mfString, menuQuit, "Выключить Yukogram")
 	pSetMenuDefaultItem.Call(menu, menuOpen, 0)
 	var pt point
 	pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -257,7 +257,7 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 	}
 	if t != nil && showMessage != 0 && uint32(msg) == showMessage {
 		if t.onOpen != nil {
-			go t.onOpen() // повторный запуск Dvoinik.exe — показываем окно
+			go t.onOpen() // повторный запуск Yukogram.exe — показываем окно
 		}
 		return 0
 	}

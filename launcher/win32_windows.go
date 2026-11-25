@@ -157,13 +157,13 @@ func msgBox(text string, isError bool) {
 	if isError {
 		icon = mbIconError
 	}
-	pMessageBoxW.Call(0, uintptr(unsafe.Pointer(utf16Ptr(text))), uintptr(unsafe.Pointer(utf16Ptr("Двойник"))),
+	pMessageBoxW.Call(0, uintptr(unsafe.Pointer(utf16Ptr(text))), uintptr(unsafe.Pointer(utf16Ptr("Yukogram"))),
 		mbOK|icon|mbSetForeground|mbTopMost)
 }
 
 // askYesNo задаёт вопрос «Да / Нет».
 func askYesNo(text string) bool {
-	r, _, _ := pMessageBoxW.Call(0, uintptr(unsafe.Pointer(utf16Ptr(text))), uintptr(unsafe.Pointer(utf16Ptr("Двойник"))),
+	r, _, _ := pMessageBoxW.Call(0, uintptr(unsafe.Pointer(utf16Ptr(text))), uintptr(unsafe.Pointer(utf16Ptr("Yukogram"))),
 		mbYesNo|mbIconQuestion|mbSetForeground|mbTopMost)
 	return r == idYes
 }
@@ -197,9 +197,9 @@ func openURL(url string) {
 
 var instanceMutex uintptr
 
-// singleInstance возвращает false, если Двойник уже запущен (любая версия — имя у всех одно).
+// singleInstance возвращает false, если Yukogram уже запущен (любая версия — имя у всех одно).
 func singleInstance() bool {
-	h, _, err := pCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(utf16Ptr(`Local\DvoinikTrayApp`))))
+	h, _, err := pCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(utf16Ptr(`Local\YukogramTrayApp`))))
 	instanceMutex = h
 	if errno, ok := err.(syscall.Errno); ok && errno == errAlreadyExist {
 		return false
@@ -207,7 +207,7 @@ func singleInstance() bool {
 	return true
 }
 
-// waitInstanceFree ждёт, пока закроется другой Двойник, и занимает его место.
+// waitInstanceFree ждёт, пока закроется другой Yukogram, и занимает его место.
 func waitInstanceFree(timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for {

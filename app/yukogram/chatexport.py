@@ -1,4 +1,4 @@
-"""Выгрузка чатов: всё, что Двойник скачал для стиля, — читаемыми .txt в одном zip (плюс удалённые и изменённые).
+"""Выгрузка чатов: всё, что Yukogram скачал для стиля, — читаемыми .txt в одном zip (плюс удалённые и изменённые).
 
 Один файл на чат: дата, время, кто (ты — «Я»), текст; фото, стикеры и голосовые — пометками в скобках.
 Плюс «_список чатов.txt» (по числу сообщений) и «_удалённые и изменённые.txt» из своей копии переписки.
@@ -48,7 +48,7 @@ def chat_text(src: dict) -> tuple[str, int]:
 
 
 def archive_text(rows: list[dict]) -> str:
-    lines = ["Удалённые и изменённые сообщения (своя копия переписки Двойника)", ""]
+    lines = ["Удалённые и изменённые сообщения (своя копия переписки Yukogram)", ""]
     for r in sorted(rows, key=lambda r: r.get("t") or 0):
         head = f"{dt.datetime.fromtimestamp(r.get('t') or 0):%d.%m.%Y} · {r.get('chat_name') or 'чат'}"
         mark = []
@@ -84,7 +84,7 @@ def build_zip(sources: list[dict], archive_rows: list[dict] | None = None) -> tu
             rows.append((n, name, "личка" if src.get("kind") == "private" else "группа", first, last))
         rows.sort(reverse=True)
         total = sum(r[0] for r in rows)
-        index = ["Чаты, скачанные Двойником для обучения стилю", f"Всего чатов: {len(rows)}, сообщений: {total}", ""]
+        index = ["Чаты, скачанные Yukogram для обучения стилю", f"Всего чатов: {len(rows)}, сообщений: {total}", ""]
         index += [f"{r[0]:>8}  {r[1]}  ({r[2]}, {r[3]} — {r[4]})" for r in rows]
         z.writestr("_список чатов.txt", "﻿" + "\n".join(index) + "\n")
         if archive_rows:

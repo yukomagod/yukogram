@@ -1,4 +1,4 @@
-"""Локальный веб-сервер: интерфейс Двойника открывается в браузере на http://127.0.0.1:8765
+"""Локальный веб-сервер: интерфейс Yukogram открывается в браузере на http://127.0.0.1:8765
 
 Сервер слушает только этот компьютер (127.0.0.1) и пускает только вкладку со своим секретным токеном.
 """
@@ -23,13 +23,14 @@ from starlette.staticfiles import StaticFiles
 
 from . import __version__
 from .config import UserError
+from . import parent
 from .engine import Engine
 
 WEB = Path(__file__).resolve().parent / "web"
 MAX_UPLOAD = 1024 * 1024 * 1024
-log = logging.getLogger("dvoinik")
-# Секрет для команд от значка в трее (Dvoinik.exe передаёт его при запуске)
-CONTROL = os.environ.get("DVOINIK_CONTROL", "")
+log = logging.getLogger("yukogram")
+# Секрет для команд от значка в трее (Yukogram.exe передаёт его при запуске)
+CONTROL = os.environ.get("YUKOGRAM_CONTROL") or os.environ.get("DVOINIK_CONTROL", "")
 # Версия команд для значка в трее (/api/control/…): state, pause, quit. Новые команды — только добавляются.
 CONTROL_API = 1
 
@@ -108,7 +109,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
     async def ping(request: Request):
-        return PlainTextResponse(f"dvoinik {__version__}")
+        return PlainTextResponse(f"yukogram {__version__}")
 
     async def events(request: Request):
         if not allowed(request):
@@ -264,7 +265,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         return {"stt": engine.stt_cancel()}
 
     async def media_get(request: Request):
-        """Фото из сообщения — для окна чата (Двойник показывает и сами фото, а не только «[фото]»)."""
+        """Фото из сообщения — для окна чата (Yukogram показывает и сами фото, а не только «[фото]»)."""
         if not allowed(request):
             return Response(status_code=403)
         try:
@@ -325,7 +326,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
 
     async def restore(request, body):
         if int(request.headers.get("content-length") or 0) > MAX_UPLOAD:
-            raise UserError("Файл больше 1 ГБ — это точно файл Двойника?")
+            raise UserError("Файл больше 1 ГБ — это точно файл Yukogram?")
         data = await request.body()
         if not data:
             raise UserError("Файл пустой")
@@ -632,7 +633,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
     return app
 
 
-async def serve(port: int, open_browser: bool = True, demo: bool = False) -> None:
+async def serve(port: int, open_browser: bool = True, demo: bool = False, launcher: bool = False) -> None:
     import uvicorn
 
     engine = Engine(demo=demo)
@@ -654,18 +655,26 @@ async def serve(port: int, open_browser: bool = True, demo: bool = False) -> Non
             server_file.write_text(json.dumps({"url": url, "pid": os.getpid()}), encoding="utf-8")
         except OSError:
             pass
-        if CONTROL:  # запущен из Dvoinik.exe: консоли нет, это пишется в журнал
-            print(f"Двойник работает: {url}" + (" (демо-режим)" if demo else ""), flush=True)
+        if CONTROL:  # запущен из Yukogram.exe: консоли нет, это пишется в журнал
+            print(f"Yukogram работает: {url}" + (" (демо-режим)" if demo else ""), flush=True)
         else:
             print()
-            print(f"  Двойник работает: {url}" + ("  (демо-режим)" if demo else ""))
-            print("  Окно браузера откроется само. Не закрывай это окно — пока оно открыто, Двойник отвечает.")
+            print(f"  Yukogram работает: {url}" + ("  (демо-режим)" if demo else ""))
+            print("  Окно браузера откроется само. Не закрывай это окно — пока оно открыто, Yukogram отвечает.")
             print("  Остановить: Ctrl+C или просто закрыть окно.")
             print()
         if open_browser:
             webbrowser.open(url)
 
     asyncio.create_task(announce())
+    if launcher:  # лаунчер пропал — выключаемся аккуратно, а не работаем дальше «без значка»
+        loop = asyncio.get_running_loop()
+
+        def gone() -> None:
+            log.warning("Yukogram.exe закрылся — выключаюсь вслед за ним")
+            loop.call_soon_threadsafe(app.state.stop)
+
+        parent.watch(gone)
     try:
         await server.serve()
     finally:

@@ -21,7 +21,8 @@ from . import __version__
 from .config import SECRET_KEYS, UserError, atomic_write_bytes, load_json, save_json
 
 FORMAT = 1
-MANIFEST = "dvoinik-backup.json"
+MANIFEST = "yukogram-backup.json"
+LEGACY_MANIFEST = "dvoinik-backup.json"  # копии, сохранённые «Двойником»
 STYLE_FILES = ("tones.json", "tones-known.json", "chats.json", "people.json")
 FULL_FILES = ("settings.json", "telegram.session", "journal.jsonl", "usage.json")
 SETTINGS_STYLE = "settings-style.json"
@@ -101,11 +102,11 @@ def make_backup(data: Path, full: bool, settings: dict | None = None, style_info
             portable = {k: v for k, v in settings.items() if k not in NOT_PORTABLE}
             z.writestr(SETTINGS_STYLE, json.dumps(portable, ensure_ascii=False, indent=1))
             files.append(SETTINGS_STYLE)
-        manifest = {"app": "dvoinik", "format": FORMAT, "version": __version__, "full": full,
+        manifest = {"app": "yukogram", "format": FORMAT, "version": __version__, "full": full,
                     "created": dt.datetime.now().isoformat(timespec="seconds"), "files": files,
                     "style": style_info or {}}
         z.writestr(MANIFEST, json.dumps(manifest, ensure_ascii=False, indent=1))
-    name = f"Dvoinik-{'full' if full else 'style'}-{dt.date.today().isoformat()}.zip"
+    name = f"Yukogram-{'full' if full else 'style'}-{dt.date.today().isoformat()}.zip"
     return buf.getvalue(), name
 
 
@@ -168,7 +169,7 @@ def daily_backup(data: Path, settings: dict | None, style_info: dict | None, ext
     today = dt.date.today().isoformat()
     path = folder / f"daily-{today}.zip"
     extra = Path(os.path.expandvars(os.path.expanduser(extra_dir))) if extra_dir else None
-    extra_path = extra / f"Dvoinik-style-{today}.zip" if extra else None
+    extra_path = extra / f"Yukogram-style-{today}.zip" if extra else None
     need_local = not path.exists()
     need_extra = bool(extra_path) and not extra_path.exists()
     if not (need_local or need_extra) or not has_data(data):
@@ -185,7 +186,7 @@ def daily_backup(data: Path, settings: dict | None, style_info: dict | None, ext
             if not extra.is_dir():
                 raise BackupError(f"нет папки {extra} — проверь путь в Настройках → Программа")
             atomic_write_bytes(extra_path, blob)
-            _prune(extra, "Dvoinik-style-*.zip", KEEP_DAILY_EXTRA)
+            _prune(extra, "Yukogram-style-*.zip", KEEP_DAILY_EXTRA)
             made.append(extra_path)
         except OSError as e:
             raise BackupError(f"не получилось записать в {extra}: {e}")
@@ -207,7 +208,7 @@ def read_archive(blob: bytes) -> dict:
     try:
         z = zipfile.ZipFile(io.BytesIO(blob))
     except zipfile.BadZipFile:
-        raise UserError("Это не zip-архив. Нужен файл, который сохранил Двойник, или архив папки data.")
+        raise UserError("Это не zip-архив. Нужен файл, который сохранил Yukogram, или архив папки data.")
     with z:
         infos = [i for i in z.infolist() if not i.is_dir()]
         names = {}
@@ -216,15 +217,16 @@ def read_archive(blob: bytes) -> dict:
             if clean:
                 names[clean] = i
         manifest = None
-        if MANIFEST in names:
+        mname = MANIFEST if MANIFEST in names else LEGACY_MANIFEST if LEGACY_MANIFEST in names else None
+        if mname:
             try:
-                manifest = json.loads(z.read(names[MANIFEST]).decode("utf-8"))
+                manifest = json.loads(z.read(names[mname]).decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
-                raise UserError("Файл Двойника повреждён: не читается его описание")
-            if not isinstance(manifest, dict) or manifest.get("app") != "dvoinik":
-                raise UserError("Это не файл Двойника")
+                raise UserError("Файл Yukogram повреждён: не читается его описание")
+            if not isinstance(manifest, dict) or manifest.get("app") not in ("yukogram", "dvoinik"):
+                raise UserError("Это не файл Yukogram")
             if int(manifest.get("format") or 0) > FORMAT:
-                raise UserError("Файл сохранён более новой версией Двойника — обнови программу")
+                raise UserError("Файл сохранён более новой версией Yukogram — обнови программу")
         else:
             # Архив старой папки data (например, «data.zip» от версии 1.3) — убираем общую верхнюю папку
             tops = {n.split("/", 1)[0] for n in names}
@@ -244,7 +246,7 @@ def read_archive(blob: bytes) -> dict:
                 raise UserError("Архив слишком большой")
             allowed[n] = i
         if not any(n.startswith("style/") or n in STYLE_FILES or n in FULL_FILES for n in allowed):
-            raise UserError("В архиве нет данных Двойника: ни стиля, ни настроек")
+            raise UserError("В архиве нет данных Yukogram: ни стиля, ни настроек")
         files = {}
         for n, i in allowed.items():
             try:

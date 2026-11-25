@@ -1,8 +1,8 @@
 """Распознавание голосовых на этом компьютере (Whisper) — когда Telegram сам не расшифровывает.
 
 Claude звук не принимает, а Telegram расшифровывает голосовые бесплатно только с Premium (без него —
-пару штук в неделю). Поэтому Двойник один раз скачивает распознаватель речи faster-whisper с моделью
-small (около 0,6 ГБ) в %LOCALAPPDATA%\\Dvoinik\\stt — общую папку для всех версий — и дальше расшифровывает
+пару штук в неделю). Поэтому Yukogram один раз скачивает распознаватель речи faster-whisper с моделью
+small (около 0,6 ГБ) в %LOCALAPPDATA%\\Yukogram\\stt — общую папку для всех версий — и дальше расшифровывает
 голосовые сам: бесплатно, звук никуда не уходит.
 
 Как ставится (без pip в программе и без прав администратора):
@@ -12,7 +12,7 @@ small (около 0,6 ГБ) в %LOCALAPPDATA%\\Dvoinik\\stt — общую па�
      и проверкой SHA-256;
   4. проверочный запуск. Пока всё не прошло, папка не считается установленной (ready.json).
 
-Распознаёт отдельный процесс (stt_worker.py): если нативная библиотека упадёт, Двойник останется жив.
+Распознаёт отдельный процесс (stt_worker.py): если нативная библиотека упадёт, Yukogram останется жив.
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from pathlib import Path
 
 from .paths import data_dir
 
-log = logging.getLogger("dvoinik")
+log = logging.getLogger("yukogram")
 
 ROOT = data_dir().parent / "stt"
 WORKER = Path(__file__).resolve().parent / "stt_worker.py"
@@ -223,7 +223,7 @@ class Local:
             dest.unlink()
         for attempt in range(5):
             have = part.stat().st_size if part.exists() else 0
-            req = urllib.request.Request(url, headers={"User-Agent": "Dvoinik", **({"Range": f"bytes={have}-"} if have else {})})
+            req = urllib.request.Request(url, headers={"User-Agent": "Yukogram", **({"Range": f"bytes={have}-"} if have else {})})
             try:
                 with urllib.request.urlopen(req, timeout=60) as r:
                     if have and r.status != 206:  # сервер не умеет докачку — начинаем заново

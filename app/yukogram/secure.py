@@ -4,7 +4,7 @@
 (или в облако, в архив, в письмо) settings.json ключей не выдаст. Пароль не нужен.
 
 От программ, запущенных под тем же пользователем, DPAPI не защищает — это защита копий файла.
-На других системах (и если задана переменная DVOINIK_NO_DPAPI) значения хранятся как раньше.
+На других системах (и если задана переменная YUKOGRAM_NO_DPAPI) значения хранятся как раньше.
 """
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import base64
 import os
 
 PREFIX = "dpapi:"
-_ENTROPY = b"Dvoinik settings v1"
+_ENTROPY = b"Dvoinik settings v1"  # не менять: с ней зашифрованы уже сохранённые ключи (так звался Yukogram раньше)
 _api = None
 
 
@@ -51,7 +51,7 @@ def _load():
 
 
 def available() -> bool:
-    return not os.environ.get("DVOINIK_NO_DPAPI") and _load() is not None
+    return not (os.environ.get("YUKOGRAM_NO_DPAPI") or os.environ.get("DVOINIK_NO_DPAPI")) and _load() is not None
 
 
 def is_protected(value) -> bool:
@@ -70,7 +70,7 @@ def _call(protect: bool, data: bytes) -> bytes:
     out = Blob()
     flags = 0x01  # CRYPTPROTECT_UI_FORBIDDEN — никаких окон
     if protect:
-        ok = crypt32.CryptProtectData(ctypes.byref(blob_in), "Dvoinik", ctypes.byref(blob_ent), None, None, flags,
+        ok = crypt32.CryptProtectData(ctypes.byref(blob_in), "Yukogram", ctypes.byref(blob_ent), None, None, flags,
                                       ctypes.byref(out))
     else:
         ok = crypt32.CryptUnprotectData(ctypes.byref(blob_in), None, ctypes.byref(blob_ent), None, None, flags,

@@ -156,7 +156,7 @@ func TestSharedBaseAndRuntimeChoice(t *testing.T) {
 	}
 	local := t.TempDir()
 	base := sharedBase(local, exe)
-	if base != filepath.Join(local, "Dvoinik") {
+	if base != filepath.Join(local, "Yukogram") {
 		t.Fatalf("общая папка: %s", base)
 	}
 	if _, ok := pickRuntime(base, exe); ok {

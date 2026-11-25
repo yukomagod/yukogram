@@ -555,36 +555,6 @@ def their_quotes(pm: dict, query: str, k: int = 6, before: float | None = None) 
     return out
 
 
-def person_examples(pm: dict, query: str, k: int = 8, before: float | None = None) -> list[dict]:
-    """Примеры твоих ответов именно этому человеку: похожие на текущую ситуацию и самые свежие."""
-    pairs = pm.get("pairs") or []
-    if not pairs:
-        return []
-    ok = [before is None or p["t"] < before for p in pairs]
-    chosen: list[int] = []
-    if query.strip() and pm.get("doc_ids"):
-        for d, score in pm["index"].search(query, top=60):
-            if score < 0.06:
-                break
-            i = pm["doc_ids"][d]
-            if ok[i] and i not in chosen:
-                chosen.append(i)
-            if len(chosen) >= max(1, k - 3):
-                break
-    for i in sorted(range(len(pairs)), key=lambda i: -pairs[i]["t"]):
-        if len(chosen) >= k:
-            break
-        if ok[i] and pairs[i]["ctx"] and i not in chosen:
-            chosen.append(i)
-    seen, out = set(), []
-    for i in sorted(chosen, key=lambda i: pairs[i]["t"]):
-        key = " ".join(pairs[i]["reply"]).lower()[:60]
-        if key not in seen:
-            seen.add(key)
-            out.append(pairs[i])
-    return out
-
-
 # --------------------------------------------------------------------------
 # Модель стиля
 # --------------------------------------------------------------------------

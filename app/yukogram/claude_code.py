@@ -1,7 +1,7 @@
 """Claude по подписке: ответы пишет официальный Claude Code, в который ты вошёл своим аккаунтом.
 
-Двойник запускает программу `claude` в неинтерактивном режиме (`claude -p`), как обычный скрипт.
-Ключи и токены Двойник не видит и не хранит — вход целиком на стороне Claude Code.
+Yukogram запускает программу `claude` в неинтерактивном режиме (`claude -p`), как обычный скрипт.
+Ключи и токены Yukogram не видит и не хранит — вход целиком на стороне Claude Code.
 Каждый ответ расходует лимиты подписки (5-часовой и недельный), общие с чатами Claude.
 """
 from __future__ import annotations
@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-log = logging.getLogger("dvoinik")
+log = logging.getLogger("yukogram")
 
 MODELS = [
     {"id": "haiku", "name": "Haiku", "note": "быстро и почти не тратит лимиты"},
@@ -110,7 +110,7 @@ def _spawn(args: list[str], cwd: str | None) -> subprocess.Popen:
 
 # --------------------------------------------------------------------------
 # Заранее запущенный Claude Code. Сама программа запускается ~2–3 секунды — ещё до того, как спросит ИИ.
-# Когда приходит сообщение, Двойник запускает её сразу (пока ждёт, допишет ли собеседник), и она ждёт запроса
+# Когда приходит сообщение, Yukogram запускает её сразу (пока ждёт, допишет ли собеседник), и она ждёт запроса
 # во входном потоке (--input-format stream-json). Запрос — и через долю секунды уже идёт к ИИ.
 # Такой процесс один, живёт не дольше WARM_TTL и используется ровно один раз.
 # --------------------------------------------------------------------------
@@ -327,7 +327,7 @@ def complete_sync(binary: str, workdir: Path, system: str, user: str, model: str
         if stream and bad in STREAM_FLAGS:
             _dropped.add("stream-input")  # старый Claude Code: потоком не принимает — фото не передать
             if images:
-                log.warning("Эта версия Claude Code не принимает фото (%s) — Двойник отвечает без них. "
+                log.warning("Эта версия Claude Code не принимает фото (%s) — Yukogram отвечает без них. "
                             "Обнови Claude Code.", bad)
             continue
         if bad in OPTIONAL_FLAGS and bad not in _dropped:

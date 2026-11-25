@@ -1,9 +1,9 @@
-"""Распознаватель речи для Двойника — запускается отдельным процессом (см. stt.py).
+"""Распознаватель речи для Yukogram — запускается отдельным процессом (см. stt.py).
 
     python stt_worker.py --lib <папка библиотек> --model <папка модели> --audio <файл>  → {"text", "lang", "dur"}
     python stt_worker.py --lib … --model … --check                                     → {"ok": true}
 
-Отдельный процесс — чтобы падение нативной библиотеки (ctranslate2, FFmpeg) не уронило Двойника.
+Отдельный процесс — чтобы падение нативной библиотеки (ctranslate2, FFmpeg) не уронило Yukogram.
 Печатает одну строку JSON. Ничего не скачивает: модель и библиотеки уже лежат на диске.
 """
 import argparse
@@ -121,7 +121,7 @@ def main() -> int:
         print(json.dumps({"text": text, "lang": info.language, "dur": round(float(info.duration or 0), 1)},
                          ensure_ascii=False))
         return 0
-    except Exception as e:  # всё, что пошло не так, — одной строкой JSON, Двойник покажет понятную ошибку
+    except Exception as e:  # всё, что пошло не так, — одной строкой JSON, Yukogram покажет понятную ошибку
         print(json.dumps({"error": f"{type(e).__name__}: {e}"[:500]}, ensure_ascii=False))
         return 2
 

@@ -113,9 +113,9 @@ func NewWithOptions(options WebViewOptions) WebView {
 	settings, err := chromium.GetSettings()
 	if err != nil {
 		log.Printf("GetSettings: %v", err)
-		return w // Двойник: без настроек окно всё равно работает
+		return w // Yukogram: без настроек окно всё равно работает
 	}
-	// Двойник: обычное контекстное меню (копировать, вставить) оставляем всегда
+	// Yukogram: обычное контекстное меню (копировать, вставить) оставляем всегда
 	_ = settings.PutAreDefaultContextMenusEnabled(true)
 	// disable developer tools
 	_ = settings.PutAreDevToolsEnabled(options.Debug)
@@ -333,7 +333,7 @@ func (w *webview) CreateWithOptions(opts WindowOptions) bool {
 	_, _, _ = w32.User32SetFocus.Call(w.hwnd)
 
 	if !w.browser.Embed(w.hwnd) {
-		// Двойник: убираем пустое окно, если WebView2 не запустился
+		// Yukogram: убираем пустое окно, если WebView2 не запустился
 		_, _, _ = w32.User32DestroyWindow.Call(w.hwnd)
 		return false
 	}

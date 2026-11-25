@@ -1,8 +1,8 @@
 package webviewloader
 
-// Двойник: загрузка WebView2Loader.dll из памяти (go-winloader) убрана. Dvoinik.exe сам кладёт
+// Yukogram: загрузка WebView2Loader.dll из памяти (go-winloader) убрана. Yukogram.exe сам кладёт
 // эту DLL в свою папку (переменная WebView2Loader ниже) и загружает её обычным способом.
-// Если DLL не загрузилась — функции возвращают ошибку, и Двойник открывается в браузере.
+// Если DLL не загрузилась — функции возвращают ошибку, и Yukogram открывается в браузере.
 
 import (
 	"fmt"

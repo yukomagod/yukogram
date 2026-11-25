@@ -1,4 +1,4 @@
-"""Фото и голосовые: что Двойник «видит» и «слышит», прежде чем ответить.
+"""Фото и голосовые: что Yukogram «видит» и «слышит», прежде чем ответить.
 
 Claude смотрит фото сам — они уходят в запрос картинками. Звук Claude не принимает, поэтому
 голосовые и кружки сначала расшифровывает Telegram (встроенная расшифровка; без Premium — пара
@@ -7,7 +7,7 @@ Claude смотрит фото сам — они уходят в запрос к
 ещё не ответили (и сообщение, которое ты выбрал в группе), — и не больше нескольких штук за раз.
 
 Расшифровки хранятся в data/voice.json (30 дней), чтобы не расшифровывать одно и то же снова.
-Фото на диск не сохраняются — только в памяти, пока Двойник работает.
+Фото на диск не сохраняются — только в памяти, пока Yukogram работает.
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from pathlib import Path
 from .brain import neutral
 from .config import UserError, data_path, load_json, save_json
 
-log = logging.getLogger("dvoinik")
+log = logging.getLogger("yukogram")
 
 MAX_PHOTOS = 4            # фото в одном запросе к ИИ
 MAX_STICKERS = 2          # стикеров в одном запросе к ИИ
@@ -37,7 +37,7 @@ VOICE_KEEP_DAYS = 30
 PHOTO_CACHE = 24          # фото в памяти
 VOICE_KINDS = ("voice", "videonote")
 VIDEO_KINDS = ("video", "gif", "videonote")
-MAX_VIDEOS = 2            # видео, которые Двойник смотрит для одного ответа
+MAX_VIDEOS = 2            # видео, которые Yukogram смотрит для одного ответа
 VIDEO_MAX_BYTES = 40 * 2**20  # больше — не скачиваем, смотрим только обложку
 FRAMES = {"video": 4, "gif": 2, "videonote": 2}  # сколько кадров брать
 MAX_IMAGES = 10           # всего картинок в одном запросе к ИИ (фото + кадры)
@@ -161,7 +161,7 @@ class Media:
                 m["heard_error"] = "в голосовом не нашлось слов"
             return
         if local is not None and self.on_need_local is not None:
-            self.on_need_local()  # пусть Двойник поставит распознаватель — со следующего голосового заработает
+            self.on_need_local()  # пусть Yukogram поставит распознаватель — со следующего голосового заработает
         if local is None:  # распознавателя на компьютере нет вовсе (демо) — говорим только про Telegram
             m["heard_error"] = tg_error
         elif local.state.get("installing"):
@@ -207,11 +207,6 @@ class Media:
             self._photos.popitem(last=False)
         return item
 
-    async def photo_raw(self, cid: str, mid) -> tuple[str, bytes] | None:
-        """Фото для окна чата (в нём Двойник показывает и сами фото)."""
-        item = await self._photo(cid, mid)
-        return (item[0], base64.b64decode(item[1])) if item else None
-
     async def preview_raw(self, cid: str, mid, kind: str = "") -> tuple[str, bytes] | None:
         """Картинка для окна чата: фото, стикер, обложка видео/гифки/кружка (None — показать нечего).
         У ролика нет обложки от Telegram — первый кадр берём сами (если есть разбор видео на этом компьютере)."""
@@ -222,7 +217,7 @@ class Media:
         if key in self._previews:
             self._previews.move_to_end(key)
             return self._previews[key]
-        if key in self._videos and self._videos[key][0]:  # Двойник уже смотрел этот ролик — кадр есть
+        if key in self._videos and self._videos[key][0]:  # Yukogram уже смотрел этот ролик — кадр есть
             got = ("image/jpeg", base64.b64decode(self._videos[key][0][0]["jpeg"]))
         else:
             video = kind in VIDEO_KINDS
@@ -289,7 +284,7 @@ class Media:
             for m in all_voices:  # то, что не расшифровываем, — честно помечаем: «Авто» тогда позовёт тебя
                 if m in take or self.heard(cid, m["id"]):
                     continue
-                m["heard_error"] = (f"длиннее {MAX_VOICE_SEC // 60} минут — такие Двойник не расшифровывает"
+                m["heard_error"] = (f"длиннее {MAX_VOICE_SEC // 60} минут — такие Yukogram не расшифровывает"
                                     if m not in short else "слишком много голосовых подряд")
                 out["voice_errors"].append(m["heard_error"])
             for m in all_voices:

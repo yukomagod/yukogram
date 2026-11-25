@@ -1,4 +1,4 @@
-1 ICON "dvoinik.ico"
+1 ICON "yukogram.ico"
 1 24 "app.manifest"
 
 1 VERSIONINFO
@@ -14,12 +14,12 @@ BEGIN
   BEGIN
     BLOCK "041904B0"
     BEGIN
-      VALUE "CompanyName", "Двойник"
-      VALUE "FileDescription", "Двойник"
+      VALUE "CompanyName", "Yukogram"
+      VALUE "FileDescription", "Yukogram"
       VALUE "FileVersion", "1.9.0"
-      VALUE "InternalName", "Dvoinik"
-      VALUE "OriginalFilename", "Dvoinik.exe"
-      VALUE "ProductName", "Двойник"
+      VALUE "InternalName", "Yukogram"
+      VALUE "OriginalFilename", "Yukogram.exe"
+      VALUE "ProductName", "Yukogram"
       VALUE "ProductVersion", "1.9.0"
     END
   END

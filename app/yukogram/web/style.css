@@ -1,4 +1,4 @@
-/* Двойник — интерфейс. Черновики Двойника выглядят как «призраки» твоих сообщений:
+/* Yukogram — интерфейс. Черновики Yukogram выглядят как «призраки» твоих сообщений:
    та же форма пузыря, пунктирный контур. Отправил — пузырь становится настоящим. */
 
 @font-face { font-family: "Unbounded"; src: url("fonts/Unbounded.woff") format("woff"); font-weight: 200 900; font-display: swap; }
@@ -62,27 +62,17 @@ svg { flex: none; }
 
 /* ---------- каркас ---------- */
 .app { display: grid; grid-template-columns: 212px minmax(0, 1fr); grid-template-rows: 58px minmax(0, 1fr); height: 100vh; }
-.top { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--line); min-width: 0; }
 .nav { background: var(--panel); border-right: 1px solid var(--line); padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
 .main { min-height: 0; min-width: 0; overflow: hidden; }
 
-.brand { display: flex; align-items: center; gap: 10px; color: var(--ink); width: 182px; flex: none; }
-.brand:hover { text-decoration: none; }
-.brand span { font-family: var(--display); font-weight: 600; font-size: 19px; letter-spacing: -0.02em; }
 .logo { width: 30px; height: 30px; }
-.demo-tag { font-size: 12px; padding: 2px 8px; border-radius: 6px; background: var(--amber-soft); color: var(--amber); }
 
-.pills { display: flex; gap: 6px; min-width: 0; overflow: hidden; }
 .pill { display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px; border-radius: 999px; background: var(--panel-2); color: var(--ink-2); font-size: 13px; white-space: nowrap; }
 .pill:hover { text-decoration: none; background: var(--line); }
 .pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .pill.ok i { background: var(--green); }
 .pill.warn i { background: var(--amber); }
 .pill.err i { background: var(--red); }
-.spend { color: var(--muted); font-size: 13px; white-space: nowrap; }
-.autobtn { font: inherit; font-size: 13px; font-weight: 500; display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; white-space: nowrap; }
-.autobtn:hover { background: var(--panel-2); }
-.autobtn.paused { color: var(--amber); }
 .mini-sw { width: 28px; height: 16px; border-radius: 8px; background: var(--line); position: relative; flex: none; }
 .mini-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--panel); transition: transform .15s; }
 .mini-sw.on { background: var(--double); }
@@ -93,7 +83,6 @@ svg { flex: none; }
 .nav a.on { background: var(--double-soft); color: var(--double); }
 .nav a svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .nav .nbadge { margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--double); color: var(--double-ink); font-size: 12px; display: grid; place-items: center; }
-.nav-foot { margin-top: auto; padding: 10px; font-size: 12px; color: var(--muted); }
 
 /* ---------- элементы управления ---------- */
 .btn { font: inherit; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 8px 14px; cursor: pointer; white-space: nowrap; text-decoration: none; }
@@ -151,11 +140,7 @@ button.chip:hover { border-color: var(--double); color: var(--ink); }
 .cname .kind { font-weight: 400; color: var(--muted); font-size: 12px; }
 .clast { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .clast .you { color: var(--ink-2); }
-.cmeta { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; font-size: 12px; color: var(--muted); }
 .cflags { display: flex; align-items: center; gap: 6px; min-height: 18px; }
-.modetag { font-size: 11px; font-weight: 500; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--line); color: var(--ink-2); }
-.modetag.auto { background: var(--double); color: var(--double-ink); border-color: transparent; }
-.modetag.suggest { color: var(--double); border-color: var(--double); }
 .flag { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
 .flag.suggest { background: var(--double); }
 .flag.needs { background: var(--amber); }
@@ -175,7 +160,6 @@ button.chip:hover { border-color: var(--double); color: var(--ink); }
 .ctitle { font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chead .kind { color: var(--muted); font-size: 13px; }
 .tone-sel { width: auto; min-width: 150px; padding: 6px 10px; }
-.mode-hint { color: var(--muted); font-size: 13px; }
 .note { font-size: 13px; padding: 6px 10px; }
 .back { display: none; }
 .note-row { flex-wrap: nowrap; }
@@ -205,12 +189,10 @@ svg.ic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-wid
 .pmeta { color: var(--muted); font-size: 12.5px; margin: 0 0 8px; }
 .plines { margin: 0; padding-left: 18px; display: grid; gap: 5px; color: var(--ink-2); font-size: 13.5px; }
 .plines li::marker { color: var(--double); }
-.pwords { margin-top: 10px; }
-.pwords .lbl { font-size: 12.5px; margin-bottom: 5px; }
 .pcard { min-height: 160px; font-size: 13.5px; }
 .person .actions { margin-top: 8px; }
 
-/* «Учёл» — что Двойник учёл о собеседнике */
+/* «Учёл» — что Yukogram учёл о собеседнике */
 .considered { align-self: stretch; display: flex; gap: 8px; align-items: flex-start; font-size: 13px; color: var(--ink-2); background: var(--double-soft); border-radius: 12px; padding: 8px 12px; }
 .considered svg.ic { color: var(--double); margin-top: 1px; }
 .considered b { color: var(--double); font-weight: 600; }
@@ -237,7 +219,7 @@ svg.ic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-wid
 .b.fresh { animation: settle .45s ease-out; }
 @keyframes settle { from { background: transparent; border-style: dashed; border-color: var(--double); } }
 
-/* Зона Двойника: черновики-призраки */
+/* Зона Yukogram: черновики-призраки */
 .double { display: flex; flex-direction: column; align-items: flex-end; gap: 14px; margin-top: 14px; }
 .double:empty { display: none; }
 .variants { display: flex; flex-direction: column; align-items: flex-end; gap: 16px; width: 100%; }
@@ -397,20 +379,15 @@ details.how p { color: var(--muted); font-size: 13px; }
   .chat.with-person > .person { grid-area: auto; position: absolute; top: 0; right: 0; bottom: 0; width: min(360px, 100%); z-index: 5; box-shadow: -8px 0 24px rgba(20, 24, 33, .12); }
 }
 @media (max-width: 980px) {
-  .pills .pill:nth-child(3), .spend { display: none; }
   .chats { grid-template-columns: 280px minmax(0, 1fr); }
   .sb-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
   .app { grid-template-columns: 1fr; grid-template-rows: 54px auto minmax(0, 1fr); }
-  .brand { width: auto; }
-  .brand span { font-size: 17px; }
-  .pills { display: none; }
   .nav { flex-direction: row; border-right: 0; border-bottom: 1px solid var(--line); padding: 6px 8px; overflow-x: auto; }
   .nav a { flex: none; padding: 7px 10px; }
   .nav a span { display: none; }
   .nav a.on span { display: inline; }
-  .nav-foot { display: none; }
   .chats { grid-template-columns: 1fr; }
   .chats.has-cur .clist { display: none; }
   .chats:not(.has-cur) .chat { display: none; }
@@ -422,7 +399,6 @@ details.how p { color: var(--muted); font-size: 13px; }
   .two { grid-template-columns: 1fr; }
   .page-in { padding: 22px 16px 60px; }
   .msgs { padding: 12px 14px; }
-  .autobtn { font-size: 0; gap: 0; padding: 6px 8px; }
   .composer-main { flex-wrap: wrap; }
   .composer-main textarea { flex-basis: 100%; }
   .composer-main .btn { flex: 1; }
@@ -593,7 +569,7 @@ details.how p { color: var(--muted); font-size: 13px; }
 :root.compact .citem .ava { width: 42px; height: 42px; font-size: 15px; }
 :root.compact .cbody { gap: 0; }
 
-/* фото профиля поверх букв и значок режима Двойника */
+/* фото профиля поверх букв и значок режима Yukogram */
 .ava { position: relative; overflow: visible; }
 .ava img { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
 .ava-mode { position: absolute; right: -2px; bottom: -2px; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 10.5px; font-weight: 700; border: 2px solid var(--panel); background: var(--double); color: #fff; line-height: 1; }
@@ -864,7 +840,7 @@ input[type="color"] { width: 44px; height: 30px; border: 1px solid var(--line); 
 .sm-head { display: flex; align-items: center; gap: 6px; padding: 12px 10px 10px 22px; min-height: 58px; }
 .sm-head:has(> .iconbtn:first-child) { padding-left: 8px; }
 .sm-head b { font-size: 19px; font-weight: 600; }
-.sm-body { flex: 1; overflow-y: auto; padding-bottom: 14px; }
+.sm-body { flex: 1; overflow-y: auto; overflow-x: hidden; padding-bottom: 14px; }
 .sm-profile { display: flex; align-items: center; gap: 18px; padding: 8px 24px 20px; }
 .sm-profile .ava, .sm-profile .logo { width: 96px; height: 96px; font-size: 34px; flex: none; }
 .smp-text { display: grid; gap: 3px; min-width: 0; }
@@ -885,7 +861,11 @@ input[type="color"] { width: 44px; height: 30px; border: 1px solid var(--line); 
 .sm-sections { padding: 0 22px 10px; }
 .sm-sections .sec { border-top: 0; margin-top: 0; padding-top: 4px; }
 .sm-sections.one .sec > h2 { display: none; }
-.sm-sections .row { grid-template-columns: minmax(0, 190px) minmax(0, 1fr); gap: 14px; }
+.sm-sections .row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.sm-sections .row > * { min-width: 0; }
+.sm-sections .seg { flex-wrap: wrap; max-width: 100%; }
+.sm-sections input, .sm-sections select, .sm-sections textarea { max-width: 100%; }
+.sm-sections pre, .sm-sections code { white-space: pre-wrap; word-break: break-word; }
 .sm-sections .look-preview { margin-top: 0; }
 @media (max-width: 760px) {
   .sm-panel { width: 100vw; height: calc(100vh / var(--zoom, 1)); border-radius: 0; }

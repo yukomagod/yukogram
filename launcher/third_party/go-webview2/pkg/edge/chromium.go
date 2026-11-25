@@ -20,7 +20,7 @@ type Chromium struct {
 	controller            *ICoreWebView2Controller
 	webview               *ICoreWebView2
 	inited                uintptr
-	failed                uintptr // Двойник: среда или контроллер WebView2 не создались
+	failed                uintptr // Yukogram: среда или контроллер WebView2 не создались
 	envCompleted          *iCoreWebView2CreateCoreWebView2EnvironmentCompletedHandler
 	controllerCompleted   *iCoreWebView2CreateCoreWebView2ControllerCompletedHandler
 	webMessageReceived    *iCoreWebView2WebMessageReceivedEventHandler
@@ -111,7 +111,7 @@ func (e *Chromium) Embed(hwnd uintptr) bool {
 		_, _, _ = w32.User32DispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
 	}
 	if atomic.LoadUintptr(&e.failed) != 0 || e.webview == nil {
-		return false // Двойник: вместо падения программы — отказ, чтобы открыть браузер
+		return false // Yukogram: вместо падения программы — отказ, чтобы открыть браузер
 	}
 	e.Init("window.external={invoke:s=>window.chrome.webview.postMessage(s)}")
 	return true

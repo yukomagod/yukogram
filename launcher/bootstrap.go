@@ -1,7 +1,7 @@
 package main
 
 // Первая установка: скачиваем официальную «встраиваемую» сборку Python с python.org
-// и кладём её в общую папку Двойника (%LOCALAPPDATA%\Dvoinik\runtime) — один раз для всех версий.
+// и кладём её в общую папку Yukogram (%LOCALAPPDATA%\Yukogram\runtime) — один раз для всех версий.
 // Там же лежат данные (data): стиль, настройки и вход в Telegram. Ничего не ставится в систему.
 
 import (
@@ -37,7 +37,7 @@ func download(url string, progress func(done, total int64)) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "Dvoinik/"+appVersion)
+	req.Header.Set("User-Agent", "Yukogram/"+appVersion)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -119,7 +119,7 @@ func extractFile(f *zip.File, target string) error {
 }
 
 // Встраиваемый Python видит только пути из файла pythonXY._pth. Программа и её библиотеки
-// добавляются в sys.path из main.py — так один Python подходит любой версии Двойника.
+// добавляются в sys.path из main.py — так один Python подходит любой версии Yukogram.
 func patchPth(runtimeDir string) error {
 	matches, _ := filepath.Glob(filepath.Join(runtimeDir, "python3*._pth"))
 	if len(matches) == 0 {
@@ -208,13 +208,13 @@ func ensureRuntime(baseDir string, progress func(version string, done, total int
 	return "", lastErr
 }
 
-// sharedBase — общая папка Двойника для всех версий: %LOCALAPPDATA%\Dvoinik.
+// sharedBase — общая папка Yukogram для всех версий: %LOCALAPPDATA%\Yukogram.
 // Если LOCALAPPDATA почему-то нет, всё живёт рядом с программой, как раньше.
 func sharedBase(localAppData, exeDir string) string {
 	if strings.TrimSpace(localAppData) == "" {
 		return exeDir
 	}
-	return filepath.Join(localAppData, "Dvoinik")
+	return filepath.Join(localAppData, "Yukogram")
 }
 
 // pickRuntime ищет уже готовый Python: в общей папке, а потом рядом с программой (так было до версии 1.4).
@@ -230,7 +230,7 @@ func pickRuntime(base, exeDir string) (string, bool) {
 	return "", false
 }
 
-// controlInfo — как достучаться до работающего Двойника (версии 1.4 и новее пишут это в control.json).
+// controlInfo — как достучаться до работающего Yukogram (версии 1.4 и новее пишут это в control.json).
 type controlInfo struct {
 	Secret  string `json:"secret"`
 	Version string `json:"version"`
@@ -312,7 +312,7 @@ func currentURL(baseDir string) string {
 	return "http://127.0.0.1:8765"
 }
 
-// Последние строки журнала — чтобы показать, почему Двойник не запустился.
+// Последние строки журнала — чтобы показать, почему Yukogram не запустился.
 func tail(path string, n int) string {
 	data, err := os.ReadFile(path)
 	if err != nil {

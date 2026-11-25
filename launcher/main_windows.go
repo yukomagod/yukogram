@@ -2,9 +2,9 @@
 
 package main
 
-// Dvoinik.exe: запускает Двойника без чёрного окна и держит значок в трее.
-// Сам Двойник — это Python-программа в папке app. Python и данные лежат в общей папке
-// %LOCALAPPDATA%\Dvoinik — их видит любая версия, поэтому стиль переезжает в новую версию сам.
+// Yukogram.exe: запускает Yukogram без чёрного окна и держит значок в трее.
+// Сам Yukogram — это Python-программа в папке app. Python и данные лежат в общей папке
+// %LOCALAPPDATA%\Yukogram — их видит любая версия, поэтому стиль переезжает в новую версию сам.
 
 import (
 	"bytes"
@@ -35,7 +35,7 @@ func main() {
 		return
 	}
 	exeDir := filepath.Dir(exe)
-	// Флаги самого Dvoinik.exe (Python о них не знает):
+	// Флаги самого Yukogram.exe (Python о них не знает):
 	//   --tray     — запуститься без окна, только значком у часов (удобно для автозапуска)
 	//   --browser  — открывать интерфейс в браузере, а не в своём окне
 	trayOnly, browserOnly := false, false
@@ -51,7 +51,7 @@ func main() {
 		}
 	}
 	if !fileExists(filepath.Join(exeDir, "app", "main.py")) {
-		msgBox("Рядом с Dvoinik.exe должна лежать папка app.\n\nРаспакуй архив целиком и запускай Dvoinik.exe из распакованной папки.", true)
+		msgBox("Рядом с Yukogram.exe должна лежать папка app.\n\nРаспакуй архив целиком и запускай Yukogram.exe из распакованной папки.", true)
 		return
 	}
 	base := sharedBase(os.Getenv("LOCALAPPDATA"), exeDir)
@@ -61,7 +61,7 @@ func main() {
 	if !singleInstance() && !takeOver(base) {
 		return
 	}
-	t, err := newTray("Двойник — запускается…")
+	t, err := newTray("Yukogram — запускается…")
 	if err != nil {
 		msgBox("Не получилось создать значок в трее: "+err.Error(), true)
 		return
@@ -91,19 +91,19 @@ func main() {
 	t.loop()
 }
 
-// takeOver решает, что делать, если Двойник уже запущен. true — можно запускаться дальше.
+// takeOver решает, что делать, если Yukogram уже запущен. true — можно запускаться дальше.
 func takeOver(base string) bool {
 	info, ok := readControl(base)
-	for i := 0; i < 8 && !ok; i++ { // если Двойник запустили дважды подряд, первый ещё может записывать control.json
+	for i := 0; i < 8 && !ok; i++ { // если Yukogram запустили дважды подряд, первый ещё может записывать control.json
 		time.Sleep(250 * time.Millisecond)
 		info, ok = readControl(base)
 	}
 	if ok && !processAlive(info.PID) {
-		ok = false // control.json остался от Двойника, который уже не работает
+		ok = false // control.json остался от Yukogram, который уже не работает
 	}
 	if !ok {
 		// Версии до 1.4 не оставляют control.json — закрыть их отсюда нельзя
-		msgBox("Сейчас работает старая версия Двойника.\n\nВыключи её: правой кнопкой по значку у часов (фиолетовые пузыри) → «Выключить Двойника». "+
+		msgBox("Сейчас работает старая версия Yukogram.\n\nВыключи её: правой кнопкой по значку у часов (фиолетовые пузыри) → «Выключить Yukogram». "+
 			"Потом запусти эту версию снова — стиль, настройки и вход в Telegram перенесутся сами.", false)
 		return false
 	}
@@ -112,28 +112,28 @@ func takeOver(base string) bool {
 		showRunning(base) // уже работает эта же версия — просто показываем её окно
 		return false
 	case 1:
-		msgBox(fmt.Sprintf("Сейчас работает более новая версия Двойника (%s) — открываю её.\n\nЭту копию (%s) можно удалить.", info.Version, appVersion), false)
+		msgBox(fmt.Sprintf("Сейчас работает более новая версия Yukogram (%s) — открываю её.\n\nЭту копию (%s) можно удалить.", info.Version, appVersion), false)
 		showRunning(base)
 		return false
 	}
-	q := fmt.Sprintf("Сейчас работает Двойник %s.\n\nЗакрыть его и запустить версию %s? Стиль, настройки и вход в Telegram общие — ничего не потеряется.", info.Version, appVersion)
+	q := fmt.Sprintf("Сейчас работает Yukogram %s.\n\nЗакрыть его и запустить версию %s? Стиль, настройки и вход в Telegram общие — ничего не потеряется.", info.Version, appVersion)
 	if !askYesNo(q) {
 		openURL(currentURL(base))
 		return false
 	}
 	other := &host{base: base, secret: info.Secret}
 	if _, err := other.call(http.MethodPost, "quit", nil, 5*time.Second); err != nil {
-		msgBox("Не получилось закрыть работающую версию: "+err.Error()+"\n\nЗакрой её через значок у часов (правая кнопка → «Выключить Двойника») и запусти эту версию снова.", true)
+		msgBox("Не получилось закрыть работающую версию: "+err.Error()+"\n\nЗакрой её через значок у часов (правая кнопка → «Выключить Yukogram») и запусти эту версию снова.", true)
 		return false
 	}
 	if waitInstanceFree(40 * time.Second) {
 		return true
 	}
-	msgBox("Работающая версия Двойника не закрылась. Закрой её через значок у часов и запусти эту версию снова.", true)
+	msgBox("Работающая версия Yukogram не закрылась. Закрой её через значок у часов и запусти эту версию снова.", true)
 	return false
 }
 
-// showRunning показывает окно уже работающего Двойника (версии 1.7 и новее), а если не вышло — браузер.
+// showRunning показывает окно уже работающего Yukogram (версии 1.7 и новее), а если не вышло — браузер.
 func showRunning(base string) {
 	if !signalRunning() {
 		openURL(currentURL(base))
@@ -142,7 +142,7 @@ func showRunning(base string) {
 
 type host struct {
 	base        string
-	exe         string // путь к Dvoinik.exe — для автозапуска вместе с Windows
+	exe         string // путь к Yukogram.exe — для автозапуска вместе с Windows
 	exeDir      string
 	pyArgs      []string
 	trayOnly    bool
@@ -168,7 +168,7 @@ func (h *host) run() {
 	defer h.tray.close()
 	data := filepath.Join(h.base, "data")
 	if err := os.MkdirAll(data, 0o755); err != nil {
-		msgBox("Не могу создать папку для данных Двойника:\n"+data+"\n\n"+err.Error(), true)
+		msgBox("Не могу создать папку для данных Yukogram:\n"+data+"\n\n"+err.Error(), true)
 		return
 	}
 	_ = os.Remove(filepath.Join(data, "server.json")) // адрес от прошлого запуска уже не нужен
@@ -187,22 +187,22 @@ func (h *host) run() {
 		return
 	}
 	defer logf.Close()
-	// Браузер Python не открывает: интерфейс показывает Dvoinik.exe в своём окне
+	// Браузер Python не открывает: интерфейс показывает Yukogram.exe в своём окне
 	args := append([]string{"-X", "utf8", filepath.Join(h.exeDir, "app", "main.py"), "--launcher", "--no-browser"}, h.pyArgs...)
 	cmd := exec.Command(py, args...)
 	cmd.Dir = filepath.Join(h.exeDir, "app")
 	cmd.Env = append(cleanEnv(os.Environ()),
-		"DVOINIK_DATA="+data, "DVOINIK_CONTROL="+h.secret, "DVOINIK_EXE="+h.exe, "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8")
+		"YUKOGRAM_DATA="+data, "YUKOGRAM_CONTROL="+h.secret, "YUKOGRAM_EXE="+h.exe, "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8")
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
 	if err := cmd.Start(); err != nil {
-		msgBox("Не получилось запустить Двойника: "+err.Error(), true)
+		msgBox("Не получилось запустить Yukogram: "+err.Error(), true)
 		return
 	}
 	h.mu.Lock()
 	h.cmd = cmd
 	h.mu.Unlock()
-	h.tray.setTip("Двойник работает")
+	h.tray.setTip("Yukogram работает")
 	go h.afterStart()
 
 	err = cmd.Wait()
@@ -211,7 +211,7 @@ func (h *host) run() {
 	closing := h.closing
 	h.mu.Unlock()
 	if err != nil && !closing {
-		msg := "Двойник неожиданно остановился."
+		msg := "Yukogram неожиданно остановился."
 		if t := tail(logPath, 14); t != "" {
 			msg += "\n\nПоследние строки журнала:\n" + t
 		}
@@ -226,8 +226,8 @@ func (h *host) python() (string, error) {
 	if py, ok := pickRuntime(h.base, h.exeDir); ok {
 		return py, nil
 	}
-	h.tray.setTip("Двойник: первый запуск — скачиваю Python…")
-	h.tray.balloon("Первый запуск", "Скачиваю Python (около 10 МБ) — это займёт минуту. Потом Двойник откроется сам.", false)
+	h.tray.setTip("Yukogram: первый запуск — скачиваю Python…")
+	h.tray.balloon("Первый запуск", "Скачиваю Python (около 10 МБ) — это займёт минуту. Потом Yukogram откроется сам.", false)
 	last := -1
 	py, err := ensureRuntime(h.base, func(v string, done, total int64) {
 		if total <= 0 {
@@ -236,7 +236,7 @@ func (h *host) python() (string, error) {
 		pct := int(done * 100 / total)
 		if pct/5 != last/5 {
 			last = pct
-			h.tray.setTip(fmt.Sprintf("Двойник: скачиваю Python %s — %d%%", v, pct))
+			h.tray.setTip(fmt.Sprintf("Yukogram: скачиваю Python %s — %d%%", v, pct))
 		}
 	})
 	if err == nil {
@@ -245,8 +245,8 @@ func (h *host) python() (string, error) {
 	if sys := systemPython(); sys != "" { // запасной вариант — Python, уже установленный на компьютере
 		return sys, nil
 	}
-	return "", fmt.Errorf("Не получилось скачать Python с python.org:\n%v\n\nПроверь интернет и запусти Двойника ещё раз. "+
-		"Если не поможет — установи Python 3.11 или новее с python.org, Двойник возьмёт его.", err)
+	return "", fmt.Errorf("Не получилось скачать Python с python.org:\n%v\n\nПроверь интернет и запусти Yukogram ещё раз. "+
+		"Если не поможет — установи Python 3.11 или новее с python.org, Yukogram возьмёт его.", err)
 }
 
 // systemPython ищет установленный Python 3.11+ через лаунчер py.exe.
@@ -268,7 +268,7 @@ func systemPython() string {
 	return ""
 }
 
-// afterStart ждёт, пока Двойник запустится, открывает окно и один раз подсказывает, где он живёт.
+// afterStart ждёт, пока Yukogram запустится, открывает окно и один раз подсказывает, где он живёт.
 func (h *host) afterStart() {
 	if !h.waitReady(3 * time.Minute) {
 		return
@@ -278,7 +278,7 @@ func (h *host) afterStart() {
 	}
 	marker := filepath.Join(h.base, "data", ".tray-hint")
 	if !fileExists(marker) {
-		h.tray.balloon("Двойник работает", "Он здесь, у часов. Щелчок — открыть, правая кнопка — пауза и выключение.", false)
+		h.tray.balloon("Yukogram работает", "Он здесь, у часов. Щелчок — открыть, правая кнопка — пауза и выключение.", false)
 		_ = os.WriteFile(marker, []byte("1"), 0o644)
 	}
 }
@@ -303,7 +303,7 @@ func (h *host) waitReady(timeout time.Duration) bool {
 // openUI открывает интерфейс: в своём окне, а если так нельзя или попросили — в браузере.
 func (h *host) openUI() {
 	if !h.waitReady(60 * time.Second) {
-		h.tray.balloon("Двойник ещё запускается", "Подожди немного — он откроется сам.", false)
+		h.tray.balloon("Yukogram ещё запускается", "Подожди немного — он откроется сам.", false)
 		return
 	}
 	url := currentURL(h.base)
@@ -358,17 +358,17 @@ func (h *host) pausedState() (bool, bool) {
 
 func (h *host) setPaused(paused bool) {
 	if _, err := h.call(http.MethodPost, "pause", map[string]bool{"paused": paused}, 3*time.Second); err != nil {
-		h.tray.balloon("Двойник", "Не получилось: "+err.Error(), true)
+		h.tray.balloon("Yukogram", "Не получилось: "+err.Error(), true)
 		return
 	}
 	if paused {
-		h.tray.balloon("Авто-ответы на паузе", "Двойник не отвечает сам ни в одном чате. Подсказки работают.", false)
+		h.tray.balloon("Авто-ответы на паузе", "Yukogram не отвечает сам ни в одном чате. Подсказки работают.", false)
 	} else {
-		h.tray.balloon("Авто-ответы включены", "В чатах с режимом «Авто» Двойник снова отвечает сам.", false)
+		h.tray.balloon("Авто-ответы включены", "В чатах с режимом «Авто» Yukogram снова отвечает сам.", false)
 	}
 }
 
-// quit аккуратно выключает Двойника, а если он не отвечает — завершает процесс.
+// quit аккуратно выключает Yukogram, а если он не отвечает — завершает процесс.
 func (h *host) quit() {
 	h.mu.Lock()
 	h.closing = true

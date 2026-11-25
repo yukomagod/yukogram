@@ -2,11 +2,11 @@
 
 package main
 
-// Окно Двойника: интерфейс открывается в своём окне (WebView2 — встроенный в Windows движок Edge),
+// Окно Yukogram: интерфейс открывается в своём окне (WebView2 — встроенный в Windows движок Edge),
 // а не во вкладке браузера. Если WebView2 нет или он не запустился — открываем браузер, как раньше.
 //
 // Окно живёт в отдельном потоке со своей очередью сообщений. Крестик окно не закрывает, а прячет:
-// Двойник продолжает работать у часов, а следующее открытие — мгновенное.
+// Yukogram продолжает работать у часов, а следующее открытие — мгновенное.
 
 import (
 	"bytes"
@@ -130,12 +130,12 @@ func (a *appWindow) fail(url, why string) {
 	a.state = winFailed
 	a.mu.Unlock()
 	if why != "" {
-		a.tray.balloon("Двойник открылся в браузере", why, false)
+		a.tray.balloon("Yukogram открылся в браузере", why, false)
 	}
 	openURL(url)
 }
 
-// prepareLoader кладёт WebView2Loader.dll в папку Двойника и говорит Windows искать DLL там:
+// prepareLoader кладёт WebView2Loader.dll в папку Yukogram и говорит Windows искать DLL там:
 // так библиотека загружается обычным способом, а не из памяти.
 func prepareLoader(dir string) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -176,7 +176,7 @@ func (a *appWindow) run(url string) {
 	runtime.LockOSThread() // окно и его сообщения живут в этом потоке
 	defer func() {
 		if r := recover(); r != nil {
-			a.fail(url, "Не получилось открыть окно Двойника, поэтому он открыт в браузере.")
+			a.fail(url, "Не получилось открыть окно Yukogram, поэтому он открыт в браузере.")
 		}
 	}()
 	pCoInitializeEx.Call(0, coinitApartmentThreaded)
@@ -184,7 +184,7 @@ func (a *appWindow) run(url string) {
 	webDir := filepath.Join(a.base, "webview")
 	prepareLoader(webDir)
 	if ver, err := webviewloader.GetInstalledVersion(); err != nil || ver == "" {
-		a.fail(url, "В Windows нет компонента WebView2, поэтому Двойник открыт в браузере. "+
+		a.fail(url, "В Windows нет компонента WebView2, поэтому Yukogram открыт в браузере. "+
 			"Его можно поставить с сайта Microsoft: «WebView2 Runtime».")
 		return
 	}
@@ -193,11 +193,11 @@ func (a *appWindow) run(url string) {
 		DataPath:  webDir,
 		AutoFocus: true,
 		WindowOptions: webview2.WindowOptions{
-			Title: "Двойник", Width: uint(w), Height: uint(h), IconId: 1, Center: true,
+			Title: "Yukogram", Width: uint(w), Height: uint(h), IconId: 1, Center: true,
 		},
 	})
 	if wv == nil {
-		a.fail(url, "Не получилось открыть окно Двойника, поэтому он открыт в браузере.")
+		a.fail(url, "Не получилось открыть окно Yukogram, поэтому он открыт в браузере.")
 		return
 	}
 	hwnd := uintptr(wv.Window())
@@ -261,8 +261,8 @@ func windowSubProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		if first {
 			marker := filepath.Join(a.base, "data", ".window-hint")
 			if !fileExists(marker) {
-				a.tray.balloon("Двойник работает дальше",
-					"Окно закрыто, но Двойник отвечает. Он здесь, у часов: щелчок — открыть, правая кнопка — выключить.", false)
+				a.tray.balloon("Yukogram работает дальше",
+					"Окно закрыто, но Yukogram отвечает. Он здесь, у часов: щелчок — открыть, правая кнопка — выключить.", false)
 				_ = os.WriteFile(marker, []byte("1"), 0o644)
 			}
 		}
@@ -312,9 +312,9 @@ func (a *appWindow) windowVisible() bool {
 	return fg == a.hwnd
 }
 
-// signalRunning просит уже запущенного Двойника показать своё окно. false — не нашли его.
+// signalRunning просит уже запущенного Yukogram показать своё окно. false — не нашли его.
 func signalRunning() bool {
-	h, _, _ := pFindWindowW.Call(uintptr(unsafe.Pointer(utf16Ptr("DvoinikTrayWindow"))), 0)
+	h, _, _ := pFindWindowW.Call(uintptr(unsafe.Pointer(utf16Ptr("YukogramTrayWindow"))), 0)
 	if h == 0 || registerShowMessage() == 0 {
 		return false
 	}

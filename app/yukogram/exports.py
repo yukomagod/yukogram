@@ -46,7 +46,7 @@ def make_source(title: str, kind: str, messages: list[dict], origin: str, key: s
 
 
 def export_peer(ctype: str | None, cid) -> str | None:
-    """id чата из экспорта Telegram Desktop → id того же чата, как его видит Двойник."""
+    """id чата из экспорта Telegram Desktop → id того же чата, как его видит Yukogram."""
     try:
         cid = int(cid)
     except (TypeError, ValueError):

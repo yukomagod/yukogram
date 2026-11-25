@@ -17,14 +17,14 @@ from .config import UserError, data_path
 from .reacts import sticker_emoji
 from .style import media_label
 
-log = logging.getLogger("dvoinik.tg")
+log = logging.getLogger("yukogram.tg")
 
 SERVICE_CHAT = 777000  # служебный чат «Telegram», откуда приходят коды входа — его не трогаем никогда
 
 
 def is_link_preview(m) -> bool:
     """У сообщения не вложение, а превью ссылки (картинка и иногда видео — то, что Telegram взял по ссылке).
-    Это не то, что прислал человек, и по ссылкам Двойник не ходит: такое не смотрим и не качаем."""
+    Это не то, что прислал человек, и по ссылкам Yukogram не ходит: такое не смотрим и не качаем."""
     return type(getattr(m, "media", None)).__name__ == "MessageMediaWebPage"
 
 
@@ -43,7 +43,7 @@ def media_kind(m) -> tuple[str, str]:
                        ("contact", "contact"), ("dice", "dice"), ("document", "file")):
         if getattr(m, attr, None):
             if kind == "file" and _image_mime(m):
-                return "photo", ""  # картинку прислали файлом — для Двойника это тоже фото
+                return "photo", ""  # картинку прислали файлом — для Yukogram это тоже фото
             return kind, ""
     if getattr(m, "media", None) is not None and not getattr(m, "web_preview", None):
         return "other", ""
@@ -237,9 +237,9 @@ def _flood(e) -> FloodWait:
     return FloodWait(getattr(e, "seconds", 0) or 0)
 
 
-AUTH_DEAD = ("Telegram завершил вход Двойника: сеанс отключили на телефоне, он устарел или им пользуются "
+AUTH_DEAD = ("Telegram завершил вход Yukogram: сеанс отключили на телефоне, он устарел или им пользуются "
              "с двух компьютеров сразу. Войди заново: Настройки → Telegram.")
-ACCOUNT_DEAD = "Telegram пишет, что аккаунт удалён или заблокирован — Двойник отключился от него."
+ACCOUNT_DEAD = "Telegram пишет, что аккаунт удалён или заблокирован — Yukogram отключился от него."
 
 
 def auth_dead(e) -> bool:
@@ -382,8 +382,8 @@ class TG:
         try:
             self.client = TelegramClient(
                 str(data_path("telegram")), int(api_id), api_hash,
-                device_model="Двойник (ПК)", system_version=f"{platform.system()} {platform.release()}".strip(),
-                app_version=f"Dvoinik {__version__}", lang_code="ru", system_lang_code="ru", flood_sleep_threshold=30,
+                device_model="Yukogram (ПК)", system_version=f"{platform.system()} {platform.release()}".strip(),
+                app_version=f"Yukogram {__version__}", lang_code="ru", system_lang_code="ru", flood_sleep_threshold=30,
                 # связь пропала (сон, смена сети) — переподключаться без ограничения попыток
                 connection_retries=None, retry_delay=5, auto_reconnect=True,
             )
@@ -407,7 +407,7 @@ class TG:
             if isinstance(e, (asyncio.TimeoutError, TimeoutError, ConnectionError, OSError)):
                 log.warning("Telegram connect failed: %s", str(e) or type(e).__name__)
                 delay = self._schedule_retry()
-                self._set("error", f"Нет связи с Telegram — проверь интернет. Двойник попробует снова сам через {delay} сек.")
+                self._set("error", f"Нет связи с Telegram — проверь интернет. Yukogram попробует снова сам через {delay} сек.")
                 return
             log.warning("Telegram connect failed: %s", e)
             self._set("error", f"Нет связи с Telegram: {e or type(e).__name__}")
@@ -444,7 +444,7 @@ class TG:
 
         Никаких повторных попыток — с мёртвым входом они бесполезны и только злят Telegram."""
         dead_account = _account_dead(e)
-        log.warning("Telegram отключил вход Двойника: %s", type(e).__name__)
+        log.warning("Telegram отключил вход Yukogram: %s", type(e).__name__)
         client = self.client
         await self.stop()
         if client is not None:
@@ -476,7 +476,7 @@ class TG:
 
     async def _watch(self, client) -> None:
         """Сторож связи: Telethon сам переподключается после сна и смены сети, но если он сдался
-        или Telegram забыл ключ входа — Двойник узнаёт об этом сразу, а не при следующей отправке."""
+        или Telegram забыл ключ входа — Yukogram узнаёт об этом сразу, а не при следующей отправке."""
         err = None
         try:
             await client.disconnected
@@ -492,7 +492,7 @@ class TG:
             return
         log.warning("Связь с Telegram потеряна: %s", type(err).__name__ if err else "отключение")
         delay = self._schedule_retry()
-        self._set("error", f"Связь с Telegram потеряна. Двойник переподключится сам через {delay} сек.")
+        self._set("error", f"Связь с Telegram потеряна. Yukogram переподключится сам через {delay} сек.")
 
     async def _ready(self) -> None:
         from telethon import events, types
@@ -632,7 +632,7 @@ class TG:
             raise UserError("Не нашёл этот чат в Telegram")
 
     async def go_offline(self) -> None:
-        """Режим призрака: Двойник не держит тебя «в сети»."""
+        """Режим призрака: Yukogram не держит тебя «в сети»."""
         from telethon import functions
         if not self.ready():
             return
@@ -780,9 +780,16 @@ class TG:
     async def scheduled(self, chat_id: str) -> list[dict]:
         """Отложенные сообщения в чате (в Telegram)."""
         from telethon import functions
+        from telethon import errors
         self._require()
+        info = self.chat_info(chat_id)
+        if info.get("kind") == "channel" and not info.get("can_post"):
+            return []  # в чужом канале отложенных у тебя быть не может, а Telegram на такой запрос ругается
         peer = await self._peer(chat_id)
-        res = await self._guard(self.client(functions.messages.GetScheduledHistoryRequest(peer=peer, hash=0)))
+        try:
+            res = await self._guard(self.client(functions.messages.GetScheduledHistoryRequest(peer=peer, hash=0)))
+        except errors.RPCError:
+            return []
         out = []
         for m in getattr(res, "messages", None) or []:
             if getattr(m, "date", None):
@@ -1035,7 +1042,7 @@ class TG:
         return got[1] if got and got[0] == "image/jpeg" else None
 
     async def _event_msg(self, event) -> tuple[dict, dict] | None:
-        """(сведения о чате, сообщение) из события Telegram — или None, если чат Двойнику не интересен."""
+        """(сведения о чате, сообщение) из события Telegram — или None, если чат Yukogram не интересен."""
         if event.chat_id == SERVICE_CHAT:
             return None
         m = event.message
@@ -1126,7 +1133,7 @@ class TG:
         складывается в одну переписку. progress(n) — сколько сообщений уже получено.
 
         checkpoint(src[, now=True]) — сохранить уже скачанное: каждые CHECKPOINT_EVERY сообщений и при
-        прерывании (выключили Двойника, пропала связь). Следующее обучение продолжит с того же места.
+        прерывании (выключили Yukogram, пропала связь). Следующее обучение продолжит с того же места.
         """
         self._require()
         peer = await self._peer(chat_id)
@@ -1224,7 +1231,7 @@ class TG:
             merged, added = _merge_messages(old, new + older)
             return make(merged, complete, added, existing)
         except BaseException:
-            # Выключили Двойника или пропала связь посреди скачивания: сохраняем то, что уже есть
+            # Выключили Yukogram или пропала связь посреди скачивания: сохраняем то, что уже есть
             if checkpoint is not None:
                 src = partial()
                 if src is not None:
