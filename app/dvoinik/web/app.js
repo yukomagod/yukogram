@@ -27,6 +27,7 @@ const S = {
   arch: null, archKind: 'all', archQ: '', openEdits: new Set(),
   drawer: false, typing: {}, skipLogin: false, wallV: 0,
   tr: {}, sum: {}, unfiltered: new Set(), msgHits: null,
+  digest: null, digestDay: 'today', promisesList: null, remindOpen: null, exporting: false,
   // Панель «Собеседник»: на широком экране помним, открыта ли она; на узком открываем только по кнопке
   personOpen: store.get('dv-person') !== '0', personTemp: false,
 };
@@ -58,6 +59,9 @@ const ICON = {
   eye: '<svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>',
   streamer: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M7.5 9.5l3 2-3 2"/></svg>',
   readall: '<svg viewBox="0 0 24 24"><path d="M2.5 12.5l4 4 8-9"/><path d="M11.5 16.5l1 1 9-10"/></svg>',
+  digest: '<svg viewBox="0 0 24 24"><rect x="4" y="4.5" width="16" height="16" rx="3"/><path d="M8 2.5v4M16 2.5v4M4 9.5h16M8.5 14l2 2 4-4.5"/></svg>',
+  alarm: '<svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.5"/><path d="M12 9v4.2l2.6 1.6M4.5 4.5l-2 2M19.5 4.5l2 2"/></svg>',
+  download: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14"/></svg>',
   brief: '<svg viewBox="0 0 24 24"><path d="M5 6h14M5 10h14M5 14h9M5 18h6"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M14.5 3.5l6 6-3 1.5-3.5 3.5.5 4-2 1-3.5-3.5L5 20.5 3.5 19l4.5-4L4.5 11.5l1-2 4 .5L13 6.5z"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/><path d="M10 11v5.5M14 11v5.5"/></svg>',
@@ -71,7 +75,7 @@ const LOGO = `<svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
 const PAGES = [
   ['chats', 'Чаты', ICON.chat], ['sandbox', 'Проверка', ICON.check], ['style', 'Мой стиль', ICON.style],
   ['modes', 'Режимы ответа', ICON.modes], ['journal', 'Журнал', ICON.journal], ['deleted', 'Удалённые', ICON.trash],
-  ['settings', 'Настройки', ICON.gear],
+  ['digest', 'Сводка', ICON.digest], ['settings', 'Настройки', ICON.gear],
   ['help', 'Справка', ICON.help],
 ];
 const EFFORTS = [
@@ -217,6 +221,12 @@ function onEvent(ev) {
     case 'heard': onHeard(ev); break;
     case 'edited': onEdited(ev); break;
     case 'typing': onTyping(ev); break;
+    case 'promises':
+      if (S.state) S.state.promises = ev.summary;
+      renderNav();
+      if (S.drawer) renderDrawer();
+      if (S.page === 'digest') loadDigest();
+      break;
     case 'deleted': onDeleted(ev); break;
     case 'stt':
       if (S.state) S.state.stt = ev.status;
@@ -390,7 +400,7 @@ function renderDrawer() {
   const st = S.state, me = st.tg.me || {};
   const paused = st.settings.paused;
   const fresh = st.settings.seen_version !== st.version;
-  const items = [['sandbox', 'Проверка', ICON.check], ['style', 'Мой стиль', ICON.style], ['modes', 'Режимы ответа', ICON.modes],
+  const items = [['digest', 'Сводка и обещания', ICON.digest], ['sandbox', 'Проверка', ICON.check], ['style', 'Мой стиль', ICON.style], ['modes', 'Режимы ответа', ICON.modes],
     ['journal', 'Журнал', ICON.journal], ['deleted', 'Удалённые', ICON.trash], ['settings', 'Настройки', ICON.gear], ['help', 'Справка', ICON.help]];
   el.innerHTML = `<div class="drawer-back" data-act="drawer"></div>
     <aside class="drawer-panel" aria-label="Меню">
@@ -403,7 +413,7 @@ function renderDrawer() {
       <button class="dr-item" data-act="toggle-set" data-k="ghost">${ICON.ghost}<span>Режим призрака</span><span class="mini-sw ${st.settings.ghost ? 'on' : ''}"></span></button>
       <button class="dr-item" data-act="toggle-set" data-k="streamer">${ICON.streamer}<span>Режим стримера</span><span class="mini-sw ${st.settings.streamer ? 'on' : ''}"></span></button>
       <button class="dr-item" data-act="read-all">${ICON.readall}<span>Прочитать все чаты</span></button>
-      <nav class="dr-menu">${items.map(([id, n, ic]) => `<a class="dr-item" href="#${id}" data-act="drawer-go">${ic}<span>${n}</span>${id === 'help' && fresh ? '<b class="nbadge new">новое</b>' : ''}</a>`).join('')}</nav>
+      <nav class="dr-menu">${items.map(([id, n, ic]) => `<a class="dr-item" href="#${id}" data-act="drawer-go">${ic}<span>${n}</span>${id === 'help' && fresh ? '<b class="nbadge new">новое</b>' : ''}${id === 'digest' && dueCount() ? `<b class="nbadge warn">${dueCount()}</b>` : ''}</a>`).join('')}</nav>
       <div class="dr-foot">Двойник ${esc(st.version)}${st.ai.provider === 'claude_code' ? ' · по подписке Claude' : ' · ' + money(st.usage.today) + ' сегодня'}</div>
     </aside>`;
 }
@@ -433,6 +443,7 @@ function renderNav() {
       return `<a href="#chats" class="rail-btn ${onChats && S.filter === id ? 'on' : ''}" data-act="folder" data-v="${id}">${ICON[ic]}<span>${name}</span>${k ? `<b class="nbadge ${id === 'needs' ? 'warn' : ''}">${k > 99 ? '99+' : k}</b>` : ''}</a>`;
     }).join('')
     + '<span class="spacer"></span>'
+    + `<a href="#digest" class="rail-btn ${S.page === 'digest' ? 'on' : ''}">${ICON.digest}<span>Сводка</span>${dueCount() ? `<b class="nbadge warn">${dueCount()}</b>` : ''}</a>`
     + `<a href="#deleted" class="rail-btn ${S.page === 'deleted' ? 'on' : ''}">${ICON.trash}<span>Удалённые</span></a>`
     + `<a href="#settings" class="rail-btn ${S.page === 'settings' ? 'on' : ''}">${ICON.gear}<span>Настройки</span></a>`;
   document.title = n ? `(${n}) Двойник` : 'Двойник';
@@ -452,6 +463,7 @@ function renderMain() {
     case 'modes': return renderModes();
     case 'journal': return renderJournal();
     case 'deleted': return renderDeleted();
+    case 'digest': return renderDigest();
     case 'settings': return renderSettings();
     case 'help': return renderHelp();
     default: return renderChatsPage();
@@ -765,7 +777,10 @@ function msgHtml(m, fresh) {
   const trHtml = tr === true ? '<span class="trans muted"><span class="spin"></span> перевожу…</span>'
     : tr ? `<span class="trans" title="Перевод Claude">${esc(tr)}</span>`
     : canTranslate(m) ? `<button class="trbtn" data-act="translate" data-id="${esc(m.id)}">Перевести</button>` : '';
-  return out + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}" data-mid="${esc(m.id)}">${who}${photo}${media}${esc(m.text)}${heard}${trHtml}${editsHtml(m)}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span></div>`;
+  const remind = m.id && !m.deleted ? (S.remindOpen === String(m.id)
+    ? `<span class="remind-opts">Напомнить: ${REMIND.map(([n, lbl]) => `<button class="chip" data-act="remind" data-id="${esc(m.id)}" data-m="${n}">${lbl}</button>`).join('')}<button class="linkbtn" data-act="remind-menu" data-id="">отмена</button></span>`
+    : `<button class="rmbtn" data-act="remind-menu" data-id="${esc(m.id)}" title="Напомнить про это сообщение" aria-label="Напомнить">${ICON.alarm}</button>`) : '';
+  return out + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}" data-mid="${esc(m.id)}">${remind}${who}${photo}${media}${esc(m.text)}${heard}${trHtml}${editsHtml(m)}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span></div>`;
 }
 
 // Как было до правки — под сообщением, по кнопке «изменено»
@@ -1394,7 +1409,10 @@ function ownerHtml(s) {
 }
 
 function sourcesHtml(s) {
-  return `<section class="sec"><h2>Откуда выучено</h2><div class="sources">${s.sources.map((x) => `<div class="src">
+  return `<section class="sec"><h2>Откуда выучено</h2>
+    <p class="hint">Все эти чаты можно выгрузить читаемыми файлами — по одному на чат, в архиве в «Загрузках». Туда же попадут удалённые и изменённые сообщения.</p>
+    <div class="actions" style="margin:0 0 12px"><button class="btn" data-act="export-chats">${ICON.download} Выгрузить чаты</button></div>
+    <div class="sources">${s.sources.map((x) => `<div class="src">
     <div><b>${esc(x.title)}</b> <span class="meta">${x.origin === 'telegram' ? 'из Telegram' : 'из файла'}${x.kind === 'group' ? ', группа' : ''}</span></div>
     <span class="meta">твоих ${fmtNum(x.mine)} из ${fmtNum(x.count)}</span>
     <button class="btn small ${S.ask === 'src:' + x.id ? 'danger' : ''}" data-act="src-remove" data-id="${esc(x.id)}">${S.ask === 'src:' + x.id ? 'Точно убрать?' : 'Убрать'}</button>
@@ -1546,6 +1564,81 @@ function renderJournalList() {
     return `<div class="jrow"><time>${fullTime(x.t)}</time><span class="jkind ${cls}">${label}</span>
       <div class="jtext">${x.chat ? `<span class="chat-name">${esc(x.chat)}</span>${x.text ? ': ' : ''}` : ''}${esc(x.text)}${x.note ? `<span class="jnote">${esc(x.note)}</span>` : ''}${journalWhy(x)}</div></div>`;
   }).join('');
+}
+
+// ------------------------------------------------------------------ сводка и обещания
+
+const REMIND = [['60', 'через час'], ['180', 'через 3 часа'], ['evening', 'вечером'], ['morning', 'завтра утром']];
+const dueCount = () => S.state?.promises?.due || 0;
+function minutesTo(hour, tomorrow = false) {
+  const now = new Date(), at = new Date(now);
+  at.setHours(hour, 0, 0, 0);
+  if (tomorrow || at <= now) at.setDate(at.getDate() + 1);
+  return Math.max(1, Math.round((at - now) / 60000));
+}
+function dueLabel(ts) {
+  const d = new Date(ts * 1000), now = new Date();
+  const tm = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return `сегодня в ${tm}`;
+  const t = new Date(now); t.setDate(now.getDate() + 1);
+  if (d.toDateString() === t.toDateString()) return `завтра в ${tm}`;
+  return d.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' }) + ` в ${tm}`;
+}
+
+function renderDigest() {
+  $('#main').innerHTML = `<div class="page"><div class="page-in">
+    <h1 class="ptitle">Сводка</h1>
+    <p class="psub">Что Двойник сделал за день, где звал тебя, кто ждёт ответа — и что ты обещал.</p>
+    <div class="seg seg-sm" id="digest-day">${[['today', 'Сегодня'], ['yesterday', 'Вчера']].map(([k, n]) => `<button class="${S.digestDay === k ? 'on' : ''}" data-act="digest-day" data-v="${k}">${n}</button>`).join('')}</div>
+    <div id="digest"><div class="loading"><span class="spin"></span> Собираю…</div></div>
+  </div></div>`;
+  loadDigest();
+}
+
+async function loadDigest() {
+  if (S.page !== 'digest') return;
+  $$('#digest-day button').forEach((b) => b.classList.toggle('on', b.dataset.v === S.digestDay));
+  const d = new Date();
+  if (S.digestDay === 'yesterday') d.setDate(d.getDate() - 1);
+  const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  try {
+    const [dg, pl] = await Promise.all([api(`/api/digest?day=${day}`), api('/api/promises')]);
+    S.digest = dg;
+    S.promisesList = pl;
+  } catch (e) { toast(e.message, 'err'); return; }
+  renderDigestBody();
+}
+
+function renderDigestBody() {
+  const el = $('#digest');
+  if (!el || !S.digest) return;
+  const g = S.digest, pl = S.promisesList || { open: [], done: [] };
+  const tile = (n, label, cls = '') => `<div class="tile ${cls}"><b>${fmtNum(n)}</b><span>${label}</span></div>`;
+  const now = Date.now() / 1000;
+  const prow = (x) => `<div class="prow ${x.due <= now ? 'due' : ''}">
+      <div class="pmain"><div class="ptop"><b>${esc(x.chat_name)}</b><span class="tag ${x.kind === 'promise' ? 'edit' : 'info'}">${x.kind === 'promise' ? (x.by === 'auto' ? 'обещал Двойник' : 'ты обещал') : 'напоминание'}</span>
+        <span class="muted">${x.due <= now ? 'пора: ' : ''}${esc(dueLabel(x.due))}</span></div>
+        <div class="ptext">${x.who ? `<span class="muted">${esc(x.who)}: </span>` : ''}«${esc(x.text)}»</div></div>
+      <div class="pacts"><button class="btn small primary" data-act="promise-act" data-id="${esc(x.id)}" data-v="done">Сделано</button>
+        <button class="btn small" data-act="promise-act" data-id="${esc(x.id)}" data-v="snooze" data-m="60">+1 час</button>
+        <button class="btn small" data-act="open-chat-go" data-id="${esc(x.chat)}">Открыть чат</button>
+        <button class="btn small ghost" data-act="promise-act" data-id="${esc(x.id)}" data-v="remove">Убрать</button></div>
+    </div>`;
+  el.innerHTML = `
+    <div class="tiles">${tile(g.auto_sent, 'ответил сам', 'green')}${tile(g.needs_you.length, 'звал тебя', 'amber')}${tile(g.you_sent, 'ты отправил через Двойника')}${tile(g.deleted, 'удалили сообщений', 'red')}</div>
+    ${g.auto_chats.length ? `<p class="muted dg-line">Отвечал сам: ${g.auto_chats.map(([n, k]) => `${esc(n)} (${k})`).join(', ')}</p>` : ''}
+    <section class="sec"><h2>Обещания и напоминания ${pl.open.length ? `<span class="muted">· ${pl.open.length}</span>` : ''}</h2>
+      ${pl.open.length ? `<div class="plist">${pl.open.map(prow).join('')}</div>` : '<p class="hint">Пока ничего. Напиши «завтра скину» — и Двойник напомнит. Или нажми будильник на любом сообщении.</p>'}
+    </section>
+    ${S.digestDay === 'today' ? `<section class="sec"><h2>Ждут ответа ${g.waiting.length ? `<span class="muted">· ${g.waiting.length}</span>` : ''}</h2>
+      ${g.waiting.length ? `<div class="wlist">${g.waiting.map((c) => `<div class="citem" data-act="open-chat-go" data-id="${esc(c.id)}" role="button" tabindex="0">${avatar(c.name, c.id)}
+        <div class="cbody"><div class="cline"><span class="cname">${esc(c.name)}</span><span class="ctime">${listTime(c.t)}</span></div>
+        <div class="cline"><span class="clast">${esc(c.last || '')}</span><span class="cflags"><b class="unread">${c.unread}</b></span></div></div></div>`).join('')}</div>` : '<p class="hint">Никто не ждёт — все прочитаны.</p>'}
+    </section>` : ''}
+    <section class="sec"><h2>Где Двойник звал тебя ${g.needs_you.length ? `<span class="muted">· ${g.needs_you.length}</span>` : ''}</h2>
+      ${g.needs_you.length ? `<div class="jlist">${g.needs_you.map((x) => `<div class="jrow"><time>${hhmm(x.t)}</time><span class="jkind amber">Позвал тебя</span>
+        <div class="jtext"><span class="chat-name">${esc(x.chat)}</span>${x.text ? ': ' + esc(x.text) : ''}${x.note ? `<span class="jnote">${esc(x.note)}</span>` : ''}</div></div>`).join('')}</div>` : '<p class="hint">Ни разу.</p>'}
+    </section>`;
 }
 
 // ------------------------------------------------------------------ оформление
@@ -1769,6 +1862,12 @@ function renderSettings() {
       ${field('filters', 'Фильтры', area('filters', 4), 'Сообщения с этими словами Двойник скрывает в чате (их можно раскрыть). Каждое правило — с новой строки: слово или /регулярное выражение/. Проверяется и имя отправителя.')}
       ${field('filters_skip', 'Не отвечать на скрытое', sw('filters_skip'), 'На сообщения, скрытые фильтром, Двойник не отвечает и не предлагает вариантов.')}
       <div class="row"><label>Ещё</label><div class="help" style="margin:0">Перевод: кнопка «Перевести» на сообщении не на русском. «Что я пропустил»: кнопка со строчками в заголовке чата. Поиск по всем сообщениям, и удалённым тоже: в поиске над чатами, от трёх букв.</div></div>
+    </section>
+
+    <section class="sec" id="sec-promises"><h2>Обещания, сводка, стиль</h2>
+      ${field('promises_on', 'Напоминать об обещаниях', sw('promises_on'), 'Ты (или Двойник за тебя) написал «завтра скину», «позвоню вечером», «ща гляну» — Двойник напомнит в это время. Если когда — не сказано, через 3 часа. Без ИИ. Напоминание на любое сообщение — кнопка с будильником на сообщении.')}
+      ${field('digest_on', 'Сводка за день', `<div class="pair">${sw('digest_on')}<span class="muted">в</span><input class="inp time" type="time" id="f-digest_time" data-set="digest_time" value="${esc(s.digest_time)}"></div>`, 'Уведомлением: сколько Двойник ответил сам, где звал тебя, кто ждёт ответа, что ты обещал. Подробно — в разделе «Сводка».')}
+      ${field('auto_learn', 'Дообучать стиль само', sw('auto_learn'), 'Раз в сутки Двойник докачивает новые сообщения из уже выученных чатов — стиль не устаревает. Как кнопка «Докачать новое», только без тебя.')}
     </section>
 
     <section class="sec" id="sec-archive"><h2>Удалённые и изменённые</h2>
@@ -2097,7 +2196,35 @@ const ACT = {
       .finally(() => { if (S.cur === cid) renderDouble(); });
   },
   'summary-close': () => { delete S.sum[S.cur]; renderDouble(); },
+  'remind-menu': (a) => { S.remindOpen = a.dataset.id || null; renderMsgs(); },
+  remind: (a) => {
+    const minutes = a.dataset.m === 'evening' ? minutesTo(19) : a.dataset.m === 'morning' ? minutesTo(10, true) : Number(a.dataset.m);
+    S.remindOpen = null;
+    renderMsgs();
+    run(async () => {
+      const r = await api(`/api/chats/${enc(S.cur)}/remind`, { id: Number(a.dataset.id), minutes });
+      toast(`Напомню ${dueLabel(r.item.due)}`);
+    });
+  },
+  'promise-act': (a) => run(async () => {
+    S.promisesList = await api(`/api/promises/${enc(a.dataset.id)}`, { action: a.dataset.v, minutes: Number(a.dataset.m || 60) });
+    if (S.page === 'digest') loadDigest();
+  }),
+  'digest-day': (a) => { S.digestDay = a.dataset.v; loadDigest(); },
+  'export-chats': () => {
+    if (S.exporting) return;
+    S.exporting = true;
+    $$('[data-act="export-chats"]').forEach((b) => { b.disabled = true; b.innerHTML = '<span class="spin"></span> Выгружаю…'; });
+    run(async () => {
+      const r = await api('/api/export/chats', {});
+      toast(`Готово: ${fmtNum(r.chats)} ${plural(r.chats, 'чат', 'чата', 'чатов')}, ${fmtNum(r.messages)} ${plural(r.messages, 'сообщение', 'сообщения', 'сообщений')}. Файл: ${r.path}`, '', 12000);
+    }).finally(() => {
+      S.exporting = false;
+      $$('[data-act="export-chats"]').forEach((b) => { b.disabled = false; b.innerHTML = `${ICON.download} Выгрузить чаты`; });
+    });
+  },
   'open-chat': (a) => openChat(a.dataset.id),
+  'open-chat-go': (a) => { const id = a.dataset.id; S.cur = id; S.view = null; if (S.page !== 'chats') location.hash = '#chats'; else openChat(id); },
   'close-chat': () => { S.cur = null; S.view = null; renderChatList(); renderChat(); },
   'set-mode': (a) => setChatField('mode', a.dataset.v),
   suggest: () => doSuggest({}),

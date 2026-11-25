@@ -759,3 +759,34 @@ input[type="color"] { width: 44px; height: 30px; border: 1px solid var(--line); 
 :root.streamer .dr-head:hover b, :root.streamer .dr-head:hover span { filter: none; }
 .ctitle-wrap { min-width: 110px; }
 @media (max-width: 1250px) { .chead .tone-sel { width: 112px; } .chead-top .seg.seg-sm button { padding: 4px 8px; } }
+
+/* 1.18 — напоминания, сводка, выгрузка */
+.b { position: relative; }
+.rmbtn { display: none; position: absolute; top: -10px; right: -10px; width: 26px; height: 26px; border-radius: 50%; border: 0; background: var(--panel); box-shadow: var(--shadow); color: var(--muted); cursor: pointer; padding: 0; place-items: center; z-index: 2; }
+.b.out .rmbtn { right: auto; left: -10px; }
+.b:hover .rmbtn, .rmbtn:focus-visible { display: grid; }
+.rmbtn:hover { color: var(--double); }
+.rmbtn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.remind-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 0 0 6px; font-size: 12.5px; color: var(--muted); }
+.remind-opts .chip { padding: 2px 9px; font-size: 12.5px; }
+.remind-opts .linkbtn { margin: 0 0 0 4px; font-size: 12.5px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 16px 0 8px; }
+.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; display: grid; gap: 2px; }
+.tile b { font-size: 26px; font-weight: 600; line-height: 1.1; }
+.tile span { color: var(--muted); font-size: 13px; }
+.tile.green b { color: var(--green); }
+.tile.amber b { color: var(--amber); }
+.tile.red b { color: var(--red); }
+.dg-line { margin: 4px 0 0; font-size: 13px; }
+.plist { display: grid; gap: 8px; }
+.prow { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; }
+.prow.due { border-left: 3px solid var(--amber); }
+.pmain { flex: 1 1 320px; min-width: 0; display: grid; gap: 3px; }
+.ptop { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13.5px; }
+.ptext { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pacts { display: flex; gap: 6px; flex-wrap: wrap; }
+.tag.info { background: var(--double-soft); color: var(--double); }
+.wlist { display: grid; gap: 2px; }
+.wlist .citem { margin: 0; }
+.inp.time { width: 110px; }
+.sec h2 .muted { font-weight: 400; }

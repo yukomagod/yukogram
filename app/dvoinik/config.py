@@ -193,6 +193,13 @@ DEFAULTS: dict = {
     "streamer": False,          # режим стримера: имена и тексты размыты, пока не наведёшь
     "filters": "",              # фильтры: слово или /регулярка/ — с новой строки
     "filters_skip": True,       # на скрытые фильтром сообщения Двойник не отвечает
+    # Обещания, сводка, стиль
+    "promises_on": True,        # замечать обещания («завтра скину») и напоминать
+    "digest_on": True,          # сводка за день — уведомлением
+    "digest_time": "21:00",     # во сколько
+    "digest_last": "",          # за какой день сводка уже была
+    "auto_learn": True,         # раз в сутки докачивать новые сообщения выученных чатов
+    "auto_learn_last": "",      # когда докачивали
 }
 
 SECRET_KEYS = ("anthropic_key", "openai_key", "tg_api_hash")
@@ -329,6 +336,8 @@ class Settings:
                 raise UserError(f"Неверное значение для «{key}»")
             if key in ("ui_accent", "ui_wall_color") and not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
                 raise UserError("Цвет — в виде #3390ec")
+            if key == "digest_time" and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value):
+                raise UserError("Время — в виде 21:00")
             if key == "backup_dir" and value and not os.path.isabs(os.path.expandvars(os.path.expanduser(value))):
                 raise UserError("Для копии нужен полный путь к папке, например D:\\Копии или папка в OneDrive")
             self.data[key] = value

@@ -213,6 +213,10 @@ class Archive:
         with self._lock:
             return self._rows(f"SELECT * FROM msgs WHERE {where} ORDER BY t DESC LIMIT ?", [*args, int(limit)])
 
+    def count_deleted(self, start: float, end: float) -> int:
+        with self._lock:
+            return self._query("SELECT COUNT(*) FROM msgs WHERE deleted>=? AND deleted<?", [int(start), int(end)])[0][0]
+
     def stats(self) -> dict:
         with self._lock:
             total, deleted, edited = self._query(

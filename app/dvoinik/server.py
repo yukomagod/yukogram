@@ -376,6 +376,30 @@ def create_app(engine: Engine, port: int) -> Starlette:
     async def chat_summary(request, body):
         return {"text": await engine.summary(cid(request))}
 
+    async def promises_list(request, body):
+        return engine.promises_list()
+
+    async def promise_action(request, body):
+        try:
+            minutes = int(body.get("minutes") or 60)
+        except (TypeError, ValueError):
+            minutes = 60
+        engine.promise_action(request.path_params["pid"], str(body.get("action") or ""), minutes)
+        return engine.promises_list()
+
+    async def chat_remind(request, body):
+        try:
+            mid, minutes = int(body.get("id")), int(body.get("minutes") or 60)
+        except (TypeError, ValueError):
+            raise UserError("Не понял, про какое сообщение напомнить")
+        return {"item": await engine.remind(cid(request), mid, minutes)}
+
+    async def digest_get(request, body):
+        return await engine.digest(request.query_params.get("day") or None)
+
+    async def export_chats(request, body):
+        return await engine.export_chats()
+
     async def archive_list(request, body):
         q = request.query_params
         return engine.archive_list(q.get("kind") or "all", q.get("q") or "", q.get("chat") or "")
@@ -471,6 +495,11 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/chats/{cid}/translate", chat_translate, P),
         r("/api/chats/{cid}/summary", chat_summary, P),
         r("/api/read_all", read_all, P),
+        r("/api/chats/{cid}/remind", chat_remind, P),
+        r("/api/promises", promises_list),
+        r("/api/promises/{pid}", promise_action, P),
+        r("/api/digest", digest_get),
+        r("/api/export/chats", export_chats, P),
         r("/api/jobs/{jid}/{action}", job_action, P),
         r("/api/style", style_get),
         r("/api/style/upload", style_upload, P),

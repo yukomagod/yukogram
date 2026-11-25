@@ -246,6 +246,78 @@ class AutoReplySafety(EngineCase):
         self.assertEqual(self.engine.live[cid]["job"]["chat_id"], cid)
 
 
+class PromisesDigestExport(EngineCase):
+    """Обещания и напоминания, сводка за день, дообучение стиля, выгрузка чатов."""
+
+    def test_promise_detection(self) -> None:
+        import datetime as dt
+        from dvoinik.promises import detect
+        now = dt.datetime(2026, 11, 25, 15, 0)  # среда
+        cases = {"завтра скину фотки": (26, 10, 0), "позвоню вечером": (25, 19, 0), "ща гляну": (25, 15, 20),
+                 "скину через 15 минут": (25, 15, 15), "в 8 буду": (25, 20, 0), "давай я в пятницу заеду": (27, 10, 0),
+                 "напишу в 10:30": (26, 10, 30), "увидимся завтра в 19": (26, 19, 0)}
+        for text, (day, h, m) in cases.items():
+            d = detect(text, now)
+            self.assertEqual((d.day, d.hour, d.minute), (day, h, m), text)
+        for text in ("буду дома", "скинешь?", "не скину", "ок", "ахах"):
+            self.assertIsNone(detect(text, now), text)
+
+    async def test_outgoing_promise_is_remembered_and_reminded(self) -> None:
+        await self.engine._on_message({"chat_id": self.CHAT, "name": "Макс", "kind": "private"},
+                                      {"id": 990001, "out": True, "t": int(time.time()), "text": "завтра скину фотки"})
+        items = self.engine.promises.open()
+        self.assertEqual([(x["chat"], x["text"], x["by"]) for x in items], [(self.CHAT, "завтра скину фотки", "you")])
+        items[0]["due"] = time.time() - 1  # пора
+        self.drain()
+        await self.engine._remind_tick()
+        notes = [e for e in self.drain() if e["type"] == "notify"]
+        self.assertIn("завтра скину фотки", notes[0]["body"])
+        await self.engine._remind_tick()  # второй раз — тишина
+        self.assertFalse([e for e in self.drain() if e["type"] == "notify"])
+
+    async def test_manual_reminder_on_message(self) -> None:
+        await self.incoming("не забудь про субботу")
+        mid = self.engine.tg._next
+        item = await self.engine.remind(self.CHAT, mid, 60)
+        self.assertEqual((item["kind"], item["text"]), ("reminder", "не забудь про субботу"))
+        with self.assertRaises(config.UserError):
+            await self.engine.remind(self.CHAT, mid, 60)
+        self.engine.promise_action(item["id"], "done")
+        self.assertFalse(self.engine.promises.open())
+
+    async def test_digest_counts_the_day(self) -> None:
+        self.set_chat(mode="auto")
+        await self.incoming("го в доту?")
+        self.assertTrue(await until(lambda: len(self.outs()) == 1))
+        dg = await self.engine.digest()
+        self.assertEqual(dg["auto_sent"], 1)
+        self.engine.settings.update({"digest_time": "00:00", "digest_last": ""})
+        self.drain()
+        await self.engine._remind_tick()
+        notes = [e for e in self.drain() if e["type"] == "notify"]
+        self.assertIn("итоги дня", notes[0]["title"])
+        with self.assertRaises(config.UserError):
+            self.engine.settings.update({"digest_time": "25:99"})
+
+    async def test_auto_learn_once_a_day(self) -> None:
+        await self.engine._auto_learn()
+        self.assertTrue(self.engine.learning["running"] or self.engine.learning.get("done"))
+        self.assertTrue(await until(lambda: not self.engine.learning["running"]))
+        self.assertEqual(self.engine.settings["auto_learn_last"], __import__("datetime").date.today().isoformat())
+        self.engine.learning = None
+        await self.engine._auto_learn()  # сегодня уже было
+        self.assertIsNone(self.engine.learning)
+
+    async def test_export_chats(self) -> None:
+        res = await self.engine.export_chats()
+        path = Path(res["path"])
+        self.assertTrue(str(path).startswith(str(DATA)))  # в демо — не в настоящие «Загрузки»
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+        self.assertIn("_список чатов.txt", names)
+        self.assertEqual(res["chats"], len([n for n in names if not n.startswith("_")]))
+
+
 class LocalPremium(EngineCase):
     """Режим призрака, фильтры, перевод, «что я пропустил»."""
 
