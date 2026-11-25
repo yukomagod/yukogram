@@ -63,6 +63,58 @@ def escalation_words(setting: str) -> list[str]:
     return [w.strip().lower() for w in re.split(r"[,\n;]+", setting or "") if len(w.strip()) >= 2]
 
 
+EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B50\u2764]")
+CONVO_GAP = 6 * 3600  # перерыв дольше — новый разговор
+
+
+def chat_stats(src: dict) -> dict:
+    """Статистика выученной переписки: кто пишет больше, кто начинает, кто быстрее отвечает, когда, эмодзи."""
+    msgs = sorted((m for m in src.get("messages") or [] if m.get("t")), key=lambda m: m["t"])
+    hours_me, hours_them, week = [0] * 24, [0] * 24, [0] * 7
+    months: dict[str, int] = defaultdict(int)
+    emo_me: dict[str, int] = defaultdict(int)
+    emo_them: dict[str, int] = defaultdict(int)
+    starts = {"me": 0, "them": 0}
+    reply = {"me": [], "them": []}
+    days = set()
+    prev = None
+    for m in msgs:
+        d = dt.datetime.fromtimestamp(m["t"])
+        me = bool(m.get("me"))
+        (hours_me if me else hours_them)[d.hour] += 1
+        week[d.weekday()] += 1
+        months[d.strftime("%Y-%m")] += 1
+        days.add(d.date())
+        for e in EMOJI_RE.findall(m.get("text") or "") + ([m["emoji"]] if m.get("emoji") else []):
+            (emo_me if me else emo_them)[e] += 1
+        if prev is None or m["t"] - prev["t"] > CONVO_GAP:
+            starts["me" if me else "them"] += 1
+        elif bool(prev.get("me")) != me:
+            reply["me" if me else "them"].append(m["t"] - prev["t"])
+        prev = m
+
+    def median(xs: list) -> int | None:
+        if not xs:
+            return None
+        xs = sorted(xs)
+        return int(xs[len(xs) // 2])
+
+    mine = sum(hours_me)
+    last12 = sorted(months)[-12:]
+    top = lambda c: [e for e, _ in sorted(c.items(), key=lambda kv: -kv[1])[:8]]  # noqa: E731
+    return {"title": src.get("title") or "чат", "kind": src.get("kind") or "private", "total": len(msgs),
+            "mine": mine, "theirs": len(msgs) - mine,
+            "first": msgs[0]["t"] if msgs else None, "last": msgs[-1]["t"] if msgs else None, "days": len(days),
+            "starts": starts, "reply_me": median(reply["me"]), "reply_them": median(reply["them"]),
+            "hours_me": hours_me, "hours_them": hours_them, "week": week,
+            "months": [[k, months[k]] for k in last12], "emoji_me": top(emo_me), "emoji_them": top(emo_them)}
+
+
+def _first_upper(text: str) -> str:
+    """Первая буква — заглавная, остальное как есть (str.capitalize() делал бы имена строчными)."""
+    return text[:1].upper() + text[1:]
+
+
 def _ours_text(t: str) -> str:
     """Каким Telegram вернёт наше сообщение: у стикера текста нет."""
     return "" if reacts.sticker_emoji(t) is not None else t
@@ -104,6 +156,7 @@ class Bus:
 
     def __init__(self) -> None:
         self.subs: set[asyncio.Queue] = set()
+        self.gate = None  # (событие notify) → можно ли показать; тихие часы
 
     def subscribe(self) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=1000)
@@ -114,6 +167,8 @@ class Bus:
         self.subs.discard(q)
 
     def emit(self, event_type: str, /, **data) -> None:
+        if event_type == "notify" and self.gate is not None and not self.gate(data):
+            return
         event = {**data, "type": event_type, "ts": time.time()}
         for q in list(self.subs):
             try:
@@ -158,6 +213,8 @@ class Engine:
         # Своя копия переписки — чтобы видеть удалённые и изменённые сообщения
         self.archive = Archive()
         self.promises = Promises()  # обещания и напоминания
+        self.bus.gate = self._notify_allowed  # тихие часы
+        self._quiet_missed: list[dict] = []  # что не показали ночью — для «пока ты спал»
         # Распознавание голосовых на этом компьютере — когда Telegram сам не расшифровывает (нет Premium)
         self.stt = stt.Local()
         self._stt_task: asyncio.Task | None = None
@@ -752,6 +809,151 @@ class Engine:
             log.info("Реакция %s не поставилась: %s", emoji, e)
         return ""
 
+    # ------------------------------------------------------------------ уведомления о сообщениях, тихие часы
+
+    def _mode(self, cfg: dict) -> str:
+        """Режим чата сейчас: в тихие часы чаты с подсказками могут работать как «Авто»."""
+        if cfg["mode"] == "suggest" and self.settings["quiet_auto"] and self._quiet_now():
+            return "auto"
+        return cfg["mode"]
+
+    @staticmethod
+    def _minutes(hhmm: str) -> int:
+        h, m = (int(x) for x in str(hhmm).split(":"))
+        return h * 60 + m
+
+    def _quiet_now(self, now: dt.datetime | None = None) -> bool:
+        if not self.settings["quiet_on"]:
+            return False
+        now = now or dt.datetime.now()
+        a, b = self._minutes(self.settings["quiet_from"]), self._minutes(self.settings["quiet_to"])
+        cur = now.hour * 60 + now.minute
+        return (a <= cur < b) if a < b else (cur >= a or cur < b) if a != b else False
+
+    def _notify_allowed(self, data: dict) -> bool:
+        """Тихие часы: показываем только важное (★ и то, что помечено important), остальное — копим до утра."""
+        if not self._quiet_now() or data.get("important"):
+            return True
+        cid = str(data.get("chat_id") or "")
+        if cid and self.chats.get(cid).get("star"):
+            return True
+        self._quiet_missed.append({"chat_id": cid, "title": data.get("title", ""), "t": time.time()})
+        del self._quiet_missed[:-300]
+        return False
+
+    def _msg_notify(self, info: dict, msg: dict) -> None:
+        """Уведомление о новом сообщении: всё, ничего или только важное (★, упоминания, ключевые слова)."""
+        how = self.settings["msg_notify"]
+        if how == "off" or msg.get("filtered"):
+            return
+        cid = info["chat_id"]
+        cfg = self.chats.get(cid)
+        text = msg_text(msg)
+        if how == "smart":
+            words = [w.strip().lower() for w in re.split(r"[,\n;]+", self.settings["notify_words"]) if w.strip()]
+            hit = next((w for w in words if w in text.lower()), "")
+            mention = info.get("kind") == "group" and (info.get("mentioned") or info.get("reply_to_me"))
+            if not (cfg.get("star") or mention or hit):
+                return
+        who = msg.get("who") or ""
+        body = (f"{who}: " if info.get("kind") == "group" and who else "") + (text or "[сообщение]")
+        title = ("★ " if cfg.get("star") else "") + (info.get("name") or "Новое сообщение")
+        self.bus.emit("notify", chat_id=cid, title=title, body=body[:200], level="info", kind="message")
+
+    def _quiet_window(self, now: dt.datetime) -> tuple[dt.datetime, dt.datetime]:
+        """Последние тихие часы, которые уже закончились: (начало, конец)."""
+        a, b = self._minutes(self.settings["quiet_from"]), self._minutes(self.settings["quiet_to"])
+        end = now.replace(hour=b // 60, minute=b % 60, second=0, microsecond=0)
+        if end > now:
+            end -= dt.timedelta(days=1)
+        length = (b - a) % (24 * 60) or 24 * 60
+        return end - dt.timedelta(minutes=length), end
+
+    async def _morning_check(self) -> None:
+        """Тихие часы кончились — «пока ты спал»: что Двойник сделал сам, где звал тебя, кто писал."""
+        if not self.settings["quiet_on"] or self._quiet_now():
+            return
+        now = dt.datetime.now()
+        start, end = self._quiet_window(now)
+        if now - end > dt.timedelta(hours=4) or self.settings["quiet_last_morning"] == end.date().isoformat():
+            return
+        self.settings.update({"quiet_last_morning": end.date().isoformat()})
+        a, b = start.timestamp(), end.timestamp()
+        items = [e for e in self.journal.list(600) if a <= (e.get("t") or 0) < b]
+        auto = sum(1 for e in items if e.get("kind") == "auto_sent")
+        needs = sum(1 for e in items if e.get("kind") == "needs_you")
+        missed = [x for x in self._quiet_missed if a <= x["t"] < b]
+        chats = sorted({x["title"] for x in missed if x.get("title")})
+        self._quiet_missed = [x for x in self._quiet_missed if x["t"] >= b]
+        parts = []
+        if auto:
+            parts.append(f"ответил сам {auto} раз")
+        if needs:
+            parts.append(f"звал тебя {needs} раз")
+        if chats:
+            parts.append(f"писали: {', '.join(chats[:4])}{' и др.' if len(chats) > 4 else ''}")
+        if parts:
+            self.bus.emit("notify", chat_id="", title="Двойник: пока ты спал", body=_first_upper("; ".join(parts)) + ".",
+                          level="info", important=True)
+
+    # ------------------------------------------------------------------ отложенная отправка
+
+    async def schedule_send(self, cid: str, text: str, at: float) -> dict:
+        text = str(text or "").strip()
+        if not text:
+            raise UserError("Пустое сообщение")
+        now = time.time()
+        if at < now + 30:
+            raise UserError("Время отправки — хотя бы через минуту")
+        if at > now + 365 * 86400:
+            raise UserError("Не дальше чем на год вперёд")
+        item = await self.tg.send_scheduled(cid, text[:4000], at)
+        self._log("you_sent", cid, text, f"запланировано на {time.strftime('%d.%m %H:%M', time.localtime(at))}")
+        return item
+
+    async def scheduled(self, cid: str) -> list[dict]:
+        return await self.tg.scheduled(cid)
+
+    async def cancel_scheduled(self, cid: str, mid: int) -> list[dict]:
+        await self.tg.cancel_scheduled(cid, [int(mid)])
+        return await self.tg.scheduled(cid)
+
+    # ------------------------------------------------------------------ статистика переписки
+
+    def stats_overview(self) -> list[dict]:
+        out = []
+        for sid, src in list(self.style.sources.items()):
+            msgs = src.get("messages") or []
+            if not msgs:
+                continue
+            out.append({"id": sid, "title": src.get("title") or "чат", "kind": src.get("kind") or "private",
+                        "peer": src.get("peer") or "", "total": len(msgs), "mine": sum(1 for m in msgs if m.get("me"))})
+        return sorted(out, key=lambda x: -x["total"])[:60]
+
+    def chat_stats(self, sid: str) -> dict:
+        src = self.style.sources.get(sid)
+        if not src:
+            raise UserError("Такой переписки нет среди выученных")
+        return chat_stats(src)
+
+    # ------------------------------------------------------------------ скриншот сообщений
+
+    def save_shot(self, data: bytes) -> str:
+        if not data.startswith(b"\x89PNG") or len(data) > 20_000_000:
+            raise UserError("Не получилось сохранить картинку")
+        folder = DATA_DIR / "exports"
+        if not self.demo and (Path.home() / "Downloads").is_dir():
+            folder = Path.home() / "Downloads"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"Двойник — сообщения {dt.datetime.now():%d.%m.%Y %H-%M-%S}.png"
+        path.write_bytes(data)
+        if os.name == "nt" and not self.demo:
+            try:
+                subprocess.Popen(["explorer", "/select,", str(path)])
+            except OSError:
+                pass
+        return str(path)
+
     def promises_summary(self) -> dict:
         now = time.time()
         items = self.promises.open()
@@ -813,6 +1015,9 @@ class Engine:
 
     async def _remind_tick(self) -> None:
         """Пора напомнить об обещаниях — напоминаем; пора сводке — присылаем."""
+        await self._morning_check()
+        if self._quiet_now():
+            return  # ночью — тишина: напоминания и сводка подождут утра
         due = self.promises.due_now()
         for x in due:
             title = f"Ты обещал — {x['chat_name']}" if x["kind"] == "promise" else f"Напоминание — {x['chat_name']}"
@@ -888,7 +1093,7 @@ class Engine:
             parts.append(f"удалили сообщений: {dg['deleted']}")
         if not parts:
             return
-        self.bus.emit("notify", chat_id="", title="Двойник: итоги дня", body="; ".join(parts).capitalize() + ".",
+        self.bus.emit("notify", chat_id="", title="Двойник: итоги дня", body=_first_upper("; ".join(parts)) + ".",
                       level="info")
 
     async def _auto_learn(self) -> None:
@@ -937,6 +1142,11 @@ class Engine:
         if self.filtered(msg):
             msg["filtered"] = True
         self._archive(cid, [msg], info["name"])
+        if not msg["out"]:
+            try:
+                self._msg_notify(info, msg)
+            except Exception:
+                log.exception("Уведомление о сообщении")
         if msg["out"] and msg.get("media") == "sticker" and msg.get("emoji") and msg.get("id"):
             self._stickers_live[reacts.norm(msg["emoji"])] = (cid, int(msg["id"]), int(msg.get("t") or 0))
         if msg["out"] and self.settings["promises_on"]:
@@ -1114,7 +1324,7 @@ class Engine:
 
     async def _react(self, cid: str) -> None:
         cfg = self.chats.get(cid)
-        mode = cfg["mode"]
+        mode = self._mode(cfg)
         if mode == "auto" and self.tones.get(cfg["tone"]).get("argue"):
             # В споре Двойник сам не отвечает: последнее слово — за тобой
             await self.suggest(cid, note="В споре Двойник не отвечает сам — выбери вариант.", automatic=True)
@@ -1170,7 +1380,7 @@ class Engine:
         нажать паузу или ответить сам — и тогда ничего не уйдёт.
         """
         cfg = self.chats.get(cid)
-        if cfg["mode"] != "auto":
+        if self._mode(cfg) != "auto":
             return "в этом чате выключен режим «Авто»"
         if self.tones.get(cfg["tone"]).get("argue"):
             return "в споре Двойник не отвечает сам"
@@ -1682,7 +1892,7 @@ class Engine:
         info = self.tg.chat_info(cid)
         before = self.chats.get(cid)
         cfg = self.chats.set(cid, mode=changes.get("mode"), tone=changes.get("tone"), note=changes.get("note"),
-                             name=info["name"])
+                             name=info["name"], star=changes.get("star"))
         argue = bool(self.tones.get(cfg["tone"]).get("argue"))
         if cfg["mode"] != "auto" or argue:
             why = "авто выключено для этого чата" if cfg["mode"] != "auto" else "включён спор — в споре Двойник сам не отвечает"
@@ -1724,7 +1934,7 @@ class Engine:
         for it in items:
             cfg = self.chats.get(it["id"])
             lv = self.live.get(it["id"]) or {}
-            out.append({**it, "mode": cfg["mode"], "tone": cfg["tone"],
+            out.append({**it, "mode": cfg["mode"], "tone": cfg["tone"], "star": bool(cfg.get("star")),
                         "flag": ("busy" if lv.get("busy") else "job" if lv.get("job")
                                  else "needs" if (lv.get("suggest") or {}).get("needs_you")
                                  else "suggest" if lv.get("suggest") or lv.get("waiting") else "")})
@@ -1739,7 +1949,7 @@ class Engine:
                 m["filtered"] = True
         cfg = self.chats.get(cid)
         info = self.tg.chat_info(cid)
-        return {"chat": {"id": cid, **info, **{k: cfg[k] for k in ("mode", "tone", "note")}},
+        return {"chat": {"id": cid, **info, **{k: cfg[k] for k in ("mode", "tone", "note", "star")}},
                 "messages": history, "live": self.live_public(cid)}
 
     async def update_settings(self, changes: dict) -> dict:

@@ -379,6 +379,38 @@ def create_app(engine: Engine, port: int) -> Starlette:
     async def chat_summary(request, body):
         return {"text": await engine.summary(cid(request))}
 
+    async def chat_schedule(request, body):
+        try:
+            at = float(body.get("at"))
+        except (TypeError, ValueError):
+            raise UserError("Не понял, когда отправить")
+        return {"item": await engine.schedule_send(cid(request), str(body.get("text") or ""), at),
+                "scheduled": await engine.scheduled(cid(request))}
+
+    async def chat_scheduled(request, body):
+        return {"scheduled": await engine.scheduled(cid(request))}
+
+    async def chat_scheduled_cancel(request, body):
+        try:
+            mid = int(body.get("id"))
+        except (TypeError, ValueError):
+            raise UserError("Не понял, какое сообщение отменить")
+        return {"scheduled": await engine.cancel_scheduled(cid(request), mid)}
+
+    async def stats_list(request, body):
+        return {"chats": engine.stats_overview()}
+
+    async def stats_chat(request, body):
+        return await asyncio.to_thread(engine.chat_stats, request.path_params["sid"])
+
+    async def shot_save(request, body):
+        import base64
+        try:
+            data = base64.b64decode(str(body.get("data") or ""), validate=True)
+        except ValueError:
+            raise UserError("Не получилось прочитать картинку")
+        return {"path": await asyncio.to_thread(engine.save_shot, data)}
+
     async def promises_list(request, body):
         return engine.promises_list()
 
@@ -500,6 +532,12 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/read_all", read_all, P),
         r("/api/chats/{cid}/remind", chat_remind, P),
         r("/api/promises", promises_list),
+        r("/api/chats/{cid}/schedule", chat_schedule, P),
+        r("/api/chats/{cid}/scheduled", chat_scheduled),
+        r("/api/chats/{cid}/scheduled/cancel", chat_scheduled_cancel, P),
+        r("/api/stats", stats_list),
+        r("/api/stats/{sid}", stats_chat),
+        r("/api/shot", shot_save, P),
         r("/api/promises/{pid}", promise_action, P),
         r("/api/digest", digest_get),
         r("/api/export/chats", export_chats, P),

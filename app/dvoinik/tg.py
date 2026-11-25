@@ -637,6 +637,39 @@ class TG:
             out.append(msg_dict(m, who))
         return out
 
+    async def send_scheduled(self, chat_id: str, text: str, when: float) -> dict:
+        """Отложенное сообщение — его отправит сам Telegram в нужное время (даже если компьютер выключен)."""
+        from telethon import errors
+        self._require()
+        peer = await self._peer(chat_id)
+        at = dt.datetime.fromtimestamp(when, tz=dt.timezone.utc)  # без часового пояса Telethon считал бы время UTC
+        try:
+            m = await self._guard(self.client.send_message(peer, text, parse_mode=None, schedule=at))
+        except errors.FloodWaitError as e:
+            raise _flood(e)
+        except errors.RPCError as e:
+            raise UserError(f"Telegram не запланировал сообщение: {e}")
+        return {"id": m.id, "text": text, "t": int(when)}
+
+    async def scheduled(self, chat_id: str) -> list[dict]:
+        """Отложенные сообщения в чате (в Telegram)."""
+        from telethon import functions
+        self._require()
+        peer = await self._peer(chat_id)
+        res = await self._guard(self.client(functions.messages.GetScheduledHistoryRequest(peer=peer, hash=0)))
+        out = []
+        for m in getattr(res, "messages", None) or []:
+            if getattr(m, "date", None):
+                out.append({"id": m.id, "text": getattr(m, "message", "") or "", "t": int(m.date.timestamp())})
+        return sorted(out, key=lambda x: x["t"])
+
+    async def cancel_scheduled(self, chat_id: str, ids: list[int]) -> None:
+        from telethon import functions
+        self._require()
+        peer = await self._peer(chat_id)
+        await self._guard(self.client(functions.messages.DeleteScheduledMessagesRequest(peer=peer,
+                                                                                         id=[int(i) for i in ids])))
+
     async def react(self, chat_id: str, msg_id: int, emoji: str) -> None:
         """Поставить реакцию на сообщение."""
         from telethon import errors, functions, types

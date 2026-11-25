@@ -211,6 +211,20 @@ class DemoTG:
         self.state, self.error, self.me = "need_phone", AUTH_DEAD, None
         self.on_status(self.status())
 
+    async def send_scheduled(self, cid: str, text: str, when: float) -> dict:
+        self._sched = getattr(self, "_sched", {})
+        self._next += 1
+        item = {"id": self._next, "text": text, "t": int(when)}
+        self._sched.setdefault(str(cid), []).append(item)
+        return item
+
+    async def scheduled(self, cid: str) -> list[dict]:
+        return sorted(getattr(self, "_sched", {}).get(str(cid), []), key=lambda x: x["t"])
+
+    async def cancel_scheduled(self, cid: str, ids: list[int]) -> None:
+        s = getattr(self, "_sched", {})
+        s[str(cid)] = [x for x in s.get(str(cid), []) if x["id"] not in set(ids)]
+
     async def react(self, cid: str, msg_id: int, emoji: str) -> None:
         m = next((x for x in self._chats[str(cid)]["msgs"] if x["id"] == int(msg_id)), None)
         if m is None:

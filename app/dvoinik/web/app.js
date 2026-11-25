@@ -28,6 +28,7 @@ const S = {
   drawer: false, typing: {}, skipLogin: false, wallV: 0,
   tr: {}, sum: {}, unfiltered: new Set(), msgHits: null,
   digest: null, digestDay: 'today', promisesList: null, remindOpen: null, exporting: false,
+  shot: null, schedOpen: false, sched: {}, schedShow: false, stats: null, statSel: null, statData: null,
   // Панель «Собеседник»: на широком экране помним, открыта ли она; на узком открываем только по кнопке
   personOpen: store.get('dv-person') !== '0', personTemp: false,
 };
@@ -62,6 +63,10 @@ const ICON = {
   digest: '<svg viewBox="0 0 24 24"><rect x="4" y="4.5" width="16" height="16" rx="3"/><path d="M8 2.5v4M16 2.5v4M4 9.5h16M8.5 14l2 2 4-4.5"/></svg>',
   alarm: '<svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.5"/><path d="M12 9v4.2l2.6 1.6M4.5 4.5l-2 2M19.5 4.5l2 2"/></svg>',
   download: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14"/></svg>',
+  star: '<svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>',
+  camera: '<svg viewBox="0 0 24 24"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.8l1.5-2h4.4l1.5 2h1.8A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.5"/></svg>',
+  clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
+  chart: '<svg viewBox="0 0 24 24"><path d="M4 20V4M4 20h16"/><path d="M8 16v-4M12 16V8M16 16v-6"/></svg>',
   brief: '<svg viewBox="0 0 24 24"><path d="M5 6h14M5 10h14M5 14h9M5 18h6"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M14.5 3.5l6 6-3 1.5-3.5 3.5.5 4-2 1-3.5-3.5L5 20.5 3.5 19l4.5-4L4.5 11.5l1-2 4 .5L13 6.5z"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/><path d="M10 11v5.5M14 11v5.5"/></svg>',
@@ -75,7 +80,7 @@ const LOGO = `<svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
 const PAGES = [
   ['chats', 'Чаты', ICON.chat], ['sandbox', 'Проверка', ICON.check], ['style', 'Мой стиль', ICON.style],
   ['modes', 'Режимы ответа', ICON.modes], ['journal', 'Журнал', ICON.journal], ['deleted', 'Удалённые', ICON.trash],
-  ['digest', 'Сводка', ICON.digest], ['settings', 'Настройки', ICON.gear],
+  ['digest', 'Сводка', ICON.digest], ['stats', 'Статистика', ICON.chart], ['settings', 'Настройки', ICON.gear],
   ['help', 'Справка', ICON.help],
 ];
 const EFFORTS = [
@@ -400,7 +405,7 @@ function renderDrawer() {
   const st = S.state, me = st.tg.me || {};
   const paused = st.settings.paused;
   const fresh = st.settings.seen_version !== st.version;
-  const items = [['digest', 'Сводка и обещания', ICON.digest], ['sandbox', 'Проверка', ICON.check], ['style', 'Мой стиль', ICON.style], ['modes', 'Режимы ответа', ICON.modes],
+  const items = [['digest', 'Сводка и обещания', ICON.digest], ['stats', 'Статистика переписки', ICON.chart], ['sandbox', 'Проверка', ICON.check], ['style', 'Мой стиль', ICON.style], ['modes', 'Режимы ответа', ICON.modes],
     ['journal', 'Журнал', ICON.journal], ['deleted', 'Удалённые', ICON.trash], ['settings', 'Настройки', ICON.gear], ['help', 'Справка', ICON.help]];
   el.innerHTML = `<div class="drawer-back" data-act="drawer"></div>
     <aside class="drawer-panel" aria-label="Меню">
@@ -464,6 +469,7 @@ function renderMain() {
     case 'journal': return renderJournal();
     case 'deleted': return renderDeleted();
     case 'digest': return renderDigest();
+    case 'stats': return renderStats();
     case 'settings': return renderSettings();
     case 'help': return renderHelp();
     default: return renderChatsPage();
@@ -530,7 +536,7 @@ function renderChatList() {
       : `${c.last_out ? '<span class="you">Ты: </span>' : ''}${esc(c.last || '')}`;
     return `<div class="citem ${S.cur === c.id ? 'on' : ''}" data-act="open-chat" data-id="${esc(c.id)}" role="button" tabindex="0">
       ${avatar(c.name, c.id, c.mode)}
-      <div class="cbody"><div class="cline"><span class="cname">${c.kind === 'group' ? `<span class="gicon">${ICON.group}</span>` : ''}${esc(c.name)}</span><span class="ctime">${listTime(c.t)}</span></div>
+      <div class="cbody"><div class="cline"><span class="cname">${c.kind === 'group' ? `<span class="gicon">${ICON.group}</span>` : ''}${esc(c.name)}${c.star ? '<span class="cstar" title="Важный чат">★</span>' : ''}</span><span class="ctime">${listTime(c.t)}</span></div>
       <div class="cline"><span class="clast">${last}</span><span class="cflags">${flag}${unread}</span></div></div>
     </div>`;
   }).join('') + (q.length >= 3 ? `<div class="hits" id="msg-hits">${hitsHtml()}</div>` : '');
@@ -587,9 +593,12 @@ async function openChat(id) {
     S.view = v;
     if (!S.person || S.person.key !== id) S.person = null;
     S.personTemp = false;
+    S.shot = null;
+    S.schedOpen = false;
     renderChat();
     $('#compose')?.focus();
     loadPerson(id, personShown());
+    loadScheduled(id);
   } catch (e) {
     toast(e.message, 'err');
     if (S.cur === id) { S.cur = null; renderChat(); }
@@ -635,8 +644,10 @@ function renderChat() {
     </div>
     <div class="msgs wall" id="msgs" aria-live="polite"></div>
     <div class="composer">
+      <div class="cbar" id="cbar"></div>
       <div class="composer-main">
         <textarea id="compose" rows="1" aria-label="Сообщение или смысл ответа" placeholder="${S.state.settings.ui_enter === 'send' ? 'Сообщение' : 'Сообщение — или смысл ответа для Двойника'}"></textarea>
+        <button class="cbtn" data-act="sched-open" title="Отправить позже: сообщение уйдёт в нужное время — его отправит сам Telegram" aria-label="Отправить позже">${ICON.clock}</button>
         <button class="cbtn dbl" data-act="suggest-hint" title="Двойник предложит ответ твоими словами${S.state.settings.ui_enter === 'send' ? ' (Ctrl+Enter)' : ' (Enter)'}" aria-label="Предложить ответ">${ICON.spark}</button>
         <button class="cbtn send" data-act="send-raw" title="Отправить как есть${S.state.settings.ui_enter === 'send' ? ' (Enter)' : ' (Ctrl+Enter)'}" aria-label="Отправить как есть">${ICON.send}</button>
       </div>
@@ -666,6 +677,7 @@ function renderChat() {
   renderChatHead();
   renderMsgs();
   renderPerson();
+  renderCbar();
 }
 
 // Группа: кому отвечать. Участники — по последним сообщениям; выбранный человек тот же, что и в личке.
@@ -726,6 +738,8 @@ function renderChatHead() {
       <span class="spacer"></span>
       <div class="seg seg-sm" role="group" aria-label="Что делает Двойник в этом чате" title="${esc(modeHint(c.mode, c.tone))}">${MODES.map((m) => `<button data-act="set-mode" data-v="${m.id}" aria-pressed="${c.mode === m.id}" class="${c.mode === m.id ? 'on ' + m.id : ''}">${m.name}</button>`).join('')}</div>
       <select class="inp tone-sel" id="tone-sel" aria-label="Режим ответа в этом чате">${S.state.tones.map((t) => `<option value="${esc(t.id)}" ${t.id === c.tone ? 'selected' : ''}>${esc(t.emoji)} ${esc(t.name)}</option>`).join('')}</select>
+      <button class="iconbtn starbtn ${c.star ? 'on' : ''}" data-act="star" title="${c.star ? 'Важный чат: уведомления о сообщениях всегда, даже в тихие часы. Нажми, чтобы снять' : 'Сделать важным: уведомления о сообщениях всегда, даже в тихие часы'}" aria-label="Важный чат">${ICON.star}</button>
+      <button class="iconbtn" data-act="shot" title="Скриншот сообщений: выбери сообщения и сохрани картинку" aria-label="Скриншот">${ICON.camera}</button>
       <button class="iconbtn" data-act="summary" title="Что я пропустил: Claude коротко перескажет последние сообщения" aria-label="Кратко">${ICON.brief}</button>
       ${S.state.settings.ghost ? `<button class="iconbtn" data-act="mark-read" title="Отметить прочитанным (в режиме призрака Двойник сам не отмечает)" aria-label="Прочитать">${ICON.eye}</button>` : ''}
       <button class="iconbtn pbtn" id="pbtn" data-act="person-toggle" aria-controls="person" aria-expanded="false"
@@ -838,6 +852,8 @@ function renderMsgs() {
   S.lastDay = '';
   const body = S.view.messages.map((m) => msgHtml(m)).join('') || '<div class="day">Сообщений пока нет</div>';
   el.innerHTML = body + '<div class="double" id="double"></div>';
+  el.classList.toggle('shotmode', !!S.shot);
+  if (S.shot) $$('#msgs .b[data-mid]').forEach((b) => b.classList.toggle('sel', S.shot.has(b.dataset.mid)));
   renderDouble();
   renderReplyTo();
   el.scrollTop = el.scrollHeight;
@@ -1110,9 +1126,9 @@ async function setChatField(field, value) {
   const cid = S.cur;
   const r = await run(() => api(`/api/chats/${enc(cid)}/config`, { [field]: value }));
   if (!r || !S.view || S.cur !== cid) return;
-  Object.assign(S.view.chat, { mode: r.chat.mode, tone: r.chat.tone, note: r.chat.note });
+  Object.assign(S.view.chat, { mode: r.chat.mode, tone: r.chat.tone, note: r.chat.note, star: !!r.chat.star });
   const c = S.chats.find((x) => x.id === cid);
-  if (c) { c.mode = r.chat.mode; c.tone = r.chat.tone; }
+  if (c) { c.mode = r.chat.mode; c.tone = r.chat.tone; c.star = !!r.chat.star; }
   renderChatHead();
   renderChatList();
   if (field === 'note') flashSaved();
@@ -1184,7 +1200,7 @@ function renderPerson() {
   const ae = document.activeElement;
   const typing = ae && ae.id === 'person-card' && el.contains(ae) ? { a: ae.selectionStart, b: ae.selectionEnd, top: ae.scrollTop } : null;
   const c = S.view.chat, P = S.person;
-  const head = `<div class="person-head">${avatar(c.name)}<div class="ph-name"><b>${esc(c.name)}</b><span>${c.kind === 'group' ? 'группа' : 'личная переписка'}</span></div>
+  const head = `<div class="person-head">${avatar(c.name, c.id)}<div class="ph-name"><b>${esc(c.name)}</b><span>${c.kind === 'group' ? 'группа' : 'личная переписка'} · <span class="pid" title="ID в Telegram">ID ${esc(c.id)}</span></span></div>
     <button class="btn small iconbtn" data-act="person-close" aria-label="Закрыть панель «Собеседник»">${ICON.close}</button></div>`;
   if (!P || P.key !== S.cur || P.loading) { el.innerHTML = head + '<div class="person-body"><p class="hint"><span class="spin"></span> Смотрю переписку…</p></div>'; return; }
   if (P.error) { el.innerHTML = head + `<div class="person-body"><p class="err">${esc(P.error)}</p><div class="actions"><button class="btn small" data-act="person-retry">Ещё раз</button></div></div>`; return; }
@@ -1591,6 +1607,239 @@ function renderJournalList() {
   }).join('');
 }
 
+// ------------------------------------------------------------------ полоса над полем ввода
+
+async function loadScheduled(cid) {
+  try { S.sched[cid] = (await api(`/api/chats/${enc(cid)}/scheduled`)).scheduled; } catch (e) { S.sched[cid] = []; }
+  if (S.cur === cid) renderCbar();
+}
+
+function renderCbar() {
+  const el = $('#cbar');
+  if (!el || !S.view) return;
+  if (S.shot) {
+    const n = S.shot.size;
+    el.innerHTML = `<div class="cbar-row shotbar">${ICON.camera}<span>${n ? `Выбрано: ${n}` : 'Выбери сообщения щелчком'}</span><span class="spacer"></span>
+      <button class="btn small" data-act="shot-copy" ${n ? '' : 'disabled'}>Скопировать</button>
+      <button class="btn small primary" data-act="shot-save" ${n ? '' : 'disabled'}>Сохранить картинку</button>
+      <button class="btn small ghost" data-act="shot">Отмена</button></div>`;
+    return;
+  }
+  let h = '';
+  if (S.schedOpen) {
+    h += `<div class="cbar-row sched">${ICON.clock}<span>Отправить позже — текст из поля:</span>
+      <button class="chip" data-act="sched-at" data-v="60">через час</button>
+      <button class="chip" data-act="sched-at" data-v="evening">вечером в 19:00</button>
+      <button class="chip" data-act="sched-at" data-v="morning">завтра в 9:00</button>
+      <input class="inp" type="datetime-local" id="sched-dt"><button class="btn small primary" data-act="sched-at" data-v="custom">Запланировать</button>
+      <button class="btn small ghost" data-act="sched-open">Отмена</button></div>`;
+  }
+  const list = S.sched[S.cur] || [];
+  if (list.length) {
+    h += `<div class="cbar-row"><button class="linkbtn" data-act="sched-toggle">${ICON.clock} Запланировано: ${list.length} ${S.schedShow ? '— скрыть' : '— показать'}</button></div>`;
+    if (S.schedShow) {
+      h += list.map((x) => `<div class="cbar-row schedrow"><b>${esc(fullTime(x.t))}</b><span class="stext">${esc(x.text)}</span><button class="btn small ghost" data-act="sched-cancel" data-id="${esc(x.id)}">Отменить</button></div>`).join('');
+    }
+  }
+  el.innerHTML = h;
+}
+
+function scheduleSend(kind) {
+  const ta = $('#compose');
+  const text = (ta?.value || '').trim();
+  if (!text) { toast('Сначала напиши сообщение в поле', 'err'); return; }
+  const now = new Date();
+  let at;
+  if (kind === 'evening') { at = new Date(now); at.setHours(19, 0, 0, 0); if (at <= now) at.setDate(at.getDate() + 1); }
+  else if (kind === 'morning') { at = new Date(now); at.setDate(at.getDate() + 1); at.setHours(9, 0, 0, 0); }
+  else if (kind === 'custom') { const v = $('#sched-dt')?.value; if (!v) { toast('Выбери дату и время', 'err'); return; } at = new Date(v); }
+  else at = new Date(now.getTime() + Number(kind) * 60000);
+  const cid = S.cur;
+  run(async () => {
+    const r = await api(`/api/chats/${enc(cid)}/schedule`, { text, at: at.getTime() / 1000 });
+    S.sched[cid] = r.scheduled;
+    if (ta) { ta.value = ''; autoGrow(ta); }
+    S.schedOpen = false;
+    renderCbar();
+    toast(`Уйдёт ${dueLabel(at.getTime() / 1000)} — отправит сам Telegram`);
+  });
+}
+
+// ------------------------------------------------------------------ скриншот сообщений
+
+function wrapText(ctx, text, max) {
+  const out = [];
+  for (const para of String(text).split('\n')) {
+    let line = '';
+    for (const word of para.split(/(\s+)/)) {
+      const test = line + word;
+      if (ctx.measureText(test).width <= max || !line.trim()) {
+        if (ctx.measureText(test).width > max) {  // одно слово длиннее строки — режем по буквам
+          for (const ch of Array.from(word)) {
+            if (ctx.measureText(line + ch).width > max && line) { out.push(line); line = ''; }
+            line += ch;
+          }
+        } else line = test;
+      } else { out.push(line.trimEnd()); line = word.trimStart(); }
+    }
+    out.push(line.trimEnd());
+  }
+  return out.length ? out : [''];
+}
+
+function shotCanvas() {
+  const msgs = S.view.messages.filter((m) => S.shot.has(String(m.id)));
+  const root = getComputedStyle(document.documentElement);
+  const fam = getComputedStyle(document.body).fontFamily;
+  const FS = parseInt(root.getPropertyValue('--fs'), 10) || 15, LH = Math.round(FS * 1.38);
+  const R = parseInt(root.getPropertyValue('--br'), 10) || 16, W = 640, PAD = 18, MAXW = 440, SC = 2;
+  const cv = document.createElement('canvas'), ctx = cv.getContext('2d');
+  const font = `${FS}px ${fam}`, small = `11px ${fam}`, bold = `600 13px ${fam}`;
+  const muted = root.getPropertyValue('--muted').trim() || '#888';
+  ctx.font = font;
+  const items = msgs.map((m) => {
+    const el = document.querySelector(`#msgs .b[data-mid="${CSS.escape(String(m.id))}"]`);
+    const st = el ? getComputedStyle(el) : null;
+    const img = el ? el.querySelector('img[data-photo]') : null;
+    const imgOk = img && img.complete && img.naturalWidth ? img : null;
+    const sticker = m.media === 'sticker' && imgOk;
+    const text = m.text || (m.media && !imgOk ? mediaLabel(m.media, m.emoji) : '');
+    ctx.font = font;
+    const lines = text ? wrapText(ctx, text, MAXW - 24) : [];
+    const name = !m.out && S.view.chat.kind === 'group' ? (m.who || '') : '';
+    const iw = imgOk ? Math.min(sticker ? 150 : 280, imgOk.naturalWidth) : 0;
+    const ih = imgOk ? Math.round(imgOk.naturalHeight * iw / imgOk.naturalWidth) : 0;
+    ctx.font = font;
+    const tw = Math.max(0, ...lines.map((l) => ctx.measureText(l).width));
+    const w = sticker ? iw : Math.min(MAXW, Math.max(tw + 24, iw + 24, name ? 110 : 0, 72));
+    const h = sticker ? ih + 18 : (name ? 18 : 0) + (ih ? ih + 6 : 0) + lines.length * LH + 26;
+    return { m, st, lines, name, img: imgOk, iw, ih, w, h, sticker };
+  });
+  const H = PAD * 2 + items.reduce((s, it) => s + it.h + 6, 0) + 14;
+  cv.width = W * SC; cv.height = H * SC;
+  ctx.scale(SC, SC);
+  const box = $('#msgs');
+  let bg = box ? getComputedStyle(box).backgroundColor : '';
+  if (!bg || bg === 'rgba(0, 0, 0, 0)') bg = root.getPropertyValue('--bg').trim() || '#eceef3';
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+  ctx.textBaseline = 'top';
+  let y = PAD;
+  for (const it of items) {
+    const x = it.m.out ? W - PAD - it.w : PAD;
+    if (it.sticker) {
+      ctx.drawImage(it.img, x, y, it.iw, it.ih);
+      ctx.font = small; ctx.fillStyle = muted;
+      const t = tfmt(it.m.t);
+      ctx.fillText(t, x + it.w - ctx.measureText(t).width, y + it.ih + 3);
+      y += it.h + 6;
+      continue;
+    }
+    const fill = it.st && it.st.backgroundColor !== 'rgba(0, 0, 0, 0)' ? it.st.backgroundColor : '#ffffff';
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, it.w, it.h, R); else ctx.rect(x, y, it.w, it.h);
+    ctx.fill();
+    let ty = y + 8;
+    if (it.name) { ctx.font = bold; ctx.fillStyle = nameColor(it.m.sid || it.m.who); ctx.fillText(it.name, x + 12, ty); ty += 18; }
+    if (it.img) { ctx.drawImage(it.img, x + 12, ty, it.iw, it.ih); ty += it.ih + 6; }
+    ctx.font = font; ctx.fillStyle = it.st ? it.st.color : '#141821';
+    for (const l of it.lines) { ctx.fillText(l, x + 12, ty); ty += LH; }
+    ctx.font = small; ctx.fillStyle = muted;
+    const t = tfmt(it.m.t);
+    ctx.fillText(t, x + it.w - 12 - ctx.measureText(t).width, y + it.h - 17);
+    y += it.h + 6;
+  }
+  ctx.font = small; ctx.fillStyle = muted;
+  ctx.fillText(`${S.view.chat.name} · Двойник`, PAD, H - PAD + 2);
+  return cv;
+}
+
+function makeShot(how) {
+  if (!S.shot || !S.shot.size) return;
+  let cv;
+  try { cv = shotCanvas(); } catch (e) { toast('Не получилось нарисовать картинку: ' + e.message, 'err'); return; }
+  cv.toBlob((blob) => {
+    if (!blob) { toast('Не получилось нарисовать картинку', 'err'); return; }
+    if (how === 'copy') {
+      navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+        .then(() => toast('Картинка скопирована — вставь её куда нужно (Ctrl+V)'))
+        .catch(() => toast('Скопировать не вышло — сохрани картинкой', 'err'));
+      return;
+    }
+    const r = new FileReader();
+    r.onload = () => run(async () => {
+      const res = await api('/api/shot', { data: String(r.result).split(',')[1] || '' });
+      toast(`Сохранено: ${res.path}`, '', 9000);
+      ACT.shot();
+    });
+    r.readAsDataURL(blob);
+  }, 'image/png');
+}
+
+// ------------------------------------------------------------------ статистика переписки
+
+const fmtDur = (s) => (s == null ? '—' : s < 60 ? `${s} сек` : s < 3600 ? `${Math.round(s / 60)} мин` : `${Math.floor(s / 3600)} ч ${Math.round((s % 3600) / 60)} мин`);
+
+function renderStats() {
+  $('#main').innerHTML = `<div class="page"><div class="page-in wide">
+    <h1 class="ptitle">Статистика переписки</h1>
+    <p class="psub">По выученным перепискам: кто кому чаще пишет, кто начинает разговор, кто быстрее отвечает, в какие часы и какие эмодзи любит.</p>
+    <div class="stats-grid"><div class="st-list" id="st-list"><div class="loading"><span class="spin"></span> Считаю…</div></div><div id="st-detail"></div></div>
+  </div></div>`;
+  loadStats();
+}
+
+async function loadStats() {
+  try { S.stats = (await api('/api/stats')).chats; } catch (e) { toast(e.message, 'err'); S.stats = []; }
+  const el = $('#st-list');
+  if (!el) return;
+  if (!S.stats.length) { el.innerHTML = '<div class="empty-list">Пока нечего считать — выучи стиль по перепискам (раздел «Мой стиль»).</div>'; return; }
+  const max = S.stats[0].total || 1;
+  el.innerHTML = S.stats.map((c) => `<button class="st-item ${S.statSel === c.id ? 'on' : ''}" data-act="stat-pick" data-id="${esc(c.id)}">
+      ${avatar(c.title, c.peer)}<span class="st-name">${esc(c.title)}<i style="width:${Math.max(3, Math.round(c.total / max * 100))}%"></i></span><b>${fmtNum(c.total)}</b></button>`).join('');
+  if (!S.statSel) { S.statSel = S.stats[0].id; }
+  loadStatDetail();
+}
+
+async function loadStatDetail() {
+  $$('#st-list .st-item').forEach((b) => b.classList.toggle('on', b.dataset.id === S.statSel));
+  const el = $('#st-detail');
+  if (!el || !S.statSel) return;
+  el.innerHTML = '<div class="loading"><span class="spin"></span> Считаю…</div>';
+  let d;
+  try { d = await api(`/api/stats/${enc(S.statSel)}`); } catch (e) { el.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const pct = d.total ? Math.round(d.mine / d.total * 100) : 0;
+  const bars = (arr, labels, cls = '') => {
+    const mx = Math.max(1, ...arr.map((v) => (Array.isArray(v) ? v[0] + v[1] : v)));
+    return `<div class="bars ${cls}">${arr.map((v, i) => {
+      const [a, b] = Array.isArray(v) ? v : [v, 0];
+      return `<div class="bar" title="${esc(labels[i])}: ${a + b}"><i class="b2" style="height:${(b / mx) * 100}%"></i><i class="b1" style="height:${(a / mx) * 100}%"></i><span>${esc(labels[i])}</span></div>`;
+    }).join('')}</div>`;
+  };
+  const hours = d.hours_me.map((v, i) => [v, d.hours_them[i]]);
+  const hl = Array.from({ length: 24 }, (_, i) => (i % 3 === 0 ? String(i) : ''));
+  const wd = ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'];
+  const ml = d.months.map(([k]) => k.slice(5) + '.' + k.slice(2, 4));
+  const startsWho = d.starts.me === d.starts.them ? 'поровну' : d.starts.me > d.starts.them ? 'чаще ты' : 'чаще собеседник';
+  el.innerHTML = `<h2 class="st-title">${esc(d.title)}</h2>
+    <p class="muted">${d.first ? `с ${esc(new Date(d.first * 1000).toLocaleDateString('ru-RU'))} по ${esc(new Date(d.last * 1000).toLocaleDateString('ru-RU'))} · ` : ''}${fmtNum(d.days)} ${plural(d.days, 'день', 'дня', 'дней')} переписки</p>
+    <div class="tiles">
+      <div class="tile"><b>${fmtNum(d.total)}</b><span>сообщений</span></div>
+      <div class="tile green"><b>${pct}%</b><span>твоих (${fmtNum(d.mine)})</span></div>
+      <div class="tile"><b>${fmtNum(d.starts.me)} / ${fmtNum(d.starts.them)}</b><span>начинает разговор: ${startsWho}</span></div>
+      <div class="tile amber"><b>${fmtDur(d.reply_me)}</b><span>ты отвечаешь (обычно)</span></div>
+      <div class="tile"><b>${fmtDur(d.reply_them)}</b><span>${d.kind === 'group' ? 'отвечают тебе' : 'отвечают тебе'}</span></div>
+    </div>
+    <section class="sec"><h2>По часам <span class="legend"><i class="l1"></i>ты <i class="l2"></i>${d.kind === 'group' ? 'остальные' : 'собеседник'}</span></h2>${bars(hours, hl)}</section>
+    <section class="sec"><h2>По дням недели</h2>${bars(d.week, wd, 'wide')}</section>
+    ${d.months.length > 1 ? `<section class="sec"><h2>По месяцам</h2>${bars(d.months.map(([, v]) => v), ml, 'wide')}</section>` : ''}
+    <section class="sec"><h2>Любимые эмодзи</h2>
+      <p><span class="muted">Ты:</span> <span class="emo">${d.emoji_me.join(' ') || '—'}</span></p>
+      <p><span class="muted">${d.kind === 'group' ? 'Остальные' : 'Собеседник'}:</span> <span class="emo">${d.emoji_them.join(' ') || '—'}</span></p>
+    </section>`;
+}
+
 // ------------------------------------------------------------------ сводка и обещания
 
 const REMIND = [['60', 'через час'], ['180', 'через 3 часа'], ['evening', 'вечером'], ['morning', 'завтра утром']];
@@ -1927,7 +2176,14 @@ function renderSettings() {
       ${field('ui_media', 'Картинки в чате', sw('ui_media'), 'Фото, стикеры и обложки видео, гифок и кружков — прямо в переписке, как в Telegram. Если выключить — пометки вроде «[стикер 😂]».')}
     </section>
 
-    <section class="sec" id="sec-view"><h2>Уведомления</h2>
+    <section class="sec" id="sec-notify"><h2>Уведомления о сообщениях</h2>
+      ${field('msg_notify', 'О новых сообщениях', `<div class="seg">${[['smart', 'Только важные'], ['all', 'Обо всех'], ['off', 'Не уведомлять']].map(([v, n]) => `<button class="${s.msg_notify === v ? 'on' : ''}" data-act="set-ui" data-k="msg_notify" data-v="${v}">${n}</button>`).join('')}</div>`, 'Важные: чаты со звёздочкой ★ (в заголовке чата), упоминания и ответы тебе в группах и сообщения с ключевыми словами. В чатах, где работает Двойник, он и так зовёт тебя сам.')}
+      ${field('notify_words', 'Ключевые слова', txt('notify_words', 'например: срочно, созвон, деньги'), 'Через запятую. Сообщение с таким словом — всегда уведомление.')}
+      ${field('quiet_on', 'Тихие часы', `<div class="pair">${sw('quiet_on')}<span class="muted">с</span><input class="inp time" type="time" id="f-quiet_from" data-set="quiet_from" value="${esc(s.quiet_from)}"><span class="muted">до</span><input class="inp time" type="time" id="f-quiet_to" data-set="quiet_to" value="${esc(s.quiet_to)}"></div>`, 'Ночью уведомления молчат — кроме чатов со звёздочкой. Напоминания об обещаниях ждут утра, а утром — «пока ты спал»: что Двойник сделал сам и кто писал.')}
+      ${field('quiet_auto', 'Ночью отвечать самому', sw('quiet_auto'), 'В тихие часы чаты с режимом «Подсказки» работают как «Авто»: Двойник отвечает сам, со всеми обычными проверками. Утром всё снова как было.')}
+    </section>
+
+    <section class="sec" id="sec-view"><h2>Уведомления на рабочем столе</h2>
       ${NATIVE()
         ? field('notify', 'Уведомления на рабочем столе', sw('notify'), 'Когда Двойник предложил варианты или зовёт тебя, а его окно закрыто или свёрнуто. Уведомление приходит от значка у часов, щелчок по нему открывает нужный чат.')
         : field('notify', 'Уведомления на рабочем столе', `<div class="pair">${sw('notify')}<button class="btn small" data-act="notify-perm" id="perm-btn">${permText()}</button></div>`, 'Когда Двойник предложил варианты или зовёт тебя. Вкладка с Двойником должна быть открыта.')}
@@ -2225,6 +2481,25 @@ const ACT = {
       .finally(() => { if (S.cur === cid) renderDouble(); });
   },
   'summary-close': () => { delete S.sum[S.cur]; renderDouble(); },
+  star: () => setChatField('star', !S.view?.chat?.star).then(() => { if (S.view) renderChatHead(); }),
+  shot: () => {
+    S.shot = S.shot ? null : new Set();
+    $('#msgs')?.classList.toggle('shotmode', !!S.shot);
+    $$('#msgs .b.sel').forEach((b) => b.classList.remove('sel'));
+    if (S.shot) toast('Щёлкай по сообщениям, которые попадут на картинку');
+    renderCbar();
+  },
+  'shot-save': () => makeShot('save'),
+  'shot-copy': () => makeShot('copy'),
+  'sched-open': () => { S.schedOpen = !S.schedOpen; renderCbar(); },
+  'sched-toggle': () => { S.schedShow = !S.schedShow; renderCbar(); },
+  'sched-at': (a) => scheduleSend(a.dataset.v),
+  'sched-cancel': (a) => run(async () => {
+    const r = await api(`/api/chats/${enc(S.cur)}/scheduled/cancel`, { id: Number(a.dataset.id) });
+    S.sched[S.cur] = r.scheduled;
+    renderCbar();
+  }, 'Отменено'),
+  'stat-pick': (a) => { S.statSel = a.dataset.id; loadStatDetail(); },
   'remind-menu': (a) => { S.remindOpen = a.dataset.id || null; renderMsgs(); },
   remind: (a) => {
     const minutes = a.dataset.m === 'evening' ? minutesTo(19) : a.dataset.m === 'morning' ? minutesTo(10, true) : Number(a.dataset.m);
@@ -2489,6 +2764,16 @@ const ACT = {
 };
 
 document.addEventListener('click', (e) => {
+  if (S.shot) {  // скриншот: щелчок по сообщению — выбрать / снять
+    const b = e.target.closest('#msgs .b[data-mid]');
+    if (b && !e.target.closest('button, a, textarea, input')) {
+      const id = b.dataset.mid;
+      if (S.shot.has(id)) S.shot.delete(id); else S.shot.add(id);
+      b.classList.toggle('sel', S.shot.has(id));
+      renderCbar();
+      return;
+    }
+  }
   const link = e.target.closest('a[href]');
   if (link && NATIVE() && typeof window.dvOpen === 'function' && /^https?:/i.test(link.href)
       && new URL(link.href).origin !== location.origin) {

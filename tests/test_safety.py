@@ -246,6 +246,108 @@ class AutoReplySafety(EngineCase):
         self.assertEqual(self.engine.live[cid]["job"]["chat_id"], cid)
 
 
+class NotifyQuietScheduleStats(EngineCase):
+    """Уведомления о сообщениях, тихие часы, отложенная отправка, статистика, скриншот."""
+
+    def notify_events(self) -> list[dict]:
+        return [e for e in self.drain() if e["type"] == "notify"]
+
+    def quiet_now(self, on: bool = True) -> None:
+        import datetime as dt
+        now = dt.datetime.now()
+        a = (now - dt.timedelta(minutes=30)).strftime("%H:%M")
+        b = (now + dt.timedelta(minutes=30)).strftime("%H:%M")
+        self.engine.settings.update({"quiet_on": on, "quiet_from": a, "quiet_to": b})
+
+    async def test_smart_notify_only_important(self) -> None:
+        self.drain()
+        await self.incoming("привет")  # обычный чат — тишина
+        self.assertEqual(self.notify_events(), [])
+        self.engine.chat_config(self.CHAT, {"star": True})
+        await self.incoming("ты тут?")
+        n = self.notify_events()
+        self.assertEqual(len(n), 1)
+        self.assertIn("ты тут?", n[0]["body"])
+        self.engine.chat_config(self.CHAT, {"star": False})
+        self.engine.settings.update({"notify_words": "срочно, созвон"})
+        await self.incoming("срочно набери")
+        self.assertEqual(len(self.notify_events()), 1)
+        self.engine.settings.update({"msg_notify": "off"})
+        await self.incoming("срочно!!!")
+        self.assertEqual(self.notify_events(), [])
+
+    async def test_quiet_hours_hold_notifications_but_not_starred(self) -> None:
+        self.engine.settings.update({"msg_notify": "all"})
+        self.quiet_now()
+        self.drain()
+        await self.incoming("спишь?")
+        self.assertEqual(self.notify_events(), [])
+        self.assertEqual(len(self.engine._quiet_missed), 1)
+        self.engine.chat_config(self.CHAT, {"star": True})
+        await self.incoming("очень надо")
+        self.assertEqual(len(self.notify_events()), 1)
+
+    async def test_quiet_auto_answers_suggest_chats(self) -> None:
+        self.set_chat(mode="suggest")
+        self.engine.settings.update({"quiet_auto": True})
+        self.quiet_now()
+        await self.incoming("го в доту?")
+        self.assertTrue(await until(lambda: len(self.outs()) == 1))
+        self.quiet_now(on=False)  # днём — снова подсказки, сам не отвечает
+        await self.incoming("а завтра?")
+        await asyncio.sleep(0.3)
+        self.assertEqual(len(self.outs()), 1)
+
+    async def test_morning_summary(self) -> None:
+        import datetime as dt
+        now = dt.datetime.now()
+        self.engine.settings.update({"quiet_on": True, "quiet_from": (now - dt.timedelta(hours=2)).strftime("%H:%M"),
+                                     "quiet_to": (now - dt.timedelta(minutes=1)).strftime("%H:%M")})
+        self.engine._quiet_missed.append({"chat_id": "1", "title": "Аня", "t": time.time() - 600})
+        self.drain()
+        await self.engine._morning_check()
+        n = self.notify_events()
+        self.assertEqual(n[0]["title"], "Двойник: пока ты спал")
+        self.assertIn("Аня", n[0]["body"])
+        await self.engine._morning_check()  # второй раз — нет
+        self.assertEqual(self.notify_events(), [])
+
+    async def test_schedule_send(self) -> None:
+        at = time.time() + 3600
+        await self.engine.schedule_send(self.CHAT, "с днюхой!", at)
+        items = await self.engine.scheduled(self.CHAT)
+        self.assertEqual([(x["text"], x["t"]) for x in items], [("с днюхой!", int(at))])
+        left = await self.engine.cancel_scheduled(self.CHAT, items[0]["id"])
+        self.assertEqual(left, [])
+        with self.assertRaises(config.UserError):
+            await self.engine.schedule_send(self.CHAT, "вчера", time.time() - 10)
+
+    def test_chat_stats(self) -> None:
+        from dvoinik.engine import chat_stats
+        t0 = 1_790_000_000
+        src = {"title": "Аня", "kind": "private", "messages": [
+            {"t": t0, "me": False, "text": "привет 😂"},
+            {"t": t0 + 120, "me": True, "text": "о, привет"},
+            {"t": t0 + 180, "me": False, "text": "как ты"},
+            {"t": t0 + 40000, "me": True, "text": "я тут 👍"}]}  # через 11 часов — новый разговор
+        s = chat_stats(src)
+        self.assertEqual((s["total"], s["mine"]), (4, 2))
+        self.assertEqual(s["starts"], {"me": 1, "them": 1})
+        self.assertEqual((s["reply_me"], s["reply_them"]), (120, 60))
+        self.assertEqual((s["emoji_me"], s["emoji_them"]), (["👍"], ["😂"]))
+        self.assertEqual(sum(s["hours_me"]) + sum(s["hours_them"]), 4)
+
+    async def test_stats_from_learned_and_shot(self) -> None:
+        chats = self.engine.stats_overview()
+        self.assertTrue(chats)
+        d = self.engine.chat_stats(chats[0]["id"])
+        self.assertEqual(d["total"], chats[0]["total"])
+        path = Path(self.engine.save_shot(b"\x89PNG\r\n\x1a\n" + b"0" * 20))
+        self.assertTrue(str(path).startswith(str(DATA)) and path.is_file())
+        with self.assertRaises(config.UserError):
+            self.engine.save_shot(b"<html>")
+
+
 class ReactionsAndStickers(EngineCase):
     """Реакции и твои стикеры в ответах."""
 

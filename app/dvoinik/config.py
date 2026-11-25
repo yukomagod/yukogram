@@ -204,6 +204,14 @@ DEFAULTS: dict = {
     "digest_last": "",          # за какой день сводка уже была
     "auto_learn": True,         # раз в сутки докачивать новые сообщения выученных чатов
     "auto_learn_last": "",      # когда докачивали
+    # Уведомления о сообщениях и тихие часы
+    "msg_notify": "smart",      # off | smart (★, упоминания, ключевые слова) | all
+    "notify_words": "",         # ключевые слова: сообщение с ними — уведомление (через запятую)
+    "quiet_on": False,          # тихие часы
+    "quiet_from": "23:00",
+    "quiet_to": "08:00",
+    "quiet_auto": False,        # в тихие часы чаты с подсказками — как «Авто»
+    "quiet_last_morning": "",   # за какое утро «пока ты спал» уже было
 }
 
 SECRET_KEYS = ("anthropic_key", "openai_key", "tg_api_hash")
@@ -229,7 +237,8 @@ LIMITS = {
 }
 
 # Предельная длина текстовых настроек
-TEXT_LIMITS = {"escalate_topics": 2000, "escalate_words": 2000, "backup_dir": 500, "filters": 2000}
+TEXT_LIMITS = {"escalate_topics": 2000, "escalate_words": 2000, "backup_dir": 500, "filters": 2000,
+               "notify_words": 500}
 
 CHOICES = {
     "llm_provider": ("claude_code", "anthropic", "openai"),
@@ -241,6 +250,7 @@ CHOICES = {
     "ui_wall": ("doodle", "dawn", "sea", "mint", "sunset", "solid", "image", "none"),
     "ui_bubble": ("tint", "green", "solid"),
     "ui_enter": ("suggest", "send"),
+    "msg_notify": ("off", "smart", "all"),
 }
 
 
@@ -340,7 +350,7 @@ class Settings:
                 raise UserError(f"Неверное значение для «{key}»")
             if key in ("ui_accent", "ui_wall_color") and not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
                 raise UserError("Цвет — в виде #3390ec")
-            if key == "digest_time" and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value):
+            if key in ("digest_time", "quiet_from", "quiet_to") and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value):
                 raise UserError("Время — в виде 21:00")
             if key == "backup_dir" and value and not os.path.isabs(os.path.expandvars(os.path.expanduser(value))):
                 raise UserError("Для копии нужен полный путь к папке, например D:\\Копии или папка в OneDrive")
@@ -495,7 +505,7 @@ class Chats:
         self.__init__()
 
     def get(self, chat_id: str) -> dict:
-        base = {"mode": "off", "tone": "me", "note": "", "name": ""}
+        base = {"mode": "off", "tone": "me", "note": "", "name": "", "star": False}
         return {**base, **self.data.get(str(chat_id), {})}
 
     def set(self, chat_id: str, **changes) -> dict:
@@ -505,6 +515,8 @@ class Chats:
         for k in ("mode", "tone", "note", "name"):
             if k in changes and changes[k] is not None:
                 cur[k] = str(changes[k])[:1000]
+        if changes.get("star") is not None:
+            cur["star"] = bool(changes["star"]) and str(changes["star"]).lower() not in ("0", "false", "")
         self.data[str(chat_id)] = cur
         save_json(self.file, self.data)
         return cur
