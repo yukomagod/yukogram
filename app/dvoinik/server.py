@@ -257,6 +257,36 @@ def create_app(engine: Engine, port: int) -> Starlette:
         mime, data = got
         return Response(data, media_type=mime, headers={"Cache-Control": "private, max-age=3600"})
 
+    async def avatar_get(request: Request):
+        """Фото профиля чата для списка (нет фото — 404, окно покажет буквы)."""
+        if not allowed(request):
+            return Response(status_code=403)
+        try:
+            data = await engine.avatar(request.path_params["cid"])
+        except Exception:
+            log.exception("Не получилось показать фото профиля")
+            return Response(status_code=404)
+        if not data:
+            return Response(status_code=404, headers={"Cache-Control": "private, max-age=3600"})
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+    async def wall_get(request: Request):
+        if not allowed(request):
+            return Response(status_code=403)
+        got = await asyncio.to_thread(engine.wall_get)
+        if not got:
+            return Response(status_code=404)
+        return Response(got[1], media_type=got[0], headers={"Cache-Control": "private, no-cache"})
+
+    async def wall_post(request, body):
+        import base64
+        try:
+            data = base64.b64decode(str(body.get("data") or ""), validate=True)
+        except ValueError:
+            raise UserError("Не получилось прочитать картинку")
+        await asyncio.to_thread(engine.wall_save, str(body.get("mime") or ""), data)
+        return {"settings": engine.settings.public()}
+
     async def backup_get(request: Request):
         if not allowed(request):
             return JSONResponse({"error": "Нет доступа. Обнови страницу."}, status_code=403)
@@ -418,6 +448,9 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/stt/cancel", stt_cancel, P),
         Route("/api/backup", backup_get),
         Route("/api/media/{cid}/{mid}", media_get),
+        Route("/api/avatar/{cid}", avatar_get),
+        Route("/api/ui/wall", wall_get),
+        r("/api/ui/wall/save", wall_post, P),
         r("/api/restore", restore, P),
         r("/api/data/open", data_open, P),
         r("/api/autostart", autostart_set, P),

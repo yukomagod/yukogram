@@ -34,7 +34,9 @@ PROMPTS_KEEP = 40  # сколько последних запросов к ИИ 
 QUICK_WAIT = 3  # сек тишины после сообщения: не начал печатать дальше — значит, дописал
 TYPING_FRESH = 6  # сек: столько Telegram показывает «печатает…» после последнего сигнала
 TYPING_WAIT_MAX = 120  # сек: дольше этого «печатает…» ответа не держит
-DAILY_BACKUP_EVERY = 6 * 3600  # как часто проверять, пора ли делать ежедневную копию стиля
+DAILY_BACKUP_EVERY = 6 * 3600
+AVATAR_TTL = 3 * 86400  # сек: как часто обновлять фото профилей
+WALL_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}  # как часто проверять, пора ли делать ежедневную копию стиля
 
 
 def _person_used(person: dict | None) -> bool:
@@ -151,6 +153,7 @@ class Engine:
         # _typing_seen — чаты, где Telegram эти сигналы присылает (тогда паузу можно сократить).
         self._typing: dict[str, float] = {}
         self._typing_seen: set[str] = set()
+        self._avatar_slots = asyncio.Semaphore(2)  # фото профилей качаем не больше двух сразу
         self._pause_until: dict[str, float] = {}
         self._auto_times: dict[str, deque] = defaultdict(deque)
         self._ours: dict[str, list] = defaultdict(list)
@@ -631,11 +634,69 @@ class Engine:
         self._emit_live(cid)
 
     def _on_typing(self, cid: str, active: bool) -> None:
+        was = self._is_typing(cid)
         if active:
             self._typing[cid] = time.monotonic()
             self._typing_seen.add(cid)
         else:
             self._typing.pop(cid, None)
+        if active != was or active:  # окно показывает «печатает…» в чате и в списке
+            self.bus.emit("typing", chat_id=cid, active=active)
+
+    # ------------------------------------------------------------------ фото профилей
+
+    async def avatar(self, cid: str) -> bytes | None:
+        """Фото профиля для списка чатов: из Telegram раз в несколько дней, остальное время — с диска."""
+        cid = str(cid)
+        if not re.fullmatch(r"-?\d+", cid):
+            return None
+        folder = DATA_DIR / "avatars"
+        jpg, none = folder / f"{cid}.jpg", folder / f"{cid}.none"
+        now = time.time()
+        for p, ttl in ((jpg, AVATAR_TTL), (none, AVATAR_TTL)):
+            try:
+                if now - p.stat().st_mtime < ttl:
+                    return p.read_bytes() if p is jpg else None
+            except OSError:
+                pass
+        if self.demo or not self.tg.ready():
+            return jpg.read_bytes() if jpg.is_file() else None
+        async with self._avatar_slots:
+            try:
+                data = await self.tg.avatar_bytes(cid)
+            except Exception as e:
+                log.info("Фото профиля не скачалось: %s", e)
+                return jpg.read_bytes() if jpg.is_file() else None
+        folder.mkdir(parents=True, exist_ok=True)
+        if data:
+            jpg.write_bytes(data)
+            none.unlink(missing_ok=True)
+        else:
+            none.write_bytes(b"")
+            jpg.unlink(missing_ok=True)
+        return data
+
+    # ------------------------------------------------------------------ свой фон чата
+
+    def wall_save(self, mime: str, data: bytes) -> None:
+        if mime not in WALL_TYPES:
+            raise UserError("Фон — картинка JPG, PNG или WEBP")
+        if not data or len(data) > 8_000_000:
+            raise UserError("Картинка для фона — до 8 МБ")
+        folder = DATA_DIR / "ui"
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in folder.glob("wall.*"):
+            old.unlink(missing_ok=True)
+        (folder / ("wall" + WALL_TYPES[mime])).write_bytes(data)
+        self.settings.update({"ui_wall": "image"})
+        self._emit_state()
+
+    def wall_get(self) -> tuple[str, bytes] | None:
+        for mime, ext in WALL_TYPES.items():
+            p = DATA_DIR / "ui" / ("wall" + ext)
+            if p.is_file():
+                return mime, p.read_bytes()
+        return None
 
     def _is_typing(self, cid: str) -> bool:
         t = self._typing.get(cid)

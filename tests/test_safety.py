@@ -246,6 +246,37 @@ class AutoReplySafety(EngineCase):
         self.assertEqual(self.engine.live[cid]["job"]["chat_id"], cid)
 
 
+class LookAndFeel(EngineCase):
+    """Окно как в Telegram: оформление, свой фон, «печатает…»."""
+
+    async def test_look_settings_are_checked(self) -> None:
+        s = self.engine.settings
+        s.update({"ui_accent": "#E05297", "ui_wall": "sea", "ui_font": 99, "theme": "night"})
+        self.assertEqual((s["ui_accent"], s["ui_wall"], s["ui_font"], s["theme"]), ("#E05297", "sea", 22, "night"))
+        for bad in ({"ui_accent": "red; background:url(x)"}, {"ui_wall": "evil"}, {"ui_bubble": "x"}):
+            with self.assertRaises(config.UserError):
+                s.update(bad)
+
+    async def test_own_wallpaper(self) -> None:
+        png = demo.demo_png()
+        self.engine.wall_save("image/png", png)
+        self.assertEqual(self.engine.settings["ui_wall"], "image")
+        self.assertEqual(self.engine.wall_get(), ("image/png", png))
+        with self.assertRaises(config.UserError):
+            self.engine.wall_save("text/html", b"<script>")
+
+    async def test_typing_reaches_window(self) -> None:
+        self.drain()
+        self.engine._on_typing(self.CHAT, True)
+        self.engine._on_typing(self.CHAT, False)
+        ev = [e for e in self.drain() if e["type"] == "typing"]
+        self.assertEqual([(e["chat_id"], e["active"]) for e in ev], [(self.CHAT, True), (self.CHAT, False)])
+
+    async def test_avatar_in_demo_is_none(self) -> None:
+        self.assertIsNone(await self.engine.avatar(self.CHAT))
+        self.assertIsNone(await self.engine.avatar("../../secret"))
+
+
 class DeletedAndEdited(EngineCase):
     """Своя копия переписки: удалённые и изменённые сообщения видно."""
 

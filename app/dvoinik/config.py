@@ -10,6 +10,7 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 import tempfile
 import time
 from collections import deque
@@ -172,6 +173,18 @@ DEFAULTS: dict = {
     "archive_photos": True,     # сохранять фото из личек (и исчезающие)
     "archive_days": 90,         # сколько дней хранить обычные сообщения (удалённые и изменённые — всегда)
     "notify_deleted": False,    # уведомлять, когда кто-то удалил сообщение
+    # Оформление (как в Telegram, но настраивается больше)
+    "ui_accent": "#3390ec",     # главный цвет
+    "ui_wall": "doodle",        # фон чата: doodle | dawn | sea | mint | sunset | solid | image | none
+    "ui_wall_color": "#c8d7c2", # цвет фона, если ui_wall = solid
+    "ui_font": 15,              # размер текста сообщений
+    "ui_radius": 16,            # скругление пузырей
+    "ui_bubble": "tint",        # мои сообщения: tint (оттенок главного цвета) | green (как в Telegram) | solid
+    "ui_compact": False,        # плотный список чатов
+    "ui_avatars": True,         # настоящие фото профилей
+    "ui_seconds": False,        # время сообщений с секундами
+    "ui_rail": True,            # папки слева
+    "ui_enter": "suggest",      # Enter в поле: suggest — Двойник сформулирует | send — отправить как есть
 }
 
 SECRET_KEYS = ("anthropic_key", "openai_key", "tg_api_hash")
@@ -192,6 +205,8 @@ LIMITS = {
     "daily_max_calls": (0, 100000),
     "journal_days": (1, 3650),
     "archive_days": (1, 3650),
+    "ui_font": (12, 22),
+    "ui_radius": (4, 24),
 }
 
 # Предельная длина текстовых настроек
@@ -203,7 +218,10 @@ CHOICES = {
     "cc_profile_model": ("haiku", "sonnet", "opus"),
     "effort": ("auto", "low", "medium", "high", "xhigh", "max"),
     "profile_effort": ("auto", "low", "medium", "high", "xhigh", "max"),
-    "theme": ("system", "light", "dark"),
+    "theme": ("system", "light", "dark", "night"),
+    "ui_wall": ("doodle", "dawn", "sea", "mint", "sunset", "solid", "image", "none"),
+    "ui_bubble": ("tint", "green", "solid"),
+    "ui_enter": ("suggest", "send"),
 }
 
 
@@ -301,6 +319,8 @@ class Settings:
                 raise UserError(f"Неверное значение для «{key}»")
             if key in CHOICES and value not in CHOICES[key]:
                 raise UserError(f"Неверное значение для «{key}»")
+            if key in ("ui_accent", "ui_wall_color") and not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+                raise UserError("Цвет — в виде #3390ec")
             if key == "backup_dir" and value and not os.path.isabs(os.path.expandvars(os.path.expanduser(value))):
                 raise UserError("Для копии нужен полный путь к папке, например D:\\Копии или папка в OneDrive")
             self.data[key] = value

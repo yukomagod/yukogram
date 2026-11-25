@@ -571,6 +571,13 @@ class TG:
                 return info["entity"]
             raise UserError("Не нашёл этот чат в Telegram")
 
+    async def avatar_bytes(self, chat_id: str) -> bytes | None:
+        """Маленькое фото профиля чата (или None, если его нет)."""
+        self._require()
+        peer = await self._peer(chat_id)
+        data = await self._guard(self.client.download_profile_photo(peer, file=bytes, download_big=False))
+        return bytes(data) if data else None
+
     async def history(self, chat_id: str, limit: int = 30) -> list[dict]:
         self._require()
         peer = await self._peer(chat_id)
