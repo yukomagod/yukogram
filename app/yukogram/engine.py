@@ -1887,6 +1887,7 @@ class Engine:
 
     async def remind(self, cid: str, mid: int, minutes: int) -> dict:
         """Напомнить про сообщение через minutes минут."""
+        self._closed(cid)
         row = self.archive.get(cid, mid)
         text = (row or {}).get("text") or ""
         if not text and self.tg.ready():
@@ -2132,23 +2133,25 @@ class Engine:
         """Claude дочитывает подозрительное сообщение (потолок в день, лимиты) → пометка, событие protect,
         о предупреждении — журнал «Защиты» и уведомление (в личке). Без Claude решают правила."""
         ctx, r = dict(job["ctx"]), job["r"]
+        why_not = self._scam_ai_blocked(job)
+        if not why_not:
+            self.protect.ai_used()  # считаем сразу: две проверки разом потолок не перешагнут
         prev: list[str] = []
-        try:  # до трёх предыдущих сообщений этого чата (а если их нет — это первое сообщение)
-            older = await self.tg.history(cid, 3, offset_id=int(mid))
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            log.info("Проверка на развод: предыдущие сообщения не достались (%s)", type(e).__name__)
-            older = None
+        older = None
+        if not why_not or job["kind"] == "private":  # без Claude предыдущие нужны только личке — первое ли это
+            try:  # до трёх предыдущих сообщений этого чата
+                older = await self.tg.history(cid, 3, offset_id=int(mid))
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.info("Проверка на развод: предыдущие сообщения не достались (%s)", type(e).__name__)
         if older is not None:
             prev = [line for line in (self._prev_line(m, job["kind"]) for m in older) if line]
             if job["kind"] == "private" and not older:
-                ctx["first"] = True
+                ctx["first"] = True  # раньше в этой переписке ничего не было
                 r = scam.rules(job["text"], job["links"], ctx)
-        why_not = self._scam_ai_blocked(job)
         ai = None
         if not why_not:
-            self.protect.ai_used()  # считаем до запроса: две проверки разом потолок не перешагнут
             try:
                 out, usage, model, _ = await llm.complete(self.settings, scam.SYSTEM,
                                                           scam.ask_text(job["text"], prev, ctx, r), purpose="scam")
@@ -2237,6 +2240,8 @@ class Engine:
 
     def _scam_hit(self, cid: str, ids: list) -> str:
         """Вид развода, если что-то из этих сообщений на него похоже ('' — нет). «Это не развод» пометку снимает."""
+        if not self.settings["protect_scam"]:
+            return ""  # антимошенник выключен — и прежние пометки автоответ не останавливают
         for mid in reversed(list(ids or [])):
             m = self.protect.mark(cid, mid)
             if m and not m.get("dismissed") and (m.get("level") in ("medium", "strong") or m.get("ai") == "yes"):
@@ -2878,6 +2883,8 @@ class Engine:
         self._set_busy(cid, True)
         try:
             res = await self._generate(cid, n=1, for_auto=True)
+            if res is not None:  # Claude ещё дочитывает подозрительное сообщение — дожидаемся (чат пока занят)
+                await self._scam_settled(cid, res.get("last_in_ids") or [])
         except asyncio.CancelledError:
             self._live(cid)["busy"] = False
             self._emit_live(cid)
@@ -2895,9 +2902,7 @@ class Engine:
             return
         v = res["variants"][0]
         meta = {"model": res.get("model"), "effort": res.get("effort") or res.get("effort_requested")}
-        # Похоже на развод — сам не отвечает (если Claude ещё дочитывает такое сообщение, его ответ дожидаемся)
-        await self._scam_settled(cid, res.get("last_in_ids") or [])
-        scam_kind = self._scam_hit(cid, res.get("last_in_ids") or [])
+        scam_kind = self._scam_hit(cid, res.get("last_in_ids") or [])  # похоже на развод — сам не отвечает
         # Проверки без ИИ: стоп-слова (деньги, коды, пароли) и ответ, совсем не похожий на тебя
         word = escalation_hit(res.get("last_in", ""), self.settings["escalate_words"])
         odd = style_mismatch([t for t in v["messages"] if reacts.sticker_emoji(t) is None], self.style.stats)

@@ -766,11 +766,14 @@ class ScamLLM(T.FakeLLM):
         super().__init__()
         self.verdict = {"scam": "unsure", "kind": "", "why": ""}
         self.scam_users: list[str] = []
+        self.scam_gate: asyncio.Event | None = None  # задержать вердикт
 
     async def __call__(self, system: str, user: str, purpose: str, images=None):
         if purpose != "scam":
             return await super().__call__(system, user, purpose, images)
         self.scam_users.append(user)
+        if self.scam_gate is not None:
+            await self.scam_gate.wait()
         await asyncio.sleep(0)
         return json.dumps(self.verdict, ensure_ascii=False), {}, "demo"
 
@@ -943,7 +946,8 @@ class ProtectInChats(T.EngineCase):
                  "translate": lambda: self.engine.translate("777000", 1),
                  "suggest": lambda: self.engine._generate("777000"),
                  "send": lambda: self.engine.send("777000", ["привет"]),
-                 "mark_read": lambda: self.engine.mark_read("777000")}
+                 "mark_read": lambda: self.engine.mark_read("777000"),
+                 "remind": lambda: self.engine.remind("777000", 1, 60)}
         for name, call in calls.items():
             with self.assertRaises(T.config.UserError, msg=name):
                 await call()
@@ -985,6 +989,52 @@ class ProtectInChats(T.EngineCase):
         self.assertEqual(self.engine.tg.blocked[-1], ("-1005", "102"), "в группе — тот, кто написал")
         with self.assertRaises(T.config.UserError):
             await self.engine.scam_block(self.CHAT, 424242)  # нет такого сообщения
+
+    async def test_autoreply_waits_for_claude_verdict(self) -> None:
+        self.engine.settings.update({"escalate_words": ""})  # только антимошенник, без стоп-слов
+        self.set_chat(mode="auto")
+        self.fake.scam_gate = asyncio.Event()
+        self.fake.verdict = {"scam": "yes", "kind": "money", "why": "Просят перевести деньги."}
+        await self.send_in("займи 500 до пятницы")  # от контакта — слабый признак, решает Claude
+        self.assertTrue(await T.until(lambda: self.fake.calls == 1), "ответ уже подобран")
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.outs(), [])
+        self.assertTrue(self.engine.live[self.CHAT]["busy"], "пока Claude дочитывает, чат занят")
+        self.fake.scam_gate.set()
+        self.assertTrue(await T.until(lambda: bool(self.journal("needs_you"))))
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.outs(), [])
+        e = self.journal("needs_you")[-1]
+        self.assertEqual((e["trigger"], e["note"]), ("scam", "похоже на развод: просят деньги"))
+        self.assertFalse(self.engine.live[self.CHAT]["busy"])
+
+    async def test_scam_off_hides_marks_and_does_not_stop_autoreply(self) -> None:
+        mid = await self.send_in("скинь код из смс")
+        await self.checked(mid)
+        self.engine.settings.update({"protect_scam": False, "escalate_words": ""})
+        view = await self.engine.chat_view(self.CHAT)
+        self.assertNotIn("scam", next(x for x in view["messages"] if x["id"] == mid))
+        self.set_chat(mode="auto")
+        await self.incoming("ну что?")
+        self.assertTrue(await T.until(lambda: len(self.outs()) == 1), "антимошенник выключен — отвечает как раньше")
+
+    async def test_no_extra_telegram_calls_without_claude(self) -> None:
+        self.engine.settings.update({"protect_scam_ai": False})
+        calls = []
+        real = self.engine.tg.history
+
+        async def spy(cid, limit=30, **kw):
+            calls.append((cid, limit))
+            return await real(cid, limit, **kw)
+        self.engine.tg.history = spy
+        g = await self.send_in("Ты выиграл приз", "-1005")
+        m = await self.checked(g, "-1005")
+        self.assertEqual((m["ai_skipped"], m["show"]), ("Claude выключен в настройках «Защиты»", "quiet"))
+        self.assertEqual(calls, [], "без Claude предыдущие сообщения группы не нужны")
+        p = await self.send_in("Ты выиграл приз")
+        await self.checked(p)
+        self.assertEqual(calls, [(self.CHAT, 3)], "в личке — узнать, первое ли это сообщение")
+        self.assertEqual(self.fake.scam_users, [])
 
     async def test_link_check_route_and_settings(self) -> None:
         r = self.engine.link_check("https://telegrarn.org", "telegram.org")
