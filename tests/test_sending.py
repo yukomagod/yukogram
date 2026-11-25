@@ -13,7 +13,7 @@ from pathlib import Path
 
 import test_safety as T  # noqa: F401 — пути к app/ и временная папка данных, до импорта yukogram
 
-from yukogram import outbox, voice  # noqa: E402
+from yukogram import demo, outbox, tg, voice  # noqa: E402
 from yukogram.config import UserError  # noqa: E402
 
 
@@ -188,3 +188,46 @@ class Outbox(unittest.IsolatedAsyncioTestCase):
         os.utime(up.get(v["id"])["path"], (1, 1))
         self.assertEqual(up.sweep(), 1)
         self.assertIsNone(up.get("../../etc"))
+
+
+class TgMedia(T.EngineCase):
+    def test_input_media_attributes(self):
+        from telethon import types
+        f = types.InputFile(id=1, parts=1, name="x", md5_checksum="")
+        th = types.InputFile(id=2, parts=1, name="t.jpg", md5_checksum="")
+        v = tg.input_media({"kind": "video", "name": "clip.mp4", "mime": "video/mp4", "w": 1280, "h": 720,
+                            "dur": 12.4}, f, th)
+        self.assertIsInstance(v, types.InputMediaUploadedDocument)
+        va = next(a for a in v.attributes if isinstance(a, types.DocumentAttributeVideo))
+        self.assertEqual((va.w, va.h, va.duration, va.supports_streaming), (1280, 720, 12.4, True))
+        self.assertIs(v.thumb, th)
+        self.assertIsInstance(tg.input_media({"kind": "photo", "name": "a.jpg", "mime": "image/jpeg"}, f),
+                              types.InputMediaUploadedPhoto)
+        vo = tg.input_media({"kind": "voice", "name": "voice.ogg", "mime": "audio/ogg", "dur": 3.2,
+                             "wave": bytes(range(32)) * 3 + b"" * 4}, f)
+        au = next(a for a in vo.attributes if isinstance(a, types.DocumentAttributeAudio))
+        self.assertTrue(au.voice)
+        self.assertEqual(au.duration, 3)
+        self.assertTrue(au.waveform)
+        doc = tg.input_media({"kind": "file", "name": "Отчёт.pdf", "mime": "application/pdf"}, f)
+        self.assertTrue(doc.force_file)
+        self.assertEqual(next(a.file_name for a in doc.attributes
+                              if isinstance(a, types.DocumentAttributeFilename)), "Отчёт.pdf")
+
+    async def test_demo_send_media_and_stickers(self):
+        t = self.engine.tg
+        p = Path(tempfile.mkdtemp(prefix="yk-m-")) / "a.png"
+        self.addCleanup(shutil.rmtree, p.parent, True)
+        p.write_bytes(demo.demo_png())
+        sent = await t.send_media("101", [[{"path": str(p), "name": "a.png", "mime": "image/png", "kind": "photo",
+                                             "size": p.stat().st_size}]], caption="закат")
+        self.assertEqual((sent[0]["media"], sent[0]["text"], sent[0]["out"]), ("photo", "закат", True))
+        self.assertEqual((await t.photo_bytes("101", sent[0]["id"]))[1], p.read_bytes())  # видно настоящую картинку
+        panel = await t.sticker_panel()
+        self.assertTrue(panel["recent"] and panel["sets"])
+        s = (await t.sticker_set(panel["sets"][0]["id"]))[0]
+        self.assertEqual((await t.doc_thumb(s["id"]))[0], "image/png")
+        m = await t.send_doc("101", s["id"])
+        self.assertEqual(m["media"], "sticker")
+        self.assertTrue(await t.saved_gifs())
+        self.assertEqual([x["chat"] for x in t.sent_media], ["101", "101"])
