@@ -39,6 +39,25 @@ for _ext, _type in ((".js", "text/javascript"), (".css", "text/css"), (".woff", 
     mimetypes.add_type(_type, _ext)
 
 
+class Static(StaticFiles):
+    """Файлы интерфейса: окно каждый раз сверяется с сервером (по ETag — это почти бесплатно), а не берёт
+    старую копию из своего кэша. Иначе после обновления окно могло взять старый app.js к новой странице."""
+
+    def file_response(self, *args, **kwargs) -> Response:
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
+def asset_version() -> str:
+    """Метка версии файлов интерфейса для адресов app.js и style.css: новая версия — новый адрес."""
+    try:
+        stamp = max(int((WEB / name).stat().st_mtime) for name in ("app.js", "style.css"))
+    except OSError:
+        stamp = 0
+    return f"{__version__}-{stamp}"
+
+
 def create_app(engine: Engine, port: int) -> Starlette:
     token = secrets.token_urlsafe(24)
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
@@ -85,6 +104,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         if request.headers.get("host", "") not in hosts:
             return PlainTextResponse("Forbidden", status_code=403)
         html = (WEB / "index.html").read_text(encoding="utf-8").replace("__TOKEN__", token)
+        html = html.replace("__V__", urllib.parse.quote(asset_version()))
         return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
     async def ping(request: Request):
@@ -491,7 +511,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/demo/scenario", demo_scenario, P),
         r("/api/quit", quit_, P),
         Route("/api/control/{action}", control, methods=["GET", "POST"]),
-        Mount("/static", StaticFiles(directory=str(WEB)), name="static"),
+        Mount("/static", Static(directory=str(WEB)), name="static"),
     ]
 
     @contextlib.asynccontextmanager
