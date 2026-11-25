@@ -1,7 +1,6 @@
 """Защита (Yukogram 2.3.0): что Yukogram помнит о проверках — пометки сообщений, журнал тревог, известные устройства."""
 from __future__ import annotations
 
-import json
 import logging
 import threading
 import time
@@ -82,7 +81,7 @@ class Protect:
     def _write(self) -> bool:
         """Одна запись (замок записи _disk уже взят вызывающим): под замком данных — лишнее выкинуть и собрать JSON, файл пишется
         уже без него. Сбой не роняет ни таймер, ни выход из программы. True — записалось."""
-        from .config import atomic_write_text
+        from .config import atomic_write_text, safe_json
         with self._lock:
             try:
                 if len(self._marks) > self.MARKS:
@@ -90,8 +89,9 @@ class Protect:
                     for k in old[:len(self._marks) - self.MARKS]:
                         self._marks.pop(k, None)
                 del self._alerts[:-self.ALERTS]
-                text = json.dumps({"marks": self._marks, "alerts": self._alerts, "devices": self._devices,
-                                   "ai": self._ai, "baseline": self._baseline}, ensure_ascii=False, indent=1)
+                # safe_json: одиночный суррогат (из ответа ИИ, странной ссылки) не мешает записи до конца сеанса
+                text = safe_json({"marks": self._marks, "alerts": self._alerts, "devices": self._devices,
+                                  "ai": self._ai, "baseline": self._baseline}, indent=1)
             except Exception as e:  # noqa: BLE001
                 self._dirty = True
                 log.warning("Защита: итоги проверок не собрались для записи (%s)", type(e).__name__)

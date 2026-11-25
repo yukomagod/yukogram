@@ -26,6 +26,11 @@ import urllib.parse
 from .filecheck import norm_url
 from .learning import GENERIC_HOSTS
 
+try:  # IDNA 2008 (app/lib): раскрывает метки xn-- так же строго, как браузер
+    import idna as _idna
+except ImportError:  # pragma: no cover — без app/lib: те же проверки вручную (_plain)
+    _idna = None
+
 # (название, официальные домены). Поддомены тоже официальные.
 BRANDS: list[tuple[str, tuple[str, ...]]] = [
     ("Telegram", ("telegram.org", "t.me", "telegram.me", "telegra.ph", "telegram.dog")),
@@ -134,6 +139,28 @@ _IGNORED = dict.fromkeys([0xAD, 0x34F, 0x1806, 0x180B, 0x180C, 0x180D, 0x180F, 0
 _DEFAULT_PORT = {"http": 80, "https": 443}
 _DOT_SEGS = (".", "%2e")
 _DOTDOT_SEGS = ("..", ".%2e", "%2e.", "%2e%2e")
+# %xx, которые меняют смысл адреса («/», «?», «#», «&», «=», «%»): для сверки с базами их не раскрываем
+_RESERVED_ESC = re.compile(r"(%(?:2[fF]|3[fF]|23|26|3[dD]|25))")
+
+
+def _unquote(s: str) -> str:
+    parts = _RESERVED_ESC.split(s)
+    return "".join(p if i % 2 else urllib.parse.unquote(p) for i, p in enumerate(parts))
+
+
+def _plain(label: str) -> bool:
+    """Метку можно показывать: без одиночных суррогатов, управляющих символов (переворот текста, невидимые)
+    и неназначенных кодов, в форме NFC."""
+    return (all(unicodedata.category(c) not in ("Cs", "Cf", "Cc", "Co", "Cn") for c in label)
+            and unicodedata.normalize("NFC", label) == label)
+
+
+def _safe_text(s) -> str:
+    """Текст вердикта для окна, журнала и JSON: одиночный суррогат → «�», управляющие символы (переворот текста,
+    невидимые) убраны — иначе «gro.margelet.evil.com» с символом переворота впереди читался бы
+    как «moc.live.telegram.org»."""
+    return "".join("\N{REPLACEMENT CHARACTER}" if unicodedata.category(c) == "Cs" else ""
+                   if unicodedata.category(c) in ("Cf", "Cc") else c for c in str(s or ""))
 
 
 def _browser_url(url: str) -> str:
@@ -176,10 +203,10 @@ def _url_forms(scheme: str, user: str, host: str, port, path: str, query: str) -
     ports = [port] if port not in (None, default) else ([port] + [p for p in (None, default) if p != port])
     paths: list[str] = []
     for p in (path, _no_dots(path)):
-        for v in (p, urllib.parse.unquote(p)):
+        for v in (p, _unquote(p)):
             if v not in paths:
                 paths.append(v)
-    queries = [query] + ([urllib.parse.unquote(query)] if urllib.parse.unquote(query) != query else [])
+    queries = [query] + ([_unquote(query)] if _unquote(query) != query else [])
     hostpart = f"[{host}]" if ":" in host else host
     out: list[str] = []
     for pt in ports:
@@ -193,27 +220,39 @@ def _url_forms(scheme: str, user: str, host: str, port, path: str, query: str) -
 
 
 def _decode(host: str) -> str:
-    """Сайт в читаемом виде: метки xn-- раскрываем в юникод — прямо из punycode, как браузер (IDNA-2003 в Python
-    не раскрыл бы, например, метку с «ß» — и подделка осталась бы непроверенной)."""
+    """Сайт в читаемом виде: метки xn-- раскрываем в юникод по IDNA 2008, как браузер (IDNA-2003 в Python не раскрыл
+    бы метку с «ß» — и подделка осталась бы непроверенной). Метку, которая раскрывается в одиночный суррогат,
+    переворот текста или другой недопустимый символ, оставляем как есть — xn--."""
     out = []
     for lab in host.split("."):
         if lab.startswith("xn--"):
             try:
-                lab = lab[4:].encode("ascii").decode("punycode").lower()
-            except (UnicodeError, ValueError):
+                uni = _idna.decode(lab) if _idna else lab[4:].encode("ascii").decode("punycode")
+                if _plain(uni):
+                    lab = uni.lower()
+            except Exception:  # noqa: BLE001 — метка не раскрывается: показываем xn--
                 pass
         out.append(lab)
     return ".".join(out)
 
 
 def _ascii(host: str) -> str:
-    """Сайт так, как он уходит в сеть: метки не из ASCII — в punycode (как у браузера, «ß» не превращается в «ss»)."""
+    """Сайт так, как он уходит в сеть: метки не из ASCII — в punycode (IDNA 2008, как у браузера: «ß» не становится
+    «ss»; то, что IDNA 2008 не принимает, — просто punycode). Результат — только ASCII."""
     out = []
     for lab in host.split("."):
+        if lab.isascii():
+            out.append(lab)
+            continue
         try:
-            out.append(lab if lab.isascii() else "xn--" + lab.encode("punycode").decode("ascii"))
-        except (UnicodeError, ValueError):
-            return host
+            out.append(_idna.encode(lab).decode("ascii") if _idna else "")
+        except Exception:  # noqa: BLE001
+            out.append("")
+        if not out[-1]:
+            try:
+                out[-1] = "xn--" + lab.encode("punycode").decode("ascii")
+            except Exception:  # noqa: BLE001
+                return ""
     return ".".join(out)
 
 
@@ -408,8 +447,21 @@ def _base_hit(urls: list[str], host: str, port, db):
     return ""
 
 
+def _backslash_level(written: str, host: str) -> str:
+    """«\\» в адресе сайта, как он написан. Подменяет или прячет сайт — человек (и простые программы) видит одно,
+    браузер откроет другое: «\\@другой.сайт», «\\.другой.сайт» — "danger". Просто «\\» вместо «/», а сайт тот же
+    («example.com\\path») — "warn". Нет «\\» — ""."""
+    if "\\" not in written:
+        return ""
+    seen = written.rpartition("@")[2]  # сайт для глаза — после последней «@»
+    head, _, rest = seen.partition("\\")
+    head = re.sub(r":\d*$", "", head).strip("[]")  # без порта
+    return "warn" if _browser_host(head) == host and not rest.startswith(".") else "danger"
+
+
 def _res(level="", why="", rule="", host="", real="") -> dict:
-    return {"level": level, "why": why, "rule": rule, "host": host, "real": real}
+    # всё, что уходит в окно, журнал и JSON, — без одиночных суррогатов и управляющих символов
+    return {"level": level, "why": _safe_text(why), "rule": rule, "host": _safe_text(host), "real": _safe_text(real)}
 
 
 def check(url: str, shown: str = "", db=None) -> dict:
@@ -431,7 +483,7 @@ def _check(url, shown, db) -> dict:
     if bare:
         url = "http://" + url
     auth = _AUTHORITY.match(url)
-    trick = bool(auth and "\\" in auth.group(1))  # «\» внутри адреса сайта: показан один сайт, откроется другой
+    written = auth.group(1) if auth else ""  # адрес сайта, как он написан («\» ещё на месте)
     url = _browser_url(url)  # дальше всё — по тому адресу, который откроет браузер
     try:
         p = urllib.parse.urlsplit(url)
@@ -446,8 +498,12 @@ def _check(url, shown, db) -> dict:
         port = None
     uhost = _decode(host)
     real = _ascii(uhost)
+    slash = _backslash_level(written, host)
 
     def out(level, why, rule):
+        if slash == "warn" and level in ("", "info"):  # «\» вместо «/» у того же сайта — не меньше «осторожно»
+            level, rule = "warn", "backslash"
+            why = f"в адресе «\\» вместо «/» — так честные ссылки не пишут; откроется {uhost}"
         return _res(level, why, rule, uhost, real)
 
     if db is not None:
@@ -461,7 +517,7 @@ def _check(url, shown, db) -> dict:
             fam = None
         if fam is not None:
             return out("danger", f"ссылка из базы вирусов ({fam})" if fam else "ссылка из базы вирусов", "db")
-    if trick:
+    if slash == "danger":
         return out("danger", f"в адресе спрятан трюк с обратной косой чертой: на самом деле ссылка ведёт на {uhost}",
                    "backslash")
     if "@" in p.netloc:

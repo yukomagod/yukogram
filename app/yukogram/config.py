@@ -68,6 +68,20 @@ def atomic_write_bytes(p: Path, data: bytes) -> None:
     atomic_write(p, lambda f: f.write(data), binary=True)
 
 
+# Одиночный суррогат (половинка эмодзи из битого текста, странная ссылка, ответ ИИ) нельзя записать в UTF-8:
+# в ответах окну, событиях и файлах он заменяется на «�», а не роняет запрос или запись
+_LONE_SURROGATE = re.compile("[" + chr(0xD800) + "-" + chr(0xDFFF) + "]")
+
+
+def no_surrogates(text: str) -> str:
+    return _LONE_SURROGATE.sub("\N{REPLACEMENT CHARACTER}", text)
+
+
+def safe_json(obj, **kw) -> str:
+    """json.dumps (ensure_ascii=False), который всегда можно записать в UTF-8."""
+    return no_surrogates(json.dumps(obj, ensure_ascii=False, **kw))
+
+
 def load_json(p: Path, default):
     try:
         with open(p, encoding="utf-8") as f:

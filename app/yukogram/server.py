@@ -17,12 +17,13 @@ from pathlib import Path
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
+from starlette.responses import HTMLResponse, PlainTextResponse, Response, StreamingResponse
+from starlette.responses import JSONResponse as _StarletteJSON
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import __version__
-from .config import UserError
+from .config import UserError, safe_json
 from . import parent
 from .engine import Engine
 
@@ -33,6 +34,15 @@ log = logging.getLogger("yukogram")
 CONTROL = os.environ.get("YUKOGRAM_CONTROL") or os.environ.get("DVOINIK_CONTROL", "")
 # Версия команд для значка в трее (/api/control/…): state, pause, quit. Новые команды — только добавляются.
 CONTROL_API = 1
+
+
+class JSONResponse(_StarletteJSON):
+    """Ответ окну в JSON, который всегда кодируется в UTF-8: одиночный суррогат (битый текст, странная ссылка)
+    уходит как «�», а не роняет запрос."""
+
+    def render(self, content) -> bytes:
+        return safe_json(content, allow_nan=False, indent=None, separators=(",", ":")).encode("utf-8")
+
 
 # Windows иногда хранит в реестре неверные типы файлов (.js как text/plain) — задаём явно
 for _ext, _type in ((".js", "text/javascript"), (".css", "text/css"), (".woff", "font/woff"),
@@ -131,14 +141,14 @@ def create_app(engine: Engine, port: int) -> Starlette:
         async def stream():
             try:
                 yield "retry: 2000\n\n"
-                yield "data: " + json.dumps({"type": "state", "state": engine.state()}, ensure_ascii=False) + "\n\n"
+                yield "data: " + safe_json({"type": "state", "state": engine.state()}) + "\n\n"
                 while True:
                     try:
                         event = await asyncio.wait_for(queue.get(), timeout=15)
                     except asyncio.TimeoutError:
                         yield ": ping\n\n"
                         continue
-                    yield "data: " + json.dumps(event, ensure_ascii=False, default=str) + "\n\n"
+                    yield "data: " + safe_json(event, default=str) + "\n\n"  # в UTF-8 — всегда, без падений
             finally:
                 engine.bus.unsubscribe(queue)
 

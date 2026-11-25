@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -213,13 +214,48 @@ class LinksTest(unittest.TestCase):
         self.assertEqual(db.asked[0][0][0], "https://evil.example/pay", "в базах ищется то, что откроется")
 
     def test_backslash_in_the_site_part_is_a_trick(self):
-        # «\» внутри адреса сайта в честной ссылке не бывает: подписано одно, браузер откроет другое
+        # «\» подменяет или прячет сайт: видно одно, браузер откроет другое — опасно
         v = links.check("https://login-help.site\\@telegram.org/login")
         self.assertEqual((v["level"], v["rule"], v["host"]), ("danger", "backslash", "login-help.site"))
         self.assertIn("обратной косой чертой", v["why"])
         self.assertEqual(links.check("telegrarn.org\\.t.me/login")["rule"], "backslash")  # и у «голого» адреса
+        self.assertEqual(links.check("https://evil.example\\.paypal.com/x")["level"], "danger")  # сайт «спрятан» за «\.»
+        # «\» вместо «/», а сайт тот же — только «осторожно», и даже у официального сайта
+        for u in ("https://example.com\\path", "example.com\\", "https://telegram.org\\path", "https://example.com:8080\\a"):
+            v = links.check(u)
+            self.assertEqual((v["level"], v["rule"]), ("warn", "backslash"), u)
+        self.assertEqual(links.check("https://example.com\\path")["host"], "example.com")
+        self.assertEqual(links.check("https://telegrarn.org\\path")["rule"], "lookalike", "что строже — то и вердикт")
         self.assertEqual(links.check("https://example.com/a\\b")["level"], "")  # «\» в пути — не трюк
         self.assertEqual(links.check("https:\\\\example.com/x")["level"], "")  # и сразу после схемы — тоже
+
+    def test_odd_punycode_labels_stay_as_they_are(self):
+        # метка xn--, которая раскрывается в одиночный суррогат или в «переворот текста», остаётся как есть
+        v = links.check("https://xn--ab-zd9k.com/x")
+        self.assertEqual((v["host"], v["real"]), ("xn--ab-zd9k.com", "xn--ab-zd9k.com"))
+        v = links.check("https://xn--gro-4q0a.margelet.evil.com/doc")  # иначе в окне читалось бы «moc.live.telegram.org»
+        self.assertEqual((v["host"], v["real"]), ("xn--gro-4q0a.margelet.evil.com", "xn--gro-4q0a.margelet.evil.com"))
+        rlo = "\N{RIGHT-TO-LEFT OVERRIDE}"
+        for u, shown in (("https://xn--ab-zd9k.com/x", ""), ("https://telegram.org@xn--ab-zd9k.com/x", ""),
+                         ("https://xn--gro-4q0a.margelet.evil.com/doc", ""), ("https://evil.example/x", rlo + "telegram.org"),
+                         ("https://a" + chr(0xD800) + "b.example/x", "")):
+            v = links.check(u, shown)
+            json.dumps(v, ensure_ascii=False).encode("utf-8")  # окно и журнал получают это как UTF-8
+            bad = [c for s in v.values() for c in s if 0xD800 <= ord(c) <= 0xDFFF or unicodedata.category(c) in ("Cf", "Cc")]
+            self.assertEqual(bad, [], ascii(u))
+        # то, что браузер раскрывает, раскрывается по-прежнему
+        self.assertEqual(links.check("https://xn--c1aapkosapc.xn--p1ai/")["host"], "госуслуги.рф")
+        self.assertEqual(links.check("https://xn--hxargifdar.gr/")["host"], "ελληνικά.gr")
+
+    def test_reserved_escapes_are_not_decoded_for_bases(self):
+        # %2F, %23, %26, %3D меняют адрес: такая ссылка — не та, что в базе
+        from yukogram.filecheck import norm_url
+        rows = [{"value": norm_url(u), "kind": "url", "family": "", "source": "urlhaus"}
+                for u in ("https://github.com/evil-user/payload", "https://drive.google.com/uc?id=1AbCdEf&export=download")]
+        for u in ("https://github.com/evil-user%2Fpayload", "https://github.com/evil-user/payload%23readme",
+                  "https://drive.google.com/uc?id=1AbCdEf%26export%3Ddownload"):
+            self.assertNotEqual(links.check(u, db=FakeDB(rows))["rule"], "db", u)
+        self.assertEqual(links.check("https://github.com/evil-user/payload", db=FakeDB(rows))["rule"], "db")
 
     def test_more_invisible_characters_are_dropped(self):
         for mark in ("\N{INVISIBLE PLUS}", "\N{FUNCTION APPLICATION}", "\N{MONGOLIAN FREE VARIATION SELECTOR FOUR}",
@@ -1100,6 +1136,30 @@ class ProtectInChats(T.EngineCase):
         view = await self.engine.chat_view(self.CHAT)
         got = next(x for x in view["messages"] if x["id"] == mid)
         self.assertEqual((got["links"][0]["verdict"]["level"], got["scam"]["show"]), ("danger", "warn"))
+
+    async def test_odd_punycode_link_is_safe_everywhere(self) -> None:
+        """Ссылка с меткой xn--, которая раскрылась бы в одиночный суррогат: событие окна, переписка, «Защита» и файл
+        пометок по-прежнему пишутся в UTF-8 (раньше каждое открытие чата и окно «Защита» падали)."""
+        self.drain()
+        mid = 990401
+        urls = ["https://xn--ab-zd9k.com/x", "https://telegram.org@xn--ab-zd9k.com/x", "https://xn--gro-4q0a.margelet.evil.com/doc"]
+        msg = {"id": mid, "out": False, "t": int(time.time()), "who": "Макс", "text": "глянь " + " ".join(urls),
+               "media": "", "emoji": "", "fwd": False, "sid": "102", "links": [{"url": u, "text": u, "via": "url"} for u in urls]}
+        self.engine.tg._chats[self.CHAT]["msgs"].append(dict(msg))
+        await self.engine._on_message({"chat_id": self.CHAT, "name": "Макс", "kind": "private", "contact": True}, dict(msg))
+        await self.checked(mid)
+        events = self.drain()
+        for e in events:
+            json.dumps(e, ensure_ascii=False, default=str).encode("utf-8")  # так событие уходит в окно (SSE)
+        ev = [e for e in events if e["type"] == "message"][-1]
+        self.assertEqual([x["verdict"]["host"] for x in ev["msg"]["links"]],
+                         ["xn--ab-zd9k.com", "xn--ab-zd9k.com", "xn--gro-4q0a.margelet.evil.com"])
+        view = await self.engine.chat_view(self.CHAT)
+        json.dumps(view, ensure_ascii=False).encode("utf-8")  # /api/chats/{cid}
+        json.dumps(await self.engine.protect_overview(), ensure_ascii=False).encode("utf-8")  # /api/protect
+        self.assertTrue([a for a in self.engine.protect.alerts(20) if a["kind"] == "link" and "xn--ab-zd9k.com" in a["text"]])
+        self.engine.protect.flush()
+        self.assertIn("xn--ab-zd9k.com", Path(self.engine.protect.path).read_text(encoding="utf-8"), "файл пометок записан")
 
     async def test_bot_message_in_group_history_gets_link_marks(self) -> None:
         cid = "-1005"
@@ -2301,6 +2361,19 @@ class WebLinkHelpers(unittest.TestCase):
 
 
 class ProtectHelpers(unittest.TestCase):
+    def test_json_for_the_window_survives_lone_surrogates(self):
+        # одиночный суррогат (битый текст, странная ссылка, ответ ИИ) не роняет ответ окну, событие и файл пометок
+        from yukogram import config, server
+        lone = "a" + chr(0xD800) + "b"
+        fixed = "a\N{REPLACEMENT CHARACTER}b"
+        self.assertEqual(json.loads(server.JSONResponse({"t": lone}).body.decode("utf-8")), {"t": fixed})
+        self.assertEqual(json.loads(config.safe_json({"t": lone})), {"t": fixed})
+        p = Path(tempfile.mkdtemp()) / "protect.json"
+        s = protect.Protect(p)
+        s.alert("link", "Опасная ссылка: " + lone)
+        s.flush()
+        self.assertEqual(protect.Protect(p).alerts(1)[0]["text"], "Опасная ссылка: " + fixed)
+
     def test_msg_ref_needs_chat_and_message(self):
         from yukogram import server
         self.assertEqual(server.msg_ref({"cid": "102", "mid": "7"}), ("102", 7))
