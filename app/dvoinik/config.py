@@ -212,6 +212,7 @@ DEFAULTS: dict = {
     "quiet_to": "08:00",
     "quiet_auto": False,        # в тихие часы чаты с подсказками — как «Авто»
     "quiet_last_morning": "",   # за какое утро «пока ты спал» уже было
+    "keep_awake": "auto",       # не давать ПК засыпать: auto (пока есть чаты с «Авто») | always | off
 }
 
 SECRET_KEYS = ("anthropic_key", "openai_key", "tg_api_hash")
@@ -251,6 +252,7 @@ CHOICES = {
     "ui_bubble": ("tint", "green", "solid"),
     "ui_enter": ("suggest", "send"),
     "msg_notify": ("off", "smart", "all"),
+    "keep_awake": ("auto", "always", "off"),
 }
 
 

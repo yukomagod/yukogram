@@ -246,6 +246,44 @@ class AutoReplySafety(EngineCase):
         self.assertEqual(self.engine.live[cid]["job"]["chat_id"], cid)
 
 
+class KeepAwake(EngineCase):
+    """Пока есть чаты с «Авто», компьютер не засыпает (просьба к Windows), без них — как обычно."""
+
+    async def test_awake_follows_auto_chats_pause_and_setting(self) -> None:
+        from dvoinik import engine as eng
+        calls: list[bool] = []
+        old = eng.power.keep_awake
+        eng.power.keep_awake = lambda on: calls.append(on) or True
+        self.engine.demo = False  # в демо компьютер не трогаем; здесь — проверяем саму логику
+        try:
+            self.engine._apply_awake()
+            self.assertEqual(calls, [])  # чатов с «Авто» нет — ничего не просим
+            self.set_chat(mode="auto")
+            self.assertEqual(calls, [True])
+            self.engine.set_paused(True)
+            self.assertEqual(calls, [True, False])
+            self.engine.set_paused(False)
+            await self.engine.update_settings({"keep_awake": "off"})
+            self.assertEqual(calls, [True, False, True, False])
+            await self.engine.update_settings({"keep_awake": "always"})
+            self.set_chat(mode="off")
+            self.assertTrue(self.engine._awake)  # «всегда» — и без чатов с «Авто»
+            await self.engine.stop()  # выключился — просьба снята
+            self.assertEqual(calls[-1], False)
+            self.assertFalse(self.engine._awake)
+        finally:
+            eng.power.keep_awake = old
+            self.engine.demo = True
+
+    def test_power_is_harmless_off_windows(self) -> None:
+        from dvoinik import power
+        if os.name != "nt":
+            self.assertFalse(power.keep_awake(True))
+        else:  # на Windows — просьба принимается и снимается
+            self.assertTrue(power.keep_awake(True))
+            self.assertTrue(power.keep_awake(False))
+
+
 class NotifyQuietScheduleStats(EngineCase):
     """Уведомления о сообщениях, тихие часы, отложенная отправка, статистика, скриншот."""
 

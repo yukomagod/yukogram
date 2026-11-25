@@ -19,6 +19,7 @@ from .archive import Archive
 from . import chatexport
 from .promises import Promises, detect as promise_detect
 from . import reacts
+from . import power
 from .brain import Brain, format_history, neutral, query_from, sandbox_history
 from .config import DATA_DIR, Chats, Journal, Settings, Tones, Usage, UserError
 from .media import Media
@@ -235,6 +236,7 @@ class Engine:
         self._stickers: dict = {"refs": {}, "counts": {}}
         self._stickers_ver = object()  # пересобрать при первом обращении
         self._stickers_live: dict[str, tuple] = {}
+        self._awake = False  # просим Windows не засыпать
         self._pause_until: dict[str, float] = {}
         self._auto_times: dict[str, deque] = defaultdict(deque)
         self._ours: dict[str, list] = defaultdict(list)
@@ -408,6 +410,9 @@ class Engine:
         for t in tasks:
             t.cancel()
         await asyncio.to_thread(claude_code.drop_warm)
+        if self._awake:
+            power.keep_awake(False)
+            self._awake = False
         await self.tg.stop()
         self.archive.close()
 
@@ -452,6 +457,7 @@ class Engine:
             "autostart": self.autostart,
             "migrated": self._migrated_public(),
             "promises": self.promises_summary(),
+            "awake": self._awake,
         }
 
     def _media_state(self) -> dict:
@@ -682,10 +688,40 @@ class Engine:
             log.info("Не получилось показать Telegram, что ты не в сети: %s", e)
 
     async def _ghost_loop(self) -> None:
+        self._apply_awake()
         while True:
             await asyncio.sleep(GHOST_EVERY)
+            self._apply_awake()  # чаты с «Авто» могли появиться или пропасть
             if self._ghost("offline") and self.tg.ready():
                 await self._offline()
+
+    # ------------------------------------------------------------------ не давать ПК засыпать
+
+    def _awake_wanted(self) -> bool:
+        """Нужно ли сейчас не давать компьютеру засыпать."""
+        how = self.settings["keep_awake"]
+        if how == "always":
+            return True
+        if how != "auto" or self.settings["paused"]:
+            return False
+        chats = list(self.chats.all().values())
+        if any(c.get("mode") == "auto" for c in chats):
+            return True
+        return bool(self.settings["quiet_on"] and self.settings["quiet_auto"]
+                    and any(c.get("mode") == "suggest" for c in chats))
+
+    def _apply_awake(self) -> None:
+        """Попросить Windows не засыпать (или снять просьбу). Только из потока asyncio — просьба живёт в потоке."""
+        if self.demo:
+            return
+        want = self._awake_wanted()
+        if want == self._awake:
+            return
+        ok = power.keep_awake(want)
+        self._awake = want and ok
+        if ok:
+            log.info("Компьютер %s", "не засыпает, пока Двойник отвечает" if want else "снова засыпает как обычно")
+        self._emit_state()
 
     def filtered(self, msg: dict) -> bool:
         """Сообщение подпадает под фильтры (слово или /регулярка/ — по строкам)."""
@@ -1912,6 +1948,8 @@ class Engine:
             self._pause_until.pop(cid, None)
         if before["mode"] != cfg["mode"] or before["tone"] != cfg["tone"]:
             self._event("chat_config", cid, was=f"{before['mode']}/{before['tone']}")
+        if before["mode"] != cfg["mode"]:
+            self._apply_awake()
         self._emit_live(cid)
         return cfg
 
@@ -1924,6 +1962,7 @@ class Engine:
         # Ответы, которые ИИ ещё подбирает, не отменяем: они покажутся вариантами, а сами не уйдут
         self._log("info", "", "Авто-ответы на паузе" if paused else "Авто-ответы снова включены", "",
                   trigger="pause" if paused else "resume")
+        self._apply_awake()
         self._emit_state()
 
     async def chats_list(self) -> list[dict]:
@@ -1960,6 +1999,8 @@ class Engine:
             self._ai_down = None  # ключ или способ входа поменяли — пробуем снова
         if "paused" in changes and self.settings["paused"]:
             self.set_paused(True)
+        if {"keep_awake", "paused", "quiet_on", "quiet_auto"} & set(changes):
+            self._apply_awake()
         if "llm_provider" in changes or "claude_path" in changes:
             self._spawn(self.refresh_cc())
         if texts_before and not self.settings["journal_texts"]:
