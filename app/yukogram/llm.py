@@ -61,7 +61,9 @@ def pick_effort(settings, purpose: str, override: str | None = None) -> str:
 
 def _ssl_context() -> ssl.SSLContext:
     ctx = ssl.create_default_context()
-    try:  # если установлен certifi — добавим его сертификаты (актуально для macOS)
+    # плюс корни из certifi (идёт в app/lib): Windows кладёт корневой сертификат в своё хранилище, только когда он
+    # ей понадобился, а Python видит лишь уже положенные — так не открывался urlhaus-api.abuse.ch (SwissSign)
+    try:
         import certifi
         ctx.load_verify_locations(certifi.where())
     except Exception:
