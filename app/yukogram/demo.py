@@ -914,6 +914,121 @@ class DemoTG:
     async def is_contact(self, uid: str, known: bool | None = None) -> bool:
         return str(uid) in self._dc
 
+    # ---- свой профиль ----
+
+    @property
+    def _mp(self) -> dict:
+        """Свой профиль демо и его фото: (тип, байты) или None."""
+        d = self.__dict__.get("_demo_mp")
+        if d is None:
+            d = self.__dict__["_demo_mp"] = {**_DEMO_ME, "photo": ("image/png", demo_png(320, 320))}
+        return d
+
+    @property
+    def _pv(self) -> dict[str, dict]:
+        """Конфиденциальность демо: ключ -> {"value", "exceptions"}."""
+        d = self.__dict__.get("_demo_pv")
+        if d is None:
+            d = self.__dict__["_demo_pv"] = {k: {"value": v, "exceptions": e} for k, (v, e) in _DEMO_PRIVACY.items()}
+        return d
+
+    @property
+    def profile_calls(self) -> list[tuple]:
+        """Вызовы действий с профилем: ("profile", имя, фамилия, о себе), ("check", @), ("username", @),
+        ("photo", путь), ("photo_delete",), ("privacy", ключ, вариант)."""
+        return self.__dict__.setdefault("_profile_calls", [])
+
+    def _me_sync(self) -> None:
+        """Имя и @ в статусе — как в профиле; поменялись — окно узнаёт сразу."""
+        mp = self._mp
+        now = {"name": " ".join(x for x in (mp["first_name"], mp["last_name"]) if x), "username": mp["username"]}
+        if any(self.me.get(k) != v for k, v in now.items()):
+            self.me.update(now)
+            self.on_status(self.status())
+
+    def _profile_view(self) -> dict:
+        mp = self._mp
+        self._me_sync()
+        return {"id": str(self.me["id"]), "first_name": mp["first_name"], "last_name": mp["last_name"],
+                "about": mp["about"], "username": mp["username"], "phone": "+972 (демо)",
+                "premium": bool(self.me.get("premium")), "photo": mp["photo"] is not None}
+
+    async def my_profile(self) -> dict:
+        self._demo_guard()
+        return self._profile_view()
+
+    async def update_profile(self, first: str, last: str, about: str) -> dict:
+        self._demo_guard(("profile", first, last, about), self.profile_calls)
+        self._mp.update(first_name=first.strip(), last_name=last.strip(), about=about.strip())
+        return self._profile_view()
+
+    def _username(self, name: str, save: bool):
+        """Проверить (save=False) или занять (save=True) имя пользователя; пустое при сохранении — убрать @."""
+        from .config import UserError
+        from .tg import PROFILE_ERRORS
+        self._demo_guard(("username" if save else "check", name), self.profile_calls)
+        low = (name or "").strip().lstrip("@").lower()
+        if save and not low:
+            return ""
+        if low in _DEMO_FOR_SALE:
+            raise UserError(PROFILE_ERRORS["USERNAME_PURCHASE_AVAILABLE"])
+        if low in _DEMO_TAKEN:
+            if save:
+                raise UserError(PROFILE_ERRORS["USERNAME_OCCUPIED"])
+            return False
+        return low if save else bool(low)
+
+    async def check_username(self, name: str) -> bool:
+        return self._username(name, False)
+
+    async def set_username(self, name: str) -> dict:
+        self._mp["username"] = self._username(name, True)
+        return self._profile_view()
+
+    async def set_photo(self, path: str) -> dict:
+        from .config import UserError
+        from .tg import IMAGE_MIMES, image_mime
+        self._demo_guard(("photo", path), self.profile_calls)
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            raise UserError("Не получилось открыть эту картинку — выбери другую") from e
+        mime = image_mime(data)
+        if mime not in IMAGE_MIMES:
+            raise UserError("Telegram не принял эту картинку — попробуй другую")
+        self._mp["photo"] = (mime, data)
+        return self._profile_view()
+
+    async def delete_photo(self) -> dict:
+        from .config import UserError
+        self._demo_guard()
+        if self._mp["photo"] is None:
+            raise UserError("Фото профиля и так нет")
+        self._demo_guard(("photo_delete",), self.profile_calls)
+        self._mp["photo"] = None
+        return self._profile_view()
+
+    async def my_photo(self) -> tuple[str, bytes] | None:
+        return self._mp["photo"]
+
+    async def privacy(self) -> dict[str, dict]:
+        from .tg import PRIVACY_KEYS
+        self._demo_guard()
+        return {k: dict(self._pv[k]) for k, _ in PRIVACY_KEYS}
+
+    async def set_privacy(self, key: str, value: str) -> dict:
+        from .config import UserError
+        from .tg import PRIVACY_KEYS, PRIVACY_VALUES
+        self._demo_guard()
+        if key not in dict(PRIVACY_KEYS):
+            raise UserError("Не понял, какую настройку поменять")
+        if value not in PRIVACY_VALUES:
+            raise UserError("Такого варианта здесь нет")
+        self.profile_calls.append(("privacy", key, value))
+        self._pv[key]["value"] = value  # исключения остаются как были
+        return dict(self._pv[key])
+
 
 
 # Демо-стикеры и гифки: id из одних цифр, как у настоящих документов Telegram
@@ -969,6 +1084,13 @@ _DEMO_CONTACTS = {
 }
 # Есть в «Telegram», но не в контактах: номер → (id, как человек назвал себя сам)
 _DEMO_PHONEBOOK = {"+972500000401": ("401", "Серёжа Волков"), "+972500000402": ("402", "Вика")}
+# Свой профиль демо; фото — сначала картинка-заглушка (в _mp)
+_DEMO_ME = {"first_name": "Ты", "last_name": "(демо)", "about": "Демо-профиль: так выглядит «О себе»",
+            "username": "demo"}
+_DEMO_TAKEN = {"durov", "telegram", "max_dota", "lena_s", "kira_public", "dota_open", "kino_public"}
+_DEMO_FOR_SALE = {"yukogram"}
+_DEMO_PRIVACY = {"last_seen": ("contacts", False), "phone": ("nobody", True), "photo": ("all", False),
+                 "forwards": ("all", False), "calls": ("contacts", False), "invites": ("contacts", False)}
 
 
 def _demo_seen(seen) -> tuple[str, bool, int]:

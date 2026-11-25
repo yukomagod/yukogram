@@ -2122,6 +2122,125 @@ class TG:
         self._contacts_known[cid] = item
         return item is not None
 
+    def _me_changed(self, u) -> None:
+        """Свой профиль поменялся (имя, @, Premium): окно узнаёт сразу, а не при следующем входе."""
+        now = {"name": _name(u), "username": getattr(u, "username", None) or "",
+               "premium": bool(getattr(u, "premium", False))}
+        if self.me is not None and any(self.me.get(k) != v for k, v in now.items()):
+            self.me.update(now)
+            self.on_status(self.status())
+
+    async def _full_me(self):
+        """Свой полный профиль: (User, UserFull)."""
+        from telethon import functions, types
+        r = await self._ask(functions.users.GetFullUserRequest(types.InputUserSelf()), "показал профиль")
+        full = getattr(r, "full_user", None)
+        u = next((x for x in getattr(r, "users", None) or [] if full is not None and x.id == full.id), None)
+        if u is None:
+            raise UserError("Telegram не показал профиль — попробуй ещё раз")
+        return u, full
+
+    async def my_profile(self) -> dict:
+        from telethon import types
+        self._require()
+        u, full = await self._full_me()
+        self._me_changed(u)
+        digits = re.sub(r"\D", "", getattr(u, "phone", None) or "")
+        return {"id": str(u.id), "first_name": getattr(u, "first_name", None) or "",
+                "last_name": getattr(u, "last_name", None) or "", "about": getattr(full, "about", None) or "",
+                "username": getattr(u, "username", None) or "", "phone": "+" + digits if digits else "",
+                "premium": bool(getattr(u, "premium", False)),
+                "photo": isinstance(getattr(full, "profile_photo", None), types.Photo)}
+
+    async def update_profile(self, first: str, last: str, about: str) -> dict:
+        from telethon import functions
+        self._require()
+        u = await self._ask(functions.account.UpdateProfileRequest(first_name=first, last_name=last, about=about),
+                            "сохранил профиль")
+        self._me_changed(u)
+        return await self.my_profile()
+
+    async def _username(self, name: str, save: bool):
+        """Проверить (save=False) или занять (save=True) имя пользователя; пустое при сохранении — убрать @."""
+        from telethon import functions
+        self._require()
+        name = (name or "").strip().lstrip("@")
+        if save:
+            return await self._ask(functions.account.UpdateUsernameRequest(username=name), "сменил имя пользователя")
+        return bool(await self._ask(functions.account.CheckUsernameRequest(username=name),
+                                    "проверил имя пользователя"))
+
+    async def check_username(self, name: str) -> bool:
+        return await self._username(name, False)
+
+    async def set_username(self, name: str) -> dict:
+        self._me_changed(await self._username(name, True))
+        return await self.my_profile()
+
+    async def set_photo(self, path: str) -> dict:
+        from telethon import functions
+        self._require()
+        try:
+            with open(path, "rb") as f:
+                ext = "png" if image_mime(f.read(16)) == "image/png" else "jpg"
+        except OSError:
+            ext = "jpg"  # не открылся — об этом скажет сама загрузка
+        try:  # Telegram берёт тип по имени файла, а у временного файла имя ".bin"
+            f = await self._run(self.client.upload_file(path, file_name="photo." + ext), "загрузил фото")
+        except OSError as e:
+            raise UserError("Не получилось открыть эту картинку — выбери другую") from e
+        await self._ask(functions.photos.UploadProfilePhotoRequest(file=f), "поставил фото")
+        return await self.my_profile()
+
+    async def delete_photo(self) -> dict:
+        from telethon import functions, types, utils
+        self._require()
+        _, full = await self._full_me()
+        photo = getattr(full, "profile_photo", None)
+        if not isinstance(photo, types.Photo):
+            raise UserError("Фото профиля и так нет")
+        await self._ask(functions.photos.DeletePhotosRequest(id=[utils.get_input_photo(photo)]), "удалил фото")
+        return await self.my_profile()
+
+    async def my_photo(self) -> tuple[str, bytes] | None:
+        """Своё фото профиля (тип, байты). Нет фото или нет связи — None."""
+        if not self.ready():
+            return None
+        try:
+            data = await self._guard(self.client.download_profile_photo("me", file=bytes, download_big=True))
+        except Exception as e:
+            log.warning("Не получилось скачать своё фото профиля: %s", type(e).__name__)
+            return None
+        mime = image_mime(data) if isinstance(data, (bytes, bytearray)) else ""
+        return (mime, bytes(data)) if mime in IMAGE_MIMES else None
+
+    async def privacy(self) -> dict[str, dict]:
+        from telethon import functions, types
+        self._require()
+        out = {}
+        for key, name in PRIVACY_KEYS:
+            r = await self._ask(functions.account.GetPrivacyRequest(key=getattr(types, name)()),
+                                "показал настройки конфиденциальности")
+            out[key] = privacy_rule(r.rules)
+        return out
+
+    async def set_privacy(self, key: str, value: str) -> dict:
+        """Кто видит: all | contacts | nobody. Исключения (люди и чаты) берём свежими из Telegram и сохраняем."""
+        from telethon import functions, types
+        self._require()
+        name = dict(PRIVACY_KEYS).get(key)
+        if name is None:
+            raise UserError("Не понял, какую настройку поменять")
+        if value not in PRIVACY_VALUES:
+            raise UserError("Такого варианта здесь нет")
+        key_obj = getattr(types, name)()
+        cur = await self._ask(functions.account.GetPrivacyRequest(key=key_obj), "показал настройки конфиденциальности")
+        rules = privacy_input(cur.rules, getattr(cur, "users", None) or [], value)
+        r = await self._ask(functions.account.SetPrivacyRequest(key=key_obj, rules=rules),
+                            "сохранил настройку конфиденциальности")
+        return privacy_rule(r.rules)
+
+
 SERVICE_CHAT_TEXT = "Со служебным чатом Telegram Yukogram ничего не делает"
 MUTE_FOREVER = 2 ** 31 - 1  # «без звука навсегда» в Telegram: mute_until на границе 32-битного времени
 
@@ -2252,3 +2371,47 @@ PROFILE_ERRORS = {
     "PRIVACY_VALUE_INVALID": "Telegram не принял эту настройку",
     "PREMIUM_ACCOUNT_REQUIRED": "Это можно только с Telegram Premium",
 }
+
+
+PRIVACY_KEYS = (("last_seen", "InputPrivacyKeyStatusTimestamp"), ("phone", "InputPrivacyKeyPhoneNumber"),
+                ("photo", "InputPrivacyKeyProfilePhoto"), ("forwards", "InputPrivacyKeyForwards"),
+                ("calls", "InputPrivacyKeyPhoneCall"), ("invites", "InputPrivacyKeyChatInvite"))
+PRIVACY_VALUES = ("all", "contacts", "nobody")
+_PRIVACY_BASE = ("PrivacyValueAllowAll", "PrivacyValueAllowContacts", "PrivacyValueDisallowAll")
+_PRIVACY_NO_ARGS = ("PrivacyValueDisallowContacts", "PrivacyValueAllowCloseFriends", "PrivacyValueAllowPremium",
+                    "PrivacyValueAllowBots", "PrivacyValueDisallowBots")
+_PRIVACY_LOST = "Не получилось сохранить исключения — поменяй это в Telegram на телефоне"
+
+
+def privacy_rule(rules) -> dict:
+    """Правила Telegram -> {"value": all | contacts | nobody, "exceptions": есть ли особые люди или чаты}."""
+    names = [type(r).__name__ for r in rules or []]
+    value = "all" if "PrivacyValueAllowAll" in names else "contacts" if "PrivacyValueAllowContacts" in names \
+        else "nobody"
+    return {"value": value, "exceptions": any(n not in _PRIVACY_BASE for n in names)}
+
+
+def privacy_input(rules, users, value: str) -> list:
+    """Прочитанные правила -> правила для сохранения: исключения те же и в том же порядке, общее правило — value.
+    Исключение, которое не получилось перенести (нет человека, незнакомое правило), — отказ, а не потеря."""
+    from telethon import types, utils
+    people = {u.id: u for u in users or []}
+    out = []
+    for r in rules or []:
+        name = type(r).__name__
+        if name in _PRIVACY_BASE:
+            continue
+        if name in ("PrivacyValueAllowUsers", "PrivacyValueDisallowUsers"):
+            got = [people.get(i) for i in getattr(r, "users", [])]
+            if any(not isinstance(u, types.User) or (u.access_hash is None and not u.is_self) for u in got):
+                raise UserError(_PRIVACY_LOST)
+            out.append(getattr(types, "Input" + name)(users=[utils.get_input_user(u) for u in got]))
+        elif name in ("PrivacyValueAllowChatParticipants", "PrivacyValueDisallowChatParticipants"):
+            out.append(getattr(types, "Input" + name)(chats=list(r.chats)))
+        elif name in _PRIVACY_NO_ARGS:
+            out.append(getattr(types, "Input" + name)())
+        else:
+            raise UserError(_PRIVACY_LOST)
+    base = {"all": types.InputPrivacyValueAllowAll, "contacts": types.InputPrivacyValueAllowContacts,
+            "nobody": types.InputPrivacyValueDisallowAll}[value]
+    return out + [base()]

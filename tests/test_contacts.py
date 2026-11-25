@@ -238,3 +238,223 @@ class DemoContacts(T.EngineCase):
         demo.CHAOS["flood_wait"] = 30
         with self.assertRaises(tg.FloodWait):
             await t.save_contact("101", "Аня", "")
+
+
+class PrivacyRules(unittest.TestCase):
+    def test_privacy_rule(self):
+        from telethon import types
+        rule = tg.privacy_rule
+        self.assertEqual(rule([types.PrivacyValueAllowAll()]), {"value": "all", "exceptions": False})
+        self.assertEqual(rule([types.PrivacyValueAllowContacts()]), {"value": "contacts", "exceptions": False})
+        self.assertEqual(rule([types.PrivacyValueAllowContacts(), types.PrivacyValueDisallowAll()]),
+                         {"value": "contacts", "exceptions": False})
+        self.assertEqual(rule([]), {"value": "nobody", "exceptions": False})
+        self.assertEqual(rule([types.PrivacyValueDisallowUsers(users=[101]), types.PrivacyValueAllowAll()]),
+                         {"value": "all", "exceptions": True})
+        self.assertEqual(rule([types.PrivacyValueAllowChatParticipants(chats=[4]), types.PrivacyValueDisallowAll()]),
+                         {"value": "nobody", "exceptions": True})
+
+    def test_privacy_input_keeps_exceptions(self):
+        from telethon import types
+        users = [types.User(id=101, access_hash=11), types.User(id=102, access_hash=12)]
+        rules = [types.PrivacyValueAllowUsers(users=[101]), types.PrivacyValueDisallowChatParticipants(chats=[4]),
+                 types.PrivacyValueDisallowUsers(users=[102]), types.PrivacyValueAllowContacts(),
+                 types.PrivacyValueDisallowAll()]
+        self.assertEqual(tg.privacy_input(rules, users, "nobody"), [
+            types.InputPrivacyValueAllowUsers(users=[types.InputUser(101, 11)]),
+            types.InputPrivacyValueDisallowChatParticipants(chats=[4]),
+            types.InputPrivacyValueDisallowUsers(users=[types.InputUser(102, 12)]),
+            types.InputPrivacyValueDisallowAll()])                              # исключения — те же и в том же порядке
+        self.assertEqual(tg.privacy_input([types.PrivacyValueAllowAll()], [], "contacts"),
+                         [types.InputPrivacyValueAllowContacts()])
+        self.assertEqual(tg.privacy_input([], [], "all"), [types.InputPrivacyValueAllowAll()])
+        for odd in ([types.PrivacyValueAllowUsers(users=[999])],               # человека нет в ответе — потерялся бы
+                    [SimpleNamespace()]):                                       # незнакомое правило
+            with self.assertRaises(UserError) as cm:
+                tg.privacy_input(odd, users, "all")
+            self.assertEqual(str(cm.exception), "Не получилось сохранить исключения — поменяй это в Telegram на телефоне")
+
+
+class TgProfile(TgCase):
+    def full(self, photo=None, **me):
+        from telethon import types
+        user = types.User(id=1, is_self=True, access_hash=1,
+                          **{"first_name": "Кирилл", "username": "kirill", "phone": "972501112233", **me})
+        return types.users.UserFull(full_user=types.UserFull(
+            id=1, settings=types.PeerSettings(), notify_settings=types.PeerNotifySettings(), common_chats_count=0,
+            about="люблю доту", profile_photo=photo), chats=[], users=[user])
+
+    async def test_my_profile_and_update(self):
+        from telethon import functions, types
+        photo = types.Photo(id=5, access_hash=6, file_reference=b"r", date=None, sizes=[], dc_id=2)
+        me = {"first_name": "Кирилл", "last_name": None, "username": "kirill"}
+
+        def change(r):
+            if isinstance(r, functions.account.UpdateProfileRequest):
+                me.update(first_name=r.first_name, last_name=r.last_name or None)
+            else:
+                me.update(username=r.username or None)
+            return types.User(id=1, is_self=True, access_hash=1, **me)
+        t, asked = await self._tg({functions.users.GetFullUserRequest: lambda r: self.full(photo, **me),
+                                   functions.account.UpdateProfileRequest: change,
+                                   functions.account.UpdateUsernameRequest: change})
+        said = []
+        t.on_status = said.append
+        self.assertEqual(await t.my_profile(), {"id": "1", "first_name": "Кирилл", "last_name": "",
+                                                "about": "люблю доту", "username": "kirill", "phone": "+972501112233",
+                                                "premium": False, "photo": True})
+        self.assertEqual(asked[-1].id, types.InputUserSelf())
+        await t.update_profile("Кирилл", "Иванов", "")
+        upd = next(r for r in asked if isinstance(r, functions.account.UpdateProfileRequest))
+        self.assertEqual((upd.first_name, upd.last_name, upd.about), ("Кирилл", "Иванов", ""))  # "" — убрать «о себе»
+        self.assertEqual((t.me["name"], said[-1]["me"]["name"]), ("Кирилл Иванов", "Кирилл Иванов"))  # окно узнаёт сразу
+        self.assertEqual((await t.set_username("kirill_2"))["username"], "kirill_2")
+        self.assertEqual(t.me["username"], "kirill_2")
+        self.assertEqual((await t.set_username(""))["username"], "")            # пустое — убрать @
+        self.assertEqual(asked[-2].username, "")
+
+    async def test_username_errors_in_plain_russian(self):
+        from telethon import errors, functions
+        t, asked = await self._tg({functions.account.CheckUsernameRequest: True,
+                                   functions.account.UpdateUsernameRequest: errors.UsernameOccupiedError(request=None)})
+        self.assertTrue(await t.check_username("kirill_new"))
+        self.assertEqual(asked[-1].username, "kirill_new")
+        with self.assertRaises(UserError) as cm:
+            await t.set_username("kirill_new")
+        self.assertEqual(str(cm.exception), "Это имя пользователя уже занято")
+        t.client.replies[functions.account.CheckUsernameRequest] = errors.UsernamePurchaseAvailableError(request=None)
+        with self.assertRaises(UserError) as cm:
+            await t.check_username("kotik")
+        self.assertEqual(str(cm.exception), "Это имя продаётся на Fragment — его можно только купить")
+        t.client.replies[functions.account.UpdateUsernameRequest] = errors.FloodWaitError(request=None, capture=120)
+        with self.assertRaises(tg.FloodWait) as cm:
+            await t.set_username("kirill_new")
+        self.assertEqual(cm.exception.seconds, 120)
+
+    async def test_photo_set_delete_and_show(self):
+        from telethon import errors, functions, types
+        photo = types.Photo(id=5, access_hash=6, file_reference=b"r", date=None, sizes=[], dc_id=2)
+        t, asked = await self._tg({functions.users.GetFullUserRequest: self.full(photo),
+                                   functions.photos.UploadProfilePhotoRequest: SimpleNamespace(photo=photo),
+                                   functions.photos.DeletePhotosRequest: [5]})
+        uploaded, names = [], []
+
+        async def upload_file(path, **kw):
+            uploaded.append(path)
+            names.append(kw.get("file_name"))
+            return types.InputFile(id=9, parts=1, name="me.jpg", md5_checksum="")
+
+        async def download_profile_photo(who, file=None, download_big=False):
+            return demo.demo_png(16, 16) if who == "me" and file is bytes and download_big else None
+        t.client.upload_file, t.client.download_profile_photo = upload_file, download_profile_photo
+        self.assertTrue((await t.set_photo("C:/tmp/me.jpg"))["photo"])
+        up = next(r for r in asked if isinstance(r, functions.photos.UploadProfilePhotoRequest))
+        self.assertEqual((uploaded, up.file.id, up.video, bool(up.fallback)), (["C:/tmp/me.jpg"], 9, None, False))
+        png = T.DATA / "me2.png"
+        png.write_bytes(demo.demo_png(16, 16))
+        await t.set_photo(str(png))
+        self.assertEqual(names, ["photo.jpg", "photo.png"])                     # тип — по байтам, не по имени .bin
+        await t.delete_photo()
+        gone = next(r for r in asked if isinstance(r, functions.photos.DeletePhotosRequest))
+        self.assertEqual(gone.id, [types.InputPhoto(5, 6, b"r")])               # снимаем именно текущее
+        self.assertEqual(await t.my_photo(), ("image/png", demo.demo_png(16, 16)))
+        t.client.replies[functions.users.GetFullUserRequest] = self.full(types.PhotoEmpty(id=0))
+        with self.assertRaises(UserError) as cm:
+            await t.delete_photo()
+        self.assertEqual(str(cm.exception), "Фото профиля и так нет")
+        t.client.replies[functions.photos.UploadProfilePhotoRequest] = errors.PhotoCropSizeSmallError(request=None)
+        with self.assertRaises(UserError) as cm:
+            await t.set_photo("C:/tmp/tiny.jpg")
+        self.assertEqual(str(cm.exception), "Фото слишком маленькое — выбери побольше")
+
+        async def broken(*a, **kw):
+            raise ConnectionError("нет связи")
+        t.client.download_profile_photo = broken
+        with self.assertLogs("yukogram.tg", "WARNING") as logs:
+            self.assertIsNone(await t.my_photo())                               # нет фото или нет связи — None
+        self.assertIn("ConnectionError", logs.output[0])
+
+    async def test_privacy_read_and_set_keeps_exceptions(self):
+        from telethon import functions, types
+        now = {types.InputPrivacyKeyStatusTimestamp: [types.PrivacyValueAllowContacts()],
+               types.InputPrivacyKeyPhoneNumber: [types.PrivacyValueAllowUsers(users=[101]),
+                                                  types.PrivacyValueDisallowAll()]}
+        t, asked = await self._tg({
+            functions.account.GetPrivacyRequest: lambda r: types.account.PrivacyRules(
+                rules=now.get(type(r.key), [types.PrivacyValueAllowAll()]), chats=[],
+                users=[types.User(id=101, access_hash=11)]),
+            functions.account.SetPrivacyRequest: lambda r: types.account.PrivacyRules(
+                rules=[types.PrivacyValueAllowUsers(users=[101]), types.PrivacyValueAllowContacts()], chats=[],
+                users=[])})
+        got = await t.privacy()
+        self.assertEqual(list(got), ["last_seen", "phone", "photo", "forwards", "calls", "invites"])
+        self.assertEqual((got["last_seen"], got["phone"], got["calls"]),
+                         ({"value": "contacts", "exceptions": False}, {"value": "nobody", "exceptions": True},
+                          {"value": "all", "exceptions": False}))
+        self.assertEqual([type(r.key).__name__ for r in asked], [
+            "InputPrivacyKeyStatusTimestamp", "InputPrivacyKeyPhoneNumber", "InputPrivacyKeyProfilePhoto",
+            "InputPrivacyKeyForwards", "InputPrivacyKeyPhoneCall", "InputPrivacyKeyChatInvite"])
+        self.assertEqual(await t.set_privacy("phone", "contacts"), {"value": "contacts", "exceptions": True})
+        self.assertIsInstance(asked[-2], functions.account.GetPrivacyRequest)  # исключения — свежие, прямо перед сохранением
+        s = asked[-1]
+        self.assertIsInstance(s.key, types.InputPrivacyKeyPhoneNumber)
+        self.assertEqual(s.rules, [types.InputPrivacyValueAllowUsers(users=[types.InputUser(101, 11)]),
+                                   types.InputPrivacyValueAllowContacts()])
+        n = len(asked)
+        for key, value in (("voice", "nobody"), ("phone", "friends")):        # такой настройки или варианта нет
+            with self.assertRaises(UserError):
+                await t.set_privacy(key, value)
+        self.assertEqual(len(asked), n)
+
+    async def test_needs_telegram(self):
+        t, asked = await self._tg()
+        t.state = "connecting"
+        for call in (t.my_profile(), t.update_profile("Я", "", ""), t.check_username("kirill"), t.privacy(),
+                     t.set_privacy("phone", "all"), t.delete_photo()):
+            with self.assertRaises(UserError) as cm:
+                await call
+            self.assertEqual(str(cm.exception), "Сначала подключи Telegram в настройках")
+        self.assertIsNone(await t.my_photo())
+        self.assertEqual(asked, [])
+
+
+class DemoProfile(T.EngineCase):
+    async def test_demo_profile_and_privacy(self):
+        t = self.engine.tg
+        p = await t.my_profile()
+        self.assertEqual((p["id"], p["first_name"], p["last_name"], p["username"], p["photo"], p["premium"]),
+                         ("1", "Ты", "(демо)", "demo", True, False))
+        await t.update_profile("Ты", "Новый", "о себе")
+        self.assertEqual(((await t.my_profile())["about"], t.status()["me"]["name"]), ("о себе", "Ты Новый"))
+        self.assertFalse(await t.check_username("max_dota"))
+        self.assertTrue(await t.check_username("new_name"))
+        with self.assertRaises(UserError) as cm:
+            await t.check_username("yukogram")
+        self.assertEqual(str(cm.exception), "Это имя продаётся на Fragment — его можно только купить")
+        with self.assertRaises(UserError):
+            await t.set_username("max_dota")
+        self.assertEqual(((await t.set_username("new_name"))["username"], t.me["username"]), ("new_name", "new_name"))
+        self.assertIn(("username", "new_name"), t.profile_calls)
+        self.assertEqual((await t.my_photo())[0], "image/png")
+        png = T.DATA / "me.png"
+        png.write_bytes(demo.demo_png(24, 24))
+        self.assertTrue((await t.set_photo(str(png)))["photo"])
+        self.assertEqual(await t.my_photo(), ("image/png", png.read_bytes()))
+        self.assertFalse((await t.delete_photo())["photo"])
+        self.assertIsNone(await t.my_photo())
+        with self.assertRaises(UserError):
+            await t.delete_photo()                                              # фото и так нет
+        self.assertEqual((await t.privacy())["phone"], {"value": "nobody", "exceptions": True})
+        self.assertEqual(await t.set_privacy("phone", "contacts"), {"value": "contacts", "exceptions": True})
+        self.assertEqual((await t.privacy())["phone"]["value"], "contacts")
+        self.assertEqual(t.profile_calls[-1], ("privacy", "phone", "contacts"))
+
+    async def test_demo_profile_flood_wait_once(self):
+        t = self.engine.tg
+        demo.CHAOS["flood_wait"] = 30
+        with self.assertRaises(tg.FloodWait):
+            await t.update_profile("Ты", "", "")
+        self.assertEqual(demo.CHAOS["flood_wait"], 0)
+        self.assertEqual(t.profile_calls, [])
+        await t.update_profile("Ты", "", "")
+        self.assertEqual(t.profile_calls, [("profile", "Ты", "", "")])
