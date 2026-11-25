@@ -552,6 +552,21 @@ def create_app(engine: Engine, port: int) -> Starlette:
     async def protect_link(request, body):
         return engine.link_check(str(body.get("url") or ""), str(body.get("shown") or ""))
 
+    async def protect_get(request, body):
+        return await engine.protect_overview()
+
+    async def protect_kick(request, body):
+        return await engine.device_kick(body.get("hash"))
+
+    async def protect_kick_others(request, body):
+        return await engine.device_kick_others()
+
+    async def protect_trust(request, body):
+        return engine.device_trust(body.get("hash"), bool(body.get("yes")))
+
+    async def protect_code(request, body):
+        return await engine.login_code()
+
     async def rep_set(request, body):
         try:
             value = int(body.get("value", 0))
@@ -714,6 +729,11 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/filecheck/history", fc_history),
         r("/api/filecheck/explain", fc_explain, P),
         r("/api/filecheck/mark", fc_mark, P),
+        r("/api/protect", protect_get),
+        r("/api/protect/kick", protect_kick, P),
+        r("/api/protect/kick-others", protect_kick_others, P),
+        r("/api/protect/trust", protect_trust, P),
+        r("/api/protect/code", protect_code, P),
         r("/api/protect/dismiss", protect_dismiss, P),
         r("/api/protect/block", protect_block, P),
         r("/api/protect/link", protect_link, P),

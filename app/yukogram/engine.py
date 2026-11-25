@@ -37,6 +37,11 @@ from .tg import SERVICE_CHAT as _TG_SERVICE, FloodWait
 log = logging.getLogger("yukogram")
 
 SERVICE_CHAT = str(_TG_SERVICE)  # служебный чат «Telegram» с кодами входа: не открываем, не читаем, не пишем
+SCAM_HISTORY_WAIT = 15  # сек: столько ждём предыдущие сообщения чата для проверки на развод
+DEVICES_FIRST = 30      # сек: первая сверка устройств — через полминуты после запуска
+DEVICES_EVERY = 600     # потом раз в 10 минут
+LOGIN_DEBOUNCE = 10     # сек: два «пришёл вход» подряд — одна сверка
+FRESH_KICK = "Telegram разрешит выкидывать устройства через сутки после входа Yukogram"
 SCAM_WAIT = 120  # сек: автоответ ждёт, пока Claude дочитает подозрительное сообщение, на которое он отвечает
 
 FC_HEAD = 1 << 16          # начало файла — узнать настоящий тип, не скачивая всё
@@ -167,6 +172,14 @@ def escalation_hit(text: str, setting: str) -> str:
         if re.search(r"(?<![\w])" + re.escape(w.replace("ё", "е")), low):
             return w
     return ""
+
+
+_URL_QUERY = re.compile(r"(\S*(?:://|\w\.\w)\S*?)[?#]\S*")
+
+
+def _no_query(text) -> str:
+    """Из адресов в тексте убирает всё после «?» и «#» (в журнал «Защиты» параметры ссылок не попадают)."""
+    return _URL_QUERY.sub(r"\1", str(text or ""))
 
 
 def limits_low(snap: dict | None, now: float | None = None) -> bool:
@@ -306,6 +319,10 @@ class Engine:
         self.tg.on_typing = self._on_typing
         self.tg.on_edited = self._on_edited
         self.tg.on_deleted = self._on_deleted
+        self.tg.on_auth = self._on_auth
+        self.tg.on_service = self._on_service
+        self._devices_lock = asyncio.Lock()  # сверки устройств идут по одной
+        self._login_check_t = -1e9  # когда последний раз «пришёл вход» запустил сверку (monotonic)
         # Своя копия переписки — чтобы видеть удалённые и изменённые сообщения
         self.archive = Archive()
         if not self.settings["service_chat_purged"]:
@@ -402,6 +419,7 @@ class Engine:
         self._spawn(self._ghost_loop())
         self._spawn(self._reminders())
         self._spawn(self._learn_loop())
+        self._spawn(self._devices_loop())
 
     async def _daily_backups(self) -> None:
         """Раз в сутки — копия стиля (без ключей и входа в Telegram) в data/backups и, если задана, в свою папку."""
@@ -2192,9 +2210,217 @@ class Engine:
                 continue
             seen.add(key)
             v = x["verdict"]
-            host = v.get("host") or "сайт"
-            self.protect.alert("link", f"Опасная ссылка: {host} — {v.get('why') or 'похоже на подделку'}",
+            host = _no_query(v.get("host")) or "сайт"
+            why = _no_query(v.get("why")) or "похоже на подделку"
+            self.protect.alert("link", f"Опасная ссылка: {host} — {why}",
                                cid=cid, mid=mid, chat=name, host=host, link=key)
+
+    # ------------------------------------------------------------------ защита аккаунта
+
+    def _account_guard(self) -> bool:
+        return bool(self.settings["protect_account"])
+
+    @staticmethod
+    def _place(a: dict) -> str:
+        return ", ".join(x for x in (a.get("country"), a.get("region")) if x)
+
+    def _device_text(self, device: str, app: str, place: str, when: int) -> str:
+        t = time.strftime("%d.%m %H:%M", time.localtime(when or time.time()))
+        parts = [x for x in (device, app, place, t) if x]
+        return f"Новый вход в аккаунт: {', '.join(parts)}. Это ты?"
+
+    def _alerted(self, kind: str, h: str) -> bool:
+        return any(a.get("kind") == kind and a.get("hash") == h for a in self.protect.alerts(Protect.ALERTS))
+
+    def _device_alert(self, h: str, device: str, app: str, place: str, when: int) -> None:
+        text = self._device_text(device, app, place, when)
+        self.protect.alert("device", text, hash=h, device=device)
+        self.bus.emit("notify", chat_id="", title="Новый вход в аккаунт", body=text, level="warn")
+
+    def _pending_alert(self, h: str, device: str) -> None:
+        text = ("Кто-то ввёл код входа в твой аккаунт и застрял на облачном пароле. "
+                "Выкинь его и не говори никому код")
+        self.protect.alert("pending", text, hash=h, device=device)
+        self.bus.emit("notify", chat_id="", title="Срочно: чужой вход в аккаунт", body=text, level="error")
+
+    async def _baseline(self, skip: str = "") -> None:
+        """Самый первый раз: все нынешние сеансы запоминаются тихо — тревожить нужно о новых."""
+        try:
+            for a in await self.tg.authorizations():
+                if a["hash"] != skip:
+                    self.protect.see_device(a["hash"], self._device_info(a))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.info("Защита: нынешние устройства не прочитались (%s)", type(e).__name__)
+
+    @staticmethod
+    def _device_info(a: dict) -> dict:
+        return {"device": a.get("device", ""), "app": a.get("app", ""), "country": a.get("country", ""),
+                "region": a.get("region", "")}
+
+    async def _on_auth(self, upd: dict) -> None:
+        """В аккаунт вошло новое устройство (Telegram прислал сразу): тревога и уведомление."""
+        if not self._account_guard():
+            return
+        h = str(upd.get("hash") or "")
+        if not h:
+            return
+        if not self.protect.devices():
+            await self._baseline(skip=h)  # первая запись: прежние сеансы — без тревог
+        device = str(upd.get("device") or "")
+        if not self.protect.see_device(h, {"device": device, "app": "", "country": "", "region": ""}):
+            return  # уже знаем (и уже сказали)
+        self._device_alert(h, device or "устройство", "", str(upd.get("location") or ""), int(upd.get("date") or 0))
+
+    async def _on_service(self, kind: str) -> None:
+        """Служебный чат Telegram: «code» — пришёл код входа, «login» — уведомление о входе. Кода здесь нет."""
+        if not self._account_guard():
+            return
+        if kind == "code":
+            text = ("Пришёл код входа. Если входишь не ты — кто-то знает твой номер и пытается войти. "
+                    "Код никому не говори")
+            self.protect.alert("code", text)
+            self.bus.emit("notify", chat_id="", title="Пришёл код входа", body=text, level="warn")
+        elif kind == "login":
+            now = time.monotonic()
+            if now - self._login_check_t < LOGIN_DEBOUNCE:
+                return
+            self._login_check_t = now
+            self._spawn(self._devices_round())
+
+    async def _check_devices(self) -> None:
+        """Сверка: новые устройства (не текущее) — тревога один раз; «висящий» вход — срочная."""
+        async with self._devices_lock:
+            first = not self.protect.devices()
+            for a in await self.tg.authorizations():
+                h = str(a["hash"])
+                new = self.protect.see_device(h, self._device_info(a))
+                if a.get("current"):
+                    continue
+                if a.get("pending"):
+                    if not self._alerted("pending", h):
+                        self._pending_alert(h, a.get("device", ""))
+                elif new and not first:
+                    self._device_alert(h, a.get("device", ""), a.get("app", ""), self._place(a),
+                                       int(a.get("created") or 0))
+
+    async def _devices_round(self) -> None:
+        """Одна сверка, если защита включена и Telegram готов. Ошибки Telegram — в журнал программы и дальше."""
+        if not self._account_guard() or not self.tg.ready():
+            return
+        try:
+            await self._check_devices()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.info("Защита: устройства не сверились (%s)", type(e).__name__)
+
+    async def _devices_loop(self) -> None:
+        await asyncio.sleep(DEVICES_FIRST)
+        while True:
+            await self._devices_round()
+            await asyncio.sleep(DEVICES_EVERY)
+
+    @staticmethod
+    def _hash_of(h) -> int:
+        try:
+            return int(str(h).strip())
+        except (TypeError, ValueError):
+            raise UserError("Не понял, какое устройство")
+
+    @staticmethod
+    def _tg_kick_error(e: Exception) -> UserError:
+        if isinstance(e, UserError):
+            return e
+        blob = (type(e).__name__ + " " + str(e)).upper().replace("_", "")
+        if "FRESHRESETAUTHORISATIONFORBIDDEN" in blob:
+            return UserError(FRESH_KICK)
+        return UserError(f"Telegram не дал завершить сеанс ({type(e).__name__})")
+
+    async def devices(self) -> dict:
+        """Устройства аккаунта для окна «Защита»: у каждого — «Это я» (trusted)."""
+        auths = await self.tg.authorizations()
+        try:
+            password = bool(await self.tg.password_enabled())
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.info("Защита: облачный пароль не проверился (%s)", type(e).__name__)
+            password = False
+        known = self.protect.devices()
+        out = []
+        for a in auths:
+            h = str(a["hash"])
+            out.append({"hash": h, "device": a.get("device", ""), "app": a.get("app", ""),
+                        "official": bool(a.get("official")), "country": a.get("country", ""),
+                        "region": a.get("region", ""), "active": a.get("active", 0), "created": a.get("created", 0),
+                        "current": bool(a.get("current")), "pending": bool(a.get("pending")),
+                        "unconfirmed": bool(a.get("unconfirmed")),
+                        "trusted": bool((known.get(h) or {}).get("trusted"))})
+        alone = not any(d["trusted"] and not d["current"] for d in out)
+        return {"devices": out, "password": password, "alone_if_kick_others": alone}
+
+    async def protect_overview(self) -> dict:
+        """Всё для страницы «Защита»: тревоги, устройства (если Telegram подключён), счётчики."""
+        res = {"alerts": self.protect.alerts(50), "devices": [], "password": False, "alone_if_kick_others": False,
+               "devices_error": "", "account": self._account_guard(), "ai_today": self.protect.ai_today(),
+               "ai_cap": int(self.settings["protect_ai_daily"])}
+        try:
+            res.update(await self.devices())
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            res["devices_error"] = str(e) if isinstance(e, UserError) else f"Telegram не ответил ({type(e).__name__})"
+        return res
+
+    async def device_kick(self, h) -> dict:
+        """Выкидывает одно чужое устройство — только по действию пользователя."""
+        n = self._hash_of(h)
+        try:
+            await self.tg.reset_authorization(n)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise self._tg_kick_error(e)
+        self._log("info", "", "Устройство выкинуто из аккаунта", "по кнопке в «Защите»")
+        return {"ok": True}
+
+    async def device_kick_others(self) -> dict:
+        """«Все чужие»: по одному, без текущего и без отмеченных «Это я». alone — останется только Yukogram."""
+        known = self.protect.devices()
+        others = [a for a in await self.tg.authorizations()
+                  if not a.get("current") and not (known.get(str(a["hash"])) or {}).get("trusted")]
+        kicked = failed = 0
+        for a in others:
+            try:
+                await self.tg.reset_authorization(self._hash_of(a["hash"]))
+                kicked += 1
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                failed += 1
+                log.info("Защита: устройство не выкинулось (%s)", type(e).__name__)
+        if kicked:
+            self._log("info", "", f"Выкинуто устройств: {kicked}", "по кнопке «Все чужие»")
+        trusted_left = any((known.get(str(a["hash"])) or {}).get("trusted") and not a.get("current")
+                           for a in await self.tg.authorizations())
+        return {"kicked": kicked, "failed": failed, "alone": not failed and not trusted_left}
+
+    def device_trust(self, h, yes) -> dict:
+        """«Это я» / снять отметку: отмеченные устройства «Все чужие» не трогает."""
+        key = str(self._hash_of(h))
+        if key not in self.protect.devices():
+            self.protect.see_device(key, {})
+        self.protect.trust(key, bool(yes))
+        return {"ok": True}
+
+    async def login_code(self) -> dict:
+        """Код входа — только по кнопке и только из Telegram в этот момент: нигде не хранится и не пишется."""
+        code = await self.tg.latest_login_code()
+        if not code:
+            raise UserError("Код пока не приходил")
+        return {"code": code, "until": int(time.time()) + 60}
 
     def _scam_ai_blocked(self, job: dict) -> str:
         """Почему Claude сейчас это сообщение не дочитывает ('' — дочитывает). Группам — половина потолка."""
@@ -2244,14 +2470,19 @@ class Engine:
         mark = self._mark_of(r, ai, scam.decide(r, ai, ctx))
         if why_not:
             mark["ai_skipped"] = why_not
+        elif mark.get("garbled"):
+            mark["ai_skipped"] = "Claude ответил непонятно"  # вердикта нет — но повторно не спрашиваем
         return self._put_mark(cid, int(mid), mark, job)
 
     async def _scam_older(self, cid: str, mid: int) -> list[dict] | None:
         """До трёх сообщений этого чата перед этим (None — Telegram их не дал)."""
         try:
-            return await self.tg.history(cid, 3, offset_id=int(mid))
+            return await asyncio.wait_for(self.tg.history(cid, 3, offset_id=int(mid)), SCAM_HISTORY_WAIT)
         except asyncio.CancelledError:
             raise
+        except asyncio.TimeoutError:
+            log.info("Проверка на развод: Telegram долго не отдавал предыдущие сообщения — без них")
+            return None
         except Exception as e:
             log.info("Проверка на развод: предыдущие сообщения не достались (%s)", type(e).__name__)
             return None
@@ -2275,8 +2506,9 @@ class Engine:
     def _mark_of(r: dict, ai: dict | None, d: dict) -> dict:
         return {"level": r.get("level", ""), "kinds": list(r.get("kinds") or []),
                 "reasons": list(r.get("reasons") or []), "rules": list(r.get("rules") or []),
-                "ai": (ai or {}).get("scam", ""), "show": d.get("show", ""), "kind": d.get("kind", ""),
-                "why": d.get("why", "")}
+                "ai": "" if (ai or {}).get("garbled") else (ai or {}).get("scam", ""), "show": d.get("show", ""),
+                "kind": d.get("kind", ""), "why": d.get("why", ""),
+                **({"garbled": True} if (ai or {}).get("garbled") else {})}
 
     @staticmethod
     def _scam_label(mark: dict) -> str:
@@ -2351,7 +2583,8 @@ class Engine:
             m = self.protect.mark(cid, mid)
             if not m or m.get("dismissed"):
                 continue
-            if m.get("show") == "warn" or (not m.get("ai") and m.get("level") in ("medium", "strong")):
+            no_verdict = not m.get("ai") or m.get("garbled")  # непонятный ответ Claude — тоже «вердикта нет»
+            if m.get("show") == "warn" or (no_verdict and m.get("level") in ("medium", "strong")):
                 return m
         return None
 

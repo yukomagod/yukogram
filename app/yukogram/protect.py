@@ -63,43 +63,46 @@ class Protect:
                 self._timer.start()
 
     def flush(self) -> None:
-        """Записать на диск, если есть что (при выходе из программы и в тестах). Если запись уже идёт в потоке
-        таймера — дождаться её: выход из программы не обрывает последние изменения."""
-        with self._lock:
-            t, self._timer = self._timer, None
-            if t is not None:
-                t.cancel()
-            dirty, self._dirty = self._dirty, False
-        if dirty:
-            self._write()
-        else:
-            with self._disk:
-                pass
+        """Записать на диск всё, что накопилось (при выходе из программы и в тестах).
 
-    def _write(self) -> None:
-        """Записи по очереди, каждая — самого свежего. Под замком данных — лишнее выкинуть и собрать JSON, файл
-        пишется уже без него. Сбой не роняет ни таймер, ни выход из программы: запишем при следующей возможности."""
-        from .config import atomic_write_text
+        Замок записи берётся до чтения «грязного» признака: если запись уже идёт в потоке таймера, ждём её и потом
+        смотрим, не осталось ли чего (изменение за время записи или повтор после сбоя). Пишем, пока есть что;
+        сбой записи цикл прерывает — повторим при следующем изменении или выходе."""
         with self._disk:
-            with self._lock:
-                try:
-                    if len(self._marks) > self.MARKS:
-                        old = sorted(self._marks, key=lambda k: _t(self._marks[k]))
-                        for k in old[:len(self._marks) - self.MARKS]:
-                            self._marks.pop(k, None)
-                    del self._alerts[:-self.ALERTS]
-                    text = json.dumps({"marks": self._marks, "alerts": self._alerts, "devices": self._devices,
-                                       "ai": self._ai}, ensure_ascii=False, indent=1)
-                except Exception as e:  # noqa: BLE001
-                    self._dirty = True
-                    log.warning("Защита: итоги проверок не собрались для записи (%s)", type(e).__name__)
-                    return
-            try:
-                atomic_write_text(self.path, text)
-            except Exception as e:  # noqa: BLE001
+            while True:
                 with self._lock:
-                    self._dirty = True  # не записалось — попробуем при следующем изменении или выходе
-                log.warning("Защита: итоги проверок не записались на диск (%s)", type(e).__name__)
+                    t, self._timer = self._timer, None
+                    if t is not None:
+                        t.cancel()
+                    dirty, self._dirty = self._dirty, False
+                if not dirty or not self._write():
+                    return
+
+    def _write(self) -> bool:
+        """Одна запись (замок записи _disk уже взят вызывающим): под замком данных — лишнее выкинуть и собрать JSON, файл пишется
+        уже без него. Сбой не роняет ни таймер, ни выход из программы. True — записалось."""
+        from .config import atomic_write_text
+        with self._lock:
+            try:
+                if len(self._marks) > self.MARKS:
+                    old = sorted(self._marks, key=lambda k: _t(self._marks[k]))
+                    for k in old[:len(self._marks) - self.MARKS]:
+                        self._marks.pop(k, None)
+                del self._alerts[:-self.ALERTS]
+                text = json.dumps({"marks": self._marks, "alerts": self._alerts, "devices": self._devices,
+                                   "ai": self._ai}, ensure_ascii=False, indent=1)
+            except Exception as e:  # noqa: BLE001
+                self._dirty = True
+                log.warning("Защита: итоги проверок не собрались для записи (%s)", type(e).__name__)
+                return False
+        try:
+            atomic_write_text(self.path, text)
+        except Exception as e:  # noqa: BLE001
+            with self._lock:
+                self._dirty = True  # не записалось — попробуем при следующем изменении или выходе
+            log.warning("Защита: итоги проверок не записались на диск (%s)", type(e).__name__)
+            return False
+        return True
 
     # ---- пометки сообщений ----
 

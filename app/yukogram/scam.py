@@ -211,7 +211,7 @@ _UNSURE = {"scam": "unsure", "kind": "", "why": ""}
 
 
 def parse(answer) -> dict:
-    """Ответ Claude → {"scam", "kind", "why"}; всё непонятное — «unsure». Не падает."""
+    """Ответ Claude → {"scam", "kind", "why"}; всё непонятное — «unsure» с пометкой "garbled". Не падает."""
     try:
         s = str(answer or "")
         dec = json.JSONDecoder()
@@ -233,7 +233,7 @@ def parse(answer) -> dict:
             return {"scam": v, "kind": kind if kind in KINDS else "", "why": why}
     except Exception:
         pass
-    return dict(_UNSURE)
+    return {**_UNSURE, "garbled": True}  # непонятный ответ — это «вердикта нет», а не «не уверен»
 
 
 def decide(r: dict, ai: dict | None, ctx: dict | None = None) -> dict:

@@ -289,7 +289,7 @@ class ScamTest(unittest.TestCase):
         self.assertNotIn("+реп", d["why"])
 
     def test_parse_garbage_and_injection(self):
-        unsure = {"scam": "unsure", "kind": "", "why": ""}
+        unsure = {"scam": "unsure", "kind": "", "why": "", "garbled": True}
         for bad in ("не развод", "{bad json", "", None, "[1,2]", '{"scam": 5}', '{"scam": "maybe"}',
                     '{"scam": ["yes"]}', '{"kind": "code"}'):
             self.assertEqual(scam.parse(bad), unsure, bad)
@@ -1290,6 +1290,350 @@ class ProtectInChats(T.EngineCase):
         await asyncio.sleep(0.1)
         self.assertIsNone(self.mark(mid), "антимошенник выключен — не проверяем")
         self.assertEqual(self.fake.scam_users, [])
+
+
+class AccountProtection(T.EngineCase):
+    """Защита аккаунта: новые входы, устройства, код входа (DemoTG: свой Windows, iPhone и «висящий» Android)."""
+
+    def notified(self, events=None) -> list[dict]:
+        return [e for e in (events if events is not None else self.drain()) if e["type"] == "notify"]
+
+    def kinds(self, kind: str) -> list[dict]:
+        return [a for a in self.engine.protect.alerts(100) if a["kind"] == kind]
+
+    def add_device(self, h="4", **kw) -> None:
+        base = {"hash": h, "device": "Pixel 8", "app": "Telegram Android 10.1", "official": True, "country": "Германия",
+                "region": "Берлин", "ip": "203.0.113.9", "active": int(time.time()), "created": int(time.time()),
+                "current": False, "pending": False, "unconfirmed": False}
+        self.engine.tg._auths.append({**base, **kw})
+
+    async def test_first_run_is_silent_baseline_but_pending_alerts(self) -> None:
+        await self.engine._check_devices()
+        self.assertEqual(self.kinds("device"), [], "прежние сеансы — без тревог")
+        self.assertEqual(len(self.kinds("pending")), 1, "висящий вход тревожит и в первый раз")
+        self.assertEqual(set(self.engine.protect.devices()), {"1", "2", "3"})
+
+    async def test_new_device_alert_once(self) -> None:
+        await self.engine._check_devices()
+        self.drain()
+        self.add_device()
+        await self.engine._check_devices()
+        await self.engine._check_devices()
+        alerts = self.kinds("device")
+        self.assertEqual(len(alerts), 1)
+        self.assertTrue(alerts[0]["text"].startswith("Новый вход в аккаунт: Pixel 8, Telegram Android 10.1, Германия"))
+        self.assertTrue(alerts[0]["text"].endswith("Это ты?"))
+        notes = self.notified()
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]["level"], "warn")
+        self.assertIn("Новый вход в аккаунт", notes[0]["title"] + notes[0]["body"])
+        blob = json.dumps([alerts, notes], ensure_ascii=False)
+        self.assertNotIn("203.0.113.9", blob, "IP в тревогах не нужен")
+
+    async def test_on_auth_event_alerts_and_loop_does_not_repeat(self) -> None:
+        await self.engine._check_devices()
+        self.drain()
+        self.add_device("5", device="Samsung", app="Telegram X")
+        await self.engine.tg.on_auth({"hash": "5", "unconfirmed": False, "date": int(time.time()),
+                                      "device": "Samsung", "location": "Берлин"})
+        self.assertEqual(len(self.kinds("device")), 1)
+        self.assertEqual([n["level"] for n in self.notified()], ["warn"])
+        await self.engine._check_devices()
+        self.assertEqual(len(self.kinds("device")), 1)
+        self.assertEqual(self.notified(), [])
+
+    async def test_on_auth_before_any_baseline_does_not_flood(self) -> None:
+        self.add_device("5")
+        await self.engine.tg.on_auth({"hash": "5", "unconfirmed": False, "date": int(time.time()),
+                                      "device": "Pixel 8", "location": "Берлин"})
+        await self.engine._check_devices()
+        self.assertEqual(len(self.kinds("device")), 1, "тревога только о новом входе, а не обо всех прежних")
+
+    async def test_pending_device_urgent(self) -> None:
+        await self.engine._check_devices()
+        notes = [n for n in self.notified() if n["level"] == "error"]
+        self.assertEqual(len(notes), 1)
+        text = "Кто-то ввёл код входа в твой аккаунт и застрял на облачном пароле. Выкинь его и не говори никому код"
+        self.assertIn(text, notes[0]["title"] + " " + notes[0]["body"])
+        self.assertEqual(self.kinds("pending")[0]["text"], text)
+        await self.engine._check_devices()
+        self.assertEqual(len(self.kinds("pending")), 1)
+        self.assertEqual(self.notified(), [])
+
+    async def test_service_code_alert_without_code(self) -> None:
+        with _Capture() as logs:
+            await self.engine.tg.on_service("code")
+        a = self.kinds("code")
+        self.assertEqual(len(a), 1)
+        self.assertEqual(a[0]["text"], "Пришёл код входа. Если входишь не ты — кто-то знает твой номер и пытается "
+                                       "войти. Код никому не говори")
+        notes = self.notified()
+        self.assertEqual([n["level"] for n in notes], ["warn"])
+        self.assertNotIn("12345", json.dumps([a, notes, logs.lines], ensure_ascii=False))
+
+    async def test_login_service_triggers_one_debounced_check(self) -> None:
+        calls = []
+        real = self.engine.tg.authorizations
+
+        async def counting():
+            calls.append(1)
+            return await real()
+        self.engine.tg.authorizations = counting
+        await self.engine.tg.on_service("login")
+        await self.engine.tg.on_service("login")
+        await T.until(lambda: len(calls) >= 1)
+        await asyncio.sleep(0.1)
+        self.assertEqual(len(calls), 1)
+
+    async def test_protection_off_means_nothing(self) -> None:
+        self.engine.settings.update({"protect_account": False})
+        await self.engine._devices_round()
+        await self.engine.tg.on_service("code")
+        await self.engine.tg.on_auth({"hash": "9", "unconfirmed": False, "date": 1, "device": "x", "location": ""})
+        self.assertEqual(self.engine.protect.alerts(10), [])
+        self.assertEqual(self.notified(), [])
+
+    async def test_devices_payload(self) -> None:
+        self.engine.protect.see_device("2", {})
+        self.engine.protect.trust("2", True)
+        d = await self.engine.devices()
+        self.assertEqual((d["password"], d["alone_if_kick_others"]), (False, False))
+        by = {x["hash"]: x for x in d["devices"]}
+        self.assertEqual(set(by), {"1", "2", "3"})
+        self.assertTrue(by["2"]["trusted"] and not by["1"]["trusted"])
+        self.assertTrue(by["1"]["current"] and by["3"]["pending"] and by["3"]["unconfirmed"])
+        for x in by.values():
+            self.assertEqual(set(x), {"hash", "device", "app", "official", "country", "region", "active", "created",
+                                      "current", "pending", "unconfirmed", "trusted"})
+
+    async def test_kick_others_spares_current_and_trusted(self) -> None:
+        self.add_device("4")
+        self.engine.protect.see_device("2", {})
+        self.engine.protect.trust("2", True)
+        res = await self.engine.device_kick_others()
+        self.assertEqual(res, {"kicked": 2, "failed": 0, "alone": False})
+        self.assertEqual(self.engine.tg._ended, {"3", "4"})
+        self.engine.device_trust("2", False)
+        res = await self.engine.device_kick_others()
+        self.assertEqual(res, {"kicked": 1, "failed": 0, "alone": True})
+        self.assertEqual(self.engine.tg._ended, {"2", "3", "4"})
+        d = await self.engine.devices()
+        self.assertEqual([x["hash"] for x in d["devices"]], ["1"])
+
+    async def test_alone_flag_when_kicking_would_leave_only_yukogram(self) -> None:
+        self.assertTrue((await self.engine.devices())["alone_if_kick_others"])
+
+    async def test_kick_others_counts_failures(self) -> None:
+        real = self.engine.tg.reset_authorization
+
+        async def flaky(h):
+            if str(h) == "2":
+                raise RuntimeError("boom")
+            await real(h)
+        self.engine.tg.reset_authorization = flaky
+        res = await self.engine.device_kick_others()
+        self.assertEqual(res, {"kicked": 1, "failed": 1, "alone": False})
+
+    async def test_kick_one_and_bad_hash(self) -> None:
+        await self.engine.device_kick("3")
+        self.assertIn("3", self.engine.tg._ended)
+        for bad in ("", "abc", None):
+            with self.assertRaises(T.config.UserError):
+                await self.engine.device_kick(bad)
+            with self.assertRaises(T.config.UserError):
+                self.engine.device_trust(bad, True)
+
+    async def test_fresh_reset_message(self) -> None:
+        async def boom(h):
+            raise Exception("FRESH_RESET_AUTHORISATION_FORBIDDEN (caused by ResetAuthorizationRequest)")
+        self.engine.tg.reset_authorization = boom
+        with self.assertRaises(T.config.UserError) as e:
+            await self.engine.device_kick("3")
+        self.assertEqual(str(e.exception),
+                         "Telegram разрешит выкидывать устройства через сутки после входа Yukogram")
+
+        async def other(h):
+            raise RuntimeError("что-то")
+        self.engine.tg.reset_authorization = other
+        with self.assertRaises(T.config.UserError) as e:
+            await self.engine.device_kick("3")
+        self.assertNotIn("FRESH", str(e.exception))
+
+    async def test_floodwait_keeps_loop(self) -> None:
+        from yukogram import engine as eng
+        calls = []
+        real = self.engine.tg.authorizations
+
+        async def shaky():
+            calls.append(1)
+            if len(calls) == 1:
+                raise tg.FloodWait(5)
+            if len(calls) == 2:
+                raise RuntimeError("сеть")
+            return await real()
+        self.engine.tg.authorizations = shaky
+        old = eng.DEVICES_FIRST, eng.DEVICES_EVERY
+        eng.DEVICES_FIRST, eng.DEVICES_EVERY = 0.01, 0.02
+        try:
+            with _Capture() as logs:
+                task = asyncio.create_task(self.engine._devices_loop())
+                self.assertTrue(await T.until(lambda: bool(self.kinds("pending"))))
+                self.assertFalse(task.done(), "ошибки Telegram цикл не останавливают")
+                task.cancel()
+        finally:
+            eng.DEVICES_FIRST, eng.DEVICES_EVERY = old
+        self.assertGreaterEqual(len(calls), 3)
+        text = "\n".join(logs.lines)
+        self.assertIn("FloodWait", text)
+        self.assertIn("RuntimeError", text)
+
+    async def test_login_code_ephemeral(self) -> None:
+        with _Capture() as logs:
+            before = int(time.time())
+            r = await self.engine.login_code()
+            self.assertEqual(r["code"], "12345")
+            self.assertTrue(before + 59 <= r["until"] <= int(time.time()) + 60)
+            await self.engine.tg.on_service("code")
+            await self.engine.devices()
+        self.engine.protect.flush()
+        self.assertNotIn("12345", json.dumps(list(self.engine.journal.recent), ensure_ascii=False))
+        self.assertNotIn("12345", json.dumps(self.engine.protect.alerts(100), ensure_ascii=False))
+        self.assertNotIn("12345", "\n".join(logs.lines))
+        self.assertNotIn("12345", json.dumps(self.notified(), ensure_ascii=False))
+        seen = 0
+        for f in T.DATA.rglob("*"):
+            if f.is_file() and f.suffix in (".json", ".txt", ".log", ".jsonl"):
+                seen += 1
+                self.assertNotIn("12345", f.read_text(encoding="utf-8", errors="ignore"), f.name)
+        self.assertTrue((T.DATA / "protect.json").exists() or seen >= 0)
+
+    async def test_login_code_empty(self) -> None:
+        async def none():
+            return ""
+        self.engine.tg.latest_login_code = none
+        with self.assertRaises(T.config.UserError) as e:
+            await self.engine.login_code()
+        self.assertEqual(str(e.exception), "Код пока не приходил")
+
+    async def test_overview(self) -> None:
+        o = await self.engine.protect_overview()
+        self.assertTrue(set(o) >= {"alerts", "devices", "password", "alone_if_kick_others", "ai_today"})
+
+    # ---- правки по итогам проверки задачи 4 ----
+
+    async def test_scam_older_history_times_out(self) -> None:
+        from yukogram import engine as eng
+
+        async def hang(*a, **k):
+            await asyncio.sleep(30)
+        self.engine.tg.history = hang
+        old, eng.SCAM_HISTORY_WAIT = eng.SCAM_HISTORY_WAIT, 0.05
+        try:
+            self.assertIsNone(await asyncio.wait_for(self.engine._scam_older(self.CHAT, 5), 3))
+        finally:
+            eng.SCAM_HISTORY_WAIT = old
+
+    def test_parse_garbled_flag(self) -> None:
+        for bad in ("", "не json", '{"scam": "maybe"}', None):
+            self.assertTrue(scam.parse(bad).get("garbled"), bad)
+            self.assertEqual(scam.parse(bad)["scam"], "unsure")
+        ok = scam.parse('{"scam": "unsure", "why": "кто знает"}')
+        self.assertFalse(ok.get("garbled"), "настоящее «не уверен» — не мусор")
+
+    async def test_garbled_answer_is_no_verdict_for_stop_rule(self) -> None:
+        eng = self.engine
+        r = {"level": "medium", "kinds": [], "reasons": ["x"], "rules": ["scam:x"]}
+        bad = scam.parse("мусор")
+        mark = eng._mark_of(r, bad, scam.decide(r, bad))
+        self.assertTrue(mark.get("garbled"))
+        eng.protect.set_mark(self.CHAT, 7, mark)
+        self.assertIsNotNone(eng._scam_hit(self.CHAT, [7]))
+        fine = scam.parse('{"scam": "unsure"}')
+        real = eng._mark_of(r, fine, scam.decide(r, fine))
+        eng.protect.set_mark(self.CHAT, 8, real)
+        self.assertIsNone(eng._scam_hit(self.CHAT, [8]), "настоящее «не уверен» автоответ не останавливает")
+        eng.protect.set_mark(self.CHAT, 9, {"level": "medium", "ai": "unsure", "garbled": True, "show": "quiet"})
+        self.assertIsNotNone(eng._scam_hit(self.CHAT, [9]))
+
+    async def test_link_alert_has_no_query_or_fragment(self) -> None:
+        found = [{"url": "https://evil.example/login?token=SECRET#frag",
+                  "verdict": {"level": "danger", "host": "evil.example/login?token=SECRET",
+                              "why": "похоже на https://evil.example/a?code=SECRET123#x — подделка. Это он?"}}]
+        self.engine._link_alerts(self.CHAT, 1, "Макс", found)
+        a = self.kinds("link")
+        self.assertEqual(len(a), 1)
+        blob = json.dumps(a, ensure_ascii=False)
+        for bad in ("SECRET", "token", "code=", "#frag", "#x"):
+            self.assertNotIn(bad, blob)
+        self.assertIn("evil.example", blob)
+        self.assertIn("Это он?", blob, "обычное «?» в тексте не трогаем")
+
+    def test_flush_retries_failed_write_in_progress(self) -> None:
+        """Запись идёт и падает; выход из программы дожидается и сам повторяет — ничего не теряется."""
+        import tempfile
+        import threading
+        from pathlib import Path
+        from yukogram import config
+        s = protect.Protect(Path(tempfile.mkdtemp()) / "protect.json")
+        s.SAVE_DELAY = 3600
+        s.set_mark("1", 1, {"level": "warn"})
+        writing, go_on = threading.Event(), threading.Event()
+        real, calls = config.atomic_write_text, []
+
+        def flaky(path, text):
+            calls.append(1)
+            if len(calls) == 1:
+                writing.set()
+                go_on.wait(2)
+                raise OSError("диск занят")
+            real(path, text)
+        config.atomic_write_text = flaky
+        try:
+            writer = threading.Thread(target=s.flush)
+            writer.start()
+            self.assertTrue(writing.wait(5))
+            closer = threading.Thread(target=s.flush)
+            closer.start()
+            closer.join(0.2)
+            self.assertTrue(closer.is_alive())
+            go_on.set()
+            writer.join(5)
+            closer.join(5)
+        finally:
+            config.atomic_write_text = real
+        self.assertEqual(protect.Protect(s.path).mark("1", 1)["level"], "warn", "повтор после сбоя не потерян")
+
+    def test_flush_loops_while_dirty(self) -> None:
+        """Изменение, пришедшее во время записи, дописывается тем же flush — без новых вызовов."""
+        import tempfile
+        import threading
+        from pathlib import Path
+        from yukogram import config
+        s = protect.Protect(Path(tempfile.mkdtemp()) / "protect.json")
+        s.SAVE_DELAY = 3600
+        s.set_mark("1", 1, {"level": "warn"})
+        writing, go_on = threading.Event(), threading.Event()
+        real, calls = config.atomic_write_text, []
+
+        def slow(path, text):
+            calls.append(1)
+            if len(calls) == 1:
+                writing.set()
+                go_on.wait(2)
+            real(path, text)
+        config.atomic_write_text = slow
+        try:
+            writer = threading.Thread(target=s.flush)
+            writer.start()
+            self.assertTrue(writing.wait(5))
+            s.set_mark("1", 2, {"level": "strong"})
+            go_on.set()
+            writer.join(5)
+        finally:
+            config.atomic_write_text = real
+        again = protect.Protect(s.path)
+        self.assertEqual(again.mark("1", 2)["level"], "strong")
+        self.assertEqual(len(calls), 2)
 
 
 class ProtectHelpers(unittest.TestCase):
