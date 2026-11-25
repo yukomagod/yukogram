@@ -1779,6 +1779,63 @@ class AccountProtection(T.EngineCase):
         st, data = await call("POST", "/api/protect/kick-others", {}, token=token)
         self.assertEqual((st, json.loads(data)), (200, {"kicked": 0, "failed": 0, "alone": False}))
 
+    # ---- раунд исправлений 2 ----
+
+    def test_unknown_406_is_not_a_dead_session(self) -> None:
+        import struct
+        import types
+        from telethon import errors
+        for msg in ("TOPIC_CLOSED", "SOMETHING_INVENTED_XYZ"):
+            e = errors.rpc_message_to_error(types.SimpleNamespace(error_code=406, error_message=msg), None)
+            self.assertIs(type(e), errors.AuthKeyError, msg)
+            self.assertFalse(tg.auth_dead(e), msg)
+        for msg in ("AUTH_KEY_DUPLICATED", "AUTH_KEY_UNREGISTERED", "SESSION_REVOKED"):
+            code = 406 if msg == "AUTH_KEY_DUPLICATED" else 401
+            e = errors.rpc_message_to_error(types.SimpleNamespace(error_code=code, error_message=msg), None)
+            self.assertTrue(tg.auth_dead(e), msg)
+        self.assertTrue(tg.auth_dead(errors.InvalidBufferError(struct.pack("<i", -404))))
+
+    async def test_no_ip_handles_spaced_forms(self) -> None:
+        await self.engine._check_devices()
+        self.drain()
+        for h, loc in (("81", "USA, NY (IP = 1.2.3.4)"), ("82", "USA, NY (IP: 1.2.3.4)")):
+            await self.engine.tg.on_auth({"hash": h, "unconfirmed": True, "date": int(time.time()),
+                                          "device": "Mac", "location": loc})
+        blob = json.dumps([self.kinds("device"), self.notified()], ensure_ascii=False)
+        self.assertEqual(len(self.kinds("device")), 2)
+        self.assertNotIn("1.2.3.4", blob)
+        self.assertNotIn("IP", blob)
+
+    async def test_hanging_password_check_is_bounded(self) -> None:
+        from yukogram import engine as eng
+
+        async def hang():
+            await asyncio.sleep(30)
+        self.engine.tg.password_enabled = hang
+        old, eng.DEVICES_CALL_WAIT = eng.DEVICES_CALL_WAIT, 0.05
+        try:
+            d = await asyncio.wait_for(self.engine.devices(), 3)
+        finally:
+            eng.DEVICES_CALL_WAIT = old
+        self.assertTrue(d["password_error"])
+
+    async def test_session_dead_survives_outer_cancel(self) -> None:
+        """Внешний wait_for не обрывает закрытие мёртвого сеанса на полпути."""
+        from telethon import errors
+        client = tg.TG(self.engine.settings, None, lambda s: None)
+        done = asyncio.Event()
+
+        async def slow_dead(e):
+            await asyncio.sleep(0.2)
+            done.set()
+        client._session_dead = slow_dead
+
+        async def failing():
+            raise errors.AuthKeyDuplicatedError(request=None)
+        with self.assertRaises(asyncio.TimeoutError):
+            await asyncio.wait_for(client._guard(failing()), 0.05)
+        await asyncio.wait_for(done.wait(), 3)
+
     # ---- правки по итогам проверки задачи 4 ----
 
     async def test_scam_older_history_times_out(self) -> None:

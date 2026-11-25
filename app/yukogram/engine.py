@@ -2228,7 +2228,7 @@ class Engine:
     @staticmethod
     def _no_ip(text) -> str:
         """Место из Telegram бывает «USA, NY (IP=1.2.3.4)» — адрес нигде не храним и не показываем."""
-        t = re.sub(r"\s*\(?\s*IP\s*[=:][^)\s,;]*\s*\)?", "", str(text or ""), flags=re.I)
+        t = re.sub(r"\s*\(?\s*IP\s*[=:]\s*[^)\s,;]*\s*\)?", "", str(text or ""), flags=re.I)
         return t.strip(" ,;")
 
     def _device_text(self, device: str, app: str, place: str, when: int) -> str:
@@ -2385,7 +2385,7 @@ class Engine:
         auths = await self._auths_for_user()
         password_error = False
         try:
-            password = bool(await self.tg.password_enabled())
+            password = bool(await asyncio.wait_for(self.tg.password_enabled(), DEVICES_CALL_WAIT))
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001

@@ -344,12 +344,10 @@ def auth_dead(e) -> bool:
     if isinstance(e, errors.SessionPasswordNeededError):  # это шаг входа, а не потерянный вход
         return False
     # Мёртвый вход — это 401 (UnauthorizedError) и «ключ занят двумя клиентами». Остальные потомки AuthKeyError
-    # (FRESH_RESET_AUTHORISATION_FORBIDDEN, FRESH_CHANGE_*_FORBIDDEN, PHONE_PASSWORD_FLOOD…) — просто отказы.
+    # (FRESH_RESET_AUTHORISATION_FORBIDDEN, FRESH_CHANGE_*_FORBIDDEN, PHONE_PASSWORD_FLOOD…) и неизвестные 406 — отказы.
     kinds = tuple(k for k in (getattr(errors, "UnauthorizedError", None), getattr(errors, "AuthKeyDuplicatedError", None),
                               getattr(errors, "AuthKeyNotFound", None)) if k)
     if kinds and isinstance(e, kinds):
-        return True
-    if type(e) is getattr(errors, "AuthKeyError", None):  # без уточнения кода
         return True
     buf = getattr(errors, "InvalidBufferError", None)
     return bool(buf and isinstance(e, buf) and getattr(e, "code", None) == 404)
@@ -570,7 +568,7 @@ class TG:
             return await coro
         except Exception as e:
             if auth_dead(e):
-                await self._session_dead(e)
+                await asyncio.shield(self._session_dead(e))  # внешняя отмена не обрывает закрытие сеанса
                 raise UserError(ACCOUNT_DEAD if _account_dead(e) else AUTH_DEAD) from e
             raise
 
