@@ -14,7 +14,21 @@ import unittest
 
 import test_safety as T  # noqa: F401 — пути к app/ и временная папка данных, до импорта yukogram
 
+from yukogram import filecheck as fc  # noqa: E402
 from yukogram import fuzzy  # noqa: E402
+
+DEFENDER_TROJAN = [{"engine": "defender", "title": "Защитник Windows", "status": "detected", "name": "Trojan:Win32/Wacatac.B!ml"}]
+
+
+def _stealer() -> bytes:
+    return T._fake_pe("Google\\Chrome\\User Data\\Default\\Login" + " Data", "Local State", "Crypt" + "UnprotectData",
+                      "Telegram Desktop\\" + "tdata", "https://api.tele" + "gram.org/bot1:x/send" + "Document?chat_id=1")
+
+
+def _check(name: str, data: bytes, text: str = "", engines=None, origin=None, **kw) -> dict:
+    rep = fc.inspect(name, data, text=text)
+    found = fc.context_findings(text, rep["facts"]) + list(origin or [])
+    return {**fc.verdict(rep, engines, found, **kw), "facts": rep["facts"]}
 
 
 def _pe_with_imports(imports: dict) -> bytes:
@@ -129,6 +143,87 @@ class Fingerprints(unittest.TestCase):
         self.assertEqual(fuzzy.imphash(odd), hashlib.md5(b"kernel32.ord5").hexdigest())
         self.assertEqual(fuzzy.imphash(b"hello"), "")
         self.assertEqual(fuzzy.imphash(_pe_with_imports({})), "")
+
+
+class VerdictLearns(unittest.TestCase):
+    """Разбор: постоянные имена примет, адреса внутри файла, средства взлома, отметки, ±реп, поправка весов."""
+
+    def test_rule_ids_are_stable(self) -> None:
+        a = fc.rule_of("программа упакована (UPX) — так прячут код от антивирусов")
+        self.assertEqual(a, fc.rule_of("программа упакована (MPRESS) — так прячут код от антивирусов"))
+        self.assertNotEqual(a, fc.rule_of("архив под паролем — антивирусы не видят, что внутри"))
+        rep = fc.inspect("setup.exe", T._fake_pe("hello"))
+        self.assertTrue(all(f.get("rule") for f in rep["findings"]))
+        self.assertIn("type:program", {f["rule"] for f in rep["findings"]})
+
+    def test_iocs_extraction(self) -> None:
+        text = ("https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/sendDocument?chat_id=-1001 "
+                "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyzABCDEFGH-_1234 "
+                "http://1.2.3.4:8080/gate.php evil-c2.top System.IO")
+        io = fc.iocs(text)
+        self.assertEqual(io["bots"], ["123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"])
+        self.assertEqual(io["webhooks"], ["123456789012345678/abcdefghijklmnopqrstuvwxyzABCDEFGH-_1234"])
+        self.assertIn("http://1.2.3.4:8080/gate.php", io["urls"])
+        self.assertIn("1.2.3.4:8080", io["ipports"])
+        self.assertIn("1.2.3.4", io["hosts"])
+        self.assertIn("evil-c2.top", io["domains"])
+        self.assertNotIn("evil-c2.top", io["hosts"], "голые домены — только для сверки с базой")
+
+    def test_pua_is_caution(self) -> None:
+        r = _check("KMSAuto.exe", T._fake_pe("hello"), engines=[
+            {"engine": "defender", "title": "Защитник Windows", "status": "detected", "name": "HackTool:Win32/AutoKMS"}])
+        self.assertEqual((r["status"], r["kind"]), ("warn", "hacktool"))
+        self.assertFalse(r["hard"])
+        self.assertIn("средство взлома", r["title"])
+
+    def test_malware_is_hard(self) -> None:
+        r = _check("doc.pdf", b"%PDF-1.7\n%%EOF", engines=DEFENDER_TROJAN)
+        self.assertEqual(r["status"], "danger")
+        self.assertTrue(r["hard"])
+        self.assertEqual(r["hard_by"], "Защитник Windows")
+
+    def test_safe_mark_vs_hard(self) -> None:
+        r = _check("setup.exe", T._fake_pe("hello world"), mark="safe")
+        self.assertEqual(r["status"], "ok")
+        self.assertIn("ты отметил", r["title"])
+        r = _check("setup.exe", T._fake_pe("hello world"), engines=DEFENDER_TROJAN, mark="safe")
+        self.assertEqual(r["status"], "danger", "твёрдая улика сильнее отметки")
+        self.assertTrue(any("Ложная тревога" in x["text"] for x in r["reasons"]))
+        self.assertEqual(_check("отчёт.pdf", b"%PDF-1.7\n%%EOF", mark="bad")["status"], "danger")
+
+    def test_plus_rep(self) -> None:
+        stranger = [fc.finding("warn", "прислал человек не из твоих контактов", 8, rule="origin:stranger")]
+        r = _check("setup.exe", T._fake_pe("hello world"), origin=stranger, trust=1)
+        self.assertEqual(r["status"], "ok")
+        self.assertIn("от своего", r["title"])
+        self.assertFalse(any("не из твоих контактов" in x["text"] for x in r["reasons"]))
+        r = _check("фото.scr", _stealer(), trust=1)
+        self.assertEqual(r["status"], "danger", "+реп не прячет настоящую опасность")
+        self.assertTrue(any("аккаунт взломан" in x["text"] for x in r["reasons"]))
+
+    def test_minus_rep(self) -> None:
+        z = T._zip({"readme.txt": "hi"})
+        self.assertEqual(_check("фото.zip", z)["status"], "ok")
+        r = _check("фото.zip", z, trust=-1)
+        self.assertEqual(r["status"], "warn")
+        self.assertTrue(any("−реп" in x["text"] for x in r["reasons"]))
+
+    def test_tune_halves_but_spares_engines(self) -> None:
+        rep = fc.inspect("setup.exe", T._fake_pe("hello"))
+        base = fc.verdict(rep)
+        self.assertEqual(fc.verdict(rep, tune={"type:program": 0.5})["score"], base["score"] - 10)
+        self.assertEqual(fc.verdict(rep, DEFENDER_TROJAN, tune={"engine:detected": 0.1})["score"],
+                         fc.verdict(rep, DEFENDER_TROJAN)["score"])
+
+    def test_inspect_adds_fingerprints(self) -> None:
+        pe = T._fake_pe(*[f"строка номер {i} http://ex{i}.example/x" for i in range(300)])
+        facts = fc.inspect("a.exe", pe)["facts"]
+        self.assertTrue(facts["tlsh"].startswith("T1"))
+        self.assertIn("http://ex1.example/x", facts["iocs"]["urls"])
+        z = T._zip({"Setup.exe": pe})
+        inner = fc.inspect("архив.zip", z)["facts"]["inner_hashes"]
+        self.assertEqual(inner[0]["sha256"], hashlib.sha256(pe).hexdigest())
+        self.assertTrue(inner[0]["tlsh"].startswith("T1"))
 
 
 if __name__ == "__main__":

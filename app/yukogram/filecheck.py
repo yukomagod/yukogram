@@ -32,6 +32,8 @@ import zipfile
 from collections import Counter
 from pathlib import Path
 
+from . import fuzzy
+
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # ------------------------------------------------------------------------ типы файлов
@@ -98,32 +100,52 @@ KIND_ABOUT = {
 
 # Названия угроз у антивирусов → что это
 AV_KINDS = [
-    (r"ransom", "ransomware"),
+    (r"ransom|lockbit|djvu|stopcrypt|\bconti\b|babuk|phobos|mallox|akira", "ransomware"),
     (r"\bpws\b|pws:|steal|redline|raccoon|vidar|lumma|azorult|formbook|agenttesla|lokibot|meduza|rhadamanthys|"
-     r"risepro|mystic|grabber", "stealer"),
-    (r"bank|anubis|cerberus|ermac|hydra|sova|octo\b", "banker"),
-    (r"\brat\b|asyncrat|njrat|dcrat|quasar|remcos|nanocore|xworm|venomrat|darkcomet|remoteadmin", "rat"),
-    (r"backdoor", "backdoor"),
-    (r"coinminer|\bminer\b|xmrig", "miner"),
+     r"risepro|mystic|grabber|whitesnake|phemedrone|arkei|erbium|blackguard", "stealer"),
+    (r"bank|anubis|cerberus|ermac|hydra|sova|octo\b|emotet|qakbot|qbot|trickbot|dridex|ursnif|gozi|icedid", "banker"),
+    (r"\brat\b|asyncrat|njrat|dcrat|quasar|remcos|nanocore|xworm|venomrat|darkcomet|remoteadmin|warzone|avemaria|"
+     r"netwire|orcus|bitrat|gh0st|plugx|sparkrat|xenorat", "rat"),
+    (r"backdoor|cobaltstrike|cobalt strike|sliver|meterpreter|metasploit", "backdoor"),
+    (r"coinminer|\bminer\b|xmrig|nbminer|lolminer|silentcryptominer", "miner"),
     (r"keylog", "keylogger"),
     (r"spy", "spyware"),
-    (r"download|dropper|loader", "downloader"),
-    (r"worm", "worm"),
+    (r"download|dropper|loader|amadey|socgholish|bumblebee|pikabot|latrodectus", "downloader"),
+    (r"worm|mirai|gafgyt", "worm"),
     (r"^virus|\bvirus:|infector", "virus"),
     (r"phish", "phishing"),
     (r"exploit", "exploit"),
     (r"hacktool", "hacktool"),
-    (r"\bpua\b|pua:|\bpup\b|adware|unwanted|riskware|potentially|softwarebundler", "adware"),
+    (r"\bpua\b|pua:|\bpup\b|adware|unwanted|riskware|potentially|softwarebundler|browsermodifier|monitoringtool|"
+     r"not-a-virus", "adware"),
     (r"trojan|malware|wacatac|generic|agent|\bml\b", "trojan"),
 ]
 
 
+# Категории Защитника Windows (то, что до «:»), которые означают не вирус, а средство взлома или нежелательную программу
+PUA_PREFIXES = {"pua", "puadlmanager", "puaminer", "puaother", "puatorrent", "pup", "adware", "browsermodifier",
+                "settingsmodifier", "monitoringtool", "remoteaccess", "program", "tool", "joke", "softwarebundler",
+                "riskware"}
+PUA_KINDS = frozenset({"hacktool", "adware"})
+
+
 def kind_from_name(name: str) -> str:
     low = (name or "").lower()
+    head = re.match(r"([a-z]+):", low)
+    if head:
+        if head.group(1) == "hacktool":
+            return "hacktool"
+        if head.group(1) in PUA_PREFIXES:
+            return "adware"
     for rx, kind in AV_KINDS:
         if re.search(rx, low):
             return kind
     return "trojan" if low else ""
+
+
+def is_pua(name: str) -> bool:
+    """Это не вирус, а средство взлома, активатор или нежелательная программа (по названию у антивируса)."""
+    return bool(name) and kind_from_name(name) in PUA_KINDS
 
 
 def ext_of(name: str) -> str:
@@ -392,8 +414,94 @@ def bait_in(text: str) -> str:
     return ""
 
 
-def _f(level: str, text: str, w: int = 0, kind: str = "") -> dict:
-    return {"level": level, "text": text, "w": w, "kind": kind}
+def rule_of(text: str) -> str:
+    """Постоянное имя приметы по её тексту: без подробностей в «…» и (…), без чисел и всего после «: »."""
+    t = re.sub(r"«[^»]*»|\([^)]*\)|\d+", "", text or "").split(": ", 1)[0]
+    return "t:" + hashlib.md5(" ".join(t.lower().split()).encode()).hexdigest()[:10]
+
+
+def _f(level: str, text: str, w: int = 0, kind: str = "", rule: str = "", **extra) -> dict:
+    """Примета: уровень, текст, вес, что это за угроза, постоянное имя и (для выученного) источник и улика."""
+    return {"level": level, "text": text, "w": w, "kind": kind, "rule": rule or rule_of(text), **extra}
+
+
+# Приметы «за тип файла» и «откуда» — их снимает +реп отправителя
+SOFT_RULES = frozenset({"type:program", "type:script", "type:runs-code", "type:android", "sig:none", "origin:stranger",
+                        "origin:first"})
+
+# ------------------------------------------------------------------------ адреса внутри файла
+
+TLDS = frozenset((
+    "com net org info biz io co me ru su ua by kz uz xyz top site online store shop app dev link live fun icu cyou sbs "
+    "cfd click pw tk ml ga cf gq cc ws in us uk de fr nl pl tr br cn jp kr vn id ir pro club vip win bid loan work "
+    "space website tech life world today buzz monster rest bar lol cam").split())
+_URL_RX = re.compile(r"(?:https?|ftp)://[^\s\"'<>\x00\\]{4,180}", re.I)
+_BOT_RX = re.compile(r"api\.telegram\.org/bot(\d{6,12}:[A-Za-z0-9_-]{30,40})")
+_HOOK_RX = re.compile(r"discord(?:app)?\.com/api/webhooks/(\d{15,22})/([A-Za-z0-9_-]{30,90})")
+_IPPORT_RX = re.compile(r"(?<![\d.])((?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}):(\d{2,5})(?!\d)")
+_DOMAIN_RX = re.compile(r"(?<![a-z0-9.-])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){1,6}([a-z]{2,10}))(?![a-z0-9-])")
+IOC_KEYS = ("urls", "hosts", "domains", "ipports", "bots", "webhooks")
+
+
+def norm_url(u: str) -> str:
+    """Адрес для сверки: схема и сайт строчными, без «#…» и «/» в конце."""
+    u = (u or "").strip().rstrip(").,;'\"")
+    try:
+        p = urllib.parse.urlsplit(u)
+    except ValueError:
+        return ""
+    if not p.scheme or not p.netloc:
+        return ""
+    return urllib.parse.urlunsplit((p.scheme.lower(), p.netloc.lower(), p.path.rstrip("/"), p.query, ""))
+
+
+def host_of(u: str) -> str:
+    try:
+        return (urllib.parse.urlsplit(u).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def iocs(text: str) -> dict:
+    """Что в файле похоже на адреса злоумышленника: ссылки, их сайты, «голые» домены (только для сверки с базой),
+    IP:порт, Telegram-боты, вебхуки Discord."""
+    out: dict = {k: [] for k in IOC_KEYS}
+    if not text:
+        return out
+
+    def add(key: str, v: str) -> None:
+        lst = out[key]
+        if v and v not in lst and len(lst) < 40:
+            lst.append(v)
+
+    for m in _URL_RX.finditer(text):
+        u = norm_url(m.group(0))
+        if u:
+            add("urls", u)
+            add("hosts", host_of(u))
+    for m in _BOT_RX.finditer(text):
+        add("bots", m.group(1))
+    for m in _HOOK_RX.finditer(text):
+        add("webhooks", m.group(1) + "/" + m.group(2))
+    for m in _IPPORT_RX.finditer(text):
+        add("ipports", f"{m.group(1)}:{m.group(2)}")
+    for m in _DOMAIN_RX.finditer(text.lower()):
+        if m.group(2) in TLDS:
+            add("domains", m.group(1))
+    return out
+
+
+def merge_iocs(a: dict | None, b: dict | None) -> dict:
+    """Объединить два набора адресов (без повторов, не больше 40 каждого вида)."""
+    out = {}
+    for k in IOC_KEYS:
+        vals = list((a or {}).get(k) or [])
+        for v in (b or {}).get(k) or []:
+            if v not in vals and len(vals) < 40:
+                vals.append(v)
+        if vals:
+            out[k] = vals
+    return out
 
 
 finding = _f  # признак для итога: уровень, текст, вес, что это за угроза
@@ -857,7 +965,15 @@ def zip_inspect(data: bytes, text: str, depth: int) -> tuple[list[dict], dict]:
                     sub = inspect(Path(name).name, inner, depth=depth + 1)
                     for f in sub["findings"]:
                         if f["level"] in ("danger", "warn"):
-                            found.append(_f(f["level"], f"внутри «{Path(name).name}»: {f['text']}", f["w"], f["kind"]))
+                            found.append(_f(f["level"], f"внутри «{Path(name).name}»: {f['text']}", f["w"], f["kind"],
+                                            rule="in:" + (f.get("rule") or "")))
+                    if sub["facts"].get("iocs"):
+                        facts["iocs"] = merge_iocs(facts.get("iocs"), sub["facts"]["iocs"])
+                    if flag == "risky" and len(facts.setdefault("inner_hashes", [])) < 5:
+                        facts["inner_hashes"].append({
+                            "name": Path(name).name[-120:], "size": len(inner),
+                            "sha256": hashlib.sha256(inner).hexdigest(), "tlsh": fuzzy.tlsh(inner),
+                            "imphash": fuzzy.imphash(inner) if inner[:2] == b"MZ" else ""})
             except Exception:
                 pass
     if risky_inside:
@@ -1046,18 +1162,26 @@ def inspect(name: str, data: bytes, text: str = "", size: int | None = None, dep
         return {"findings": found, "facts": facts}
     if depth == 0 and not partial:
         facts["sha256"] = hashlib.sha256(data).hexdigest()
+        if category != "media":
+            facts["tlsh"] = fuzzy.tlsh(data)
+    ioc_src = ""
     if real == "pe":
         pf, pfacts = pe_inspect(data)
         found += pf
         facts.update(pfacts)
-        sfound, urls = scan_strings(strings_text(data))
+        if depth == 0:
+            facts["imphash"] = fuzzy.imphash(data)
+        ioc_src = strings_text(data)
+        sfound, urls = scan_strings(ioc_src)
         found += sfound
         if urls:
             facts["urls"] = urls[:12]
         if category == "program":
-            found.append(_f("warn", "это программа Windows: при запуске она получит доступ ко всему на компьютере", 20))
+            found.append(_f("warn", "это программа Windows: при запуске она получит доступ ко всему на компьютере", 20,
+                            rule="type:program"))
     elif real in ("elf", "macho"):
-        sfound, urls = scan_strings(strings_text(data))
+        ioc_src = strings_text(data)
+        sfound, urls = scan_strings(ioc_src)
         found += sfound
         found.append(_f("info", f"это {TYPE_NAMES[real]} — на Windows сама не запустится", 2))
     elif real == "lnk":
@@ -1065,24 +1189,29 @@ def inspect(name: str, data: bytes, text: str = "", size: int | None = None, dep
         found += lf
         facts.update(lfacts)
         facts["sample"] = f"Ярлык ведёт на: {lfacts.get('lnk_target')}\nПараметры: {lfacts.get('lnk_args')}"
+        ioc_src = facts["sample"]
     elif real == "url":
         t = text_of(data, 1 << 16)
         m = re.search(r"(?im)^url=(.+)$", t)
         url = m.group(1).strip() if m else ""
         facts["urls"] = [url] if url else []
+        ioc_src = url
         if url.lower().startswith(("file:", "\\\\", "smb:")):
             found.append(_f("danger", f"ссылка-ярлык ведёт на файл на чужом сервере ({url[:80]}) — так крадут пароль Windows "
                                       "или запускают программу", 40, "trojan"))
         elif url:
             found.append(_f("info", f"ссылка-ярлык ведёт на {url[:120]}", 4))
     elif real in ("script", "text", "hta") and (category in ("script", "web") or real != "text"):
-        found += script_inspect(text_of(data), ext)
+        ioc_src = text_of(data)
+        found += script_inspect(ioc_src, ext)
         if category == "script":
-            found.append(_f("warn", "это сценарий: при запуске он выполняет команды на компьютере", 16))
+            found.append(_f("warn", "это сценарий: при запуске он выполняет команды на компьютере", 16,
+                            rule="type:script"))
             facts["type"] = f"сценарий {ext}".strip()
         facts["sample"] = text_of(data, 1 << 16)[:3000]
     elif real in ("html", "svg", "hta") or category == "web":
         t = text_of(data)
+        ioc_src = t
         facts["sample"] = t[:3000]
         found += html_inspect(t)
         found += [f for f in script_inspect(t, ext) if f["level"] == "danger"]
@@ -1116,12 +1245,19 @@ def inspect(name: str, data: bytes, text: str = "", size: int | None = None, dep
             found.append(_f("danger" if any(n.lower().endswith(".lnk") for n in names) else "warn",
                             "внутри образа: " + ", ".join(names[:4]), 24, "trojan"))
     elif real == "class":
-        sfound, _ = scan_strings(strings_text(data))
+        ioc_src = strings_text(data)
+        sfound, _ = scan_strings(ioc_src)
         found += sfound
+    if not ioc_src and category not in ("media", "archive") and real not in ("zip", "rar", "7z", "apk", "jar"):
+        ioc_src = strings_text(data[:8 << 20])
+    if ioc_src:
+        facts["iocs"] = merge_iocs(facts.get("iocs"), iocs(ioc_src))
     if category == "android" and real != "apk":
-        found.append(_f("warn", "приложение для Android прислали файлом: ставь приложения только из Google Play или RuStore", 12))
+        found.append(_f("warn", "приложение для Android прислали файлом: ставь приложения только из Google Play или RuStore", 12,
+                        rule="type:android"))
     if category in ("other-risky",):
-        found.append(_f("warn", f"файлы {ext} умеют запускать код — открывай, только если ждал его", 18))
+        found.append(_f("warn", f"файлы {ext} умеют запускать код — открывай, только если ждал его", 18,
+                        rule="type:runs-code"))
     if category == "media" and real in ("png", "jpeg", "gif", "webp", "mp4", "mp3", "ogg", "mkv", "avi", "wav", "flac", "bmp"):
         tail = data[-(1 << 20):]
         if b"MZ" in tail and b"This program cannot be run" in tail:
@@ -1155,28 +1291,45 @@ def context_findings(text: str, facts: dict) -> list[dict]:
 LEVEL_ORDER = {"danger": 3, "warn": 2, "info": 1, "ok": 0}
 
 
-def verdict(rep: dict, engines: list[dict] | None = None, origin: list[dict] | None = None) -> dict:
-    """Итог по разбору, антивирусам и тому, откуда файл: безопасно / осторожно / опасно и что это."""
+def verdict(rep: dict, engines: list[dict] | None = None, origin: list[dict] | None = None,
+            tune: dict | None = None, mark: str = "", trust: int = 0) -> dict:
+    """Итог по разбору, антивирусам и тому, откуда файл: безопасно / осторожно / опасно и что это.
+
+    tune — поправки весов примет после ложных тревог ({имя приметы: множитель}); mark — отметка пользователя для этого
+    файла («bad» — это вирус, «safe» — ложная тревога); trust — ±реп отправителя (1 — свой, −1 — не доверяю)."""
     engines = engines or []
-    found = list(rep["findings"]) + list(origin or [])
+    found = [dict(f) for f in list(rep["findings"]) + list(origin or [])]
     facts = rep["facts"]
     category = facts.get("category", "other")
-    detected = [e for e in engines if e.get("status") in ("detected", "removed")]
+    risky = category in RISKY_CATEGORIES | {"archive", "other-risky"}
+    detected, hard_by = [], ""
     sig = next((e for e in engines if e.get("engine") == "signature"), None)
     trusted = bool(sig and sig.get("status") == "valid")
     for e in engines:
-        if e.get("status") == "detected":
-            kind = kind_from_name(e.get("name") or e.get("label") or "")
-            found.append(_f("danger", f"{e['title']}: {e.get('name') or e.get('label') or 'угроза'}", 80, kind))
-        elif e.get("status") == "removed":
-            found.append(_f("danger", f"{e['title']} удалил файл сразу, как только его увидел — это угроза", 80, "trojan"))
-        elif e.get("status") == "suspicious":
+        st, label = e.get("status"), e.get("name") or e.get("label") or ""
+        if st == "detected":
+            kind = kind_from_name(label)
+            if kind in PUA_KINDS:
+                found.append(_f("warn", f"{e['title']}: {label or 'нежелательная программа'} — средство взлома или "
+                                        "нежелательная программа", 30, kind, rule="engine:pua", src="engine"))
+                continue
+            detected.append(e)
+            hard_by = hard_by or e["title"]
+            found.append(_f("danger", f"{e['title']}: {label or 'угроза'}", 80, kind, rule="engine:detected",
+                            src="engine", hard=True))
+        elif st == "removed":
+            detected.append(e)
+            hard_by = hard_by or e["title"]
+            found.append(_f("danger", f"{e['title']} удалил файл сразу, как только его увидел — это угроза", 80,
+                            "trojan", rule="engine:removed", src="engine", hard=True))
+        elif st == "suspicious":
             found.append(_f("warn", f"{e['title']}: {e.get('detail') or 'подозрительный'}", 24,
-                            kind_from_name(e.get("label") or "")))
-        elif e.get("status") == "clean" and e.get("engine") in ("defender", "amsi"):
-            found.append(_f("ok", f"{e['title']}: угроз не найдено", -6))
-        elif e.get("status") == "clean" and e.get("engine") == "virustotal":
-            found.append(_f("ok", f"VirusTotal: {e.get('detail') or 'ни один антивирус не считает опасным'}", -10))
+                            kind_from_name(e.get("label") or ""), rule="engine:suspicious", src="engine"))
+        elif st == "clean" and e.get("engine") in ("defender", "amsi"):
+            found.append(_f("ok", f"{e['title']}: угроз не найдено", -6, rule="engine:clean", src="engine"))
+        elif st == "clean" and e.get("engine") == "virustotal":
+            found.append(_f("ok", f"VirusTotal: {e.get('detail') or 'ни один антивирус не считает опасным'}", -10,
+                            rule="engine:vt-clean", src="engine"))
     company = (facts.get("company") or facts.get("description") or "").lower()
     if category == "program" and not trusted and any(b in company for b in BRANDS):
         brand = next(b for b in BRANDS if b in company)
@@ -1184,17 +1337,36 @@ def verdict(rep: dict, engines: list[dict] | None = None, origin: list[dict] | N
                         f"программа выдаёт себя за «{brand.title()}», но не подписана этой компанией", 30, "trojan"))
     if sig:
         if sig.get("status") == "valid":
-            found.append(_f("ok", f"подписана разработчиком: {sig.get('signer') or 'подпись действительна'}", -30))
+            found.append(_f("ok", f"подписана разработчиком: {sig.get('signer') or 'подпись действительна'}", -30,
+                            rule="sig:valid", src="engine"))
         elif sig.get("status") == "broken":
-            found.append(_f("danger", "подпись разработчика повреждена — файл изменили после подписи", 40, "trojan"))
+            found.append(_f("danger", "подпись разработчика повреждена — файл изменили после подписи", 40, "trojan",
+                            rule="sig:broken", src="engine"))
         elif sig.get("status") == "untrusted":
-            found.append(_f("warn", "подпись есть, но ей нельзя доверять (самодельная или отозванная)", 12))
+            found.append(_f("warn", "подпись есть, но ей нельзя доверять (самодельная или отозванная)", 12,
+                            rule="sig:untrusted", src="engine"))
         elif sig.get("status") == "none" and category == "program":
-            found.append(_f("info", "у программы нет подписи разработчика", 6))
+            found.append(_f("info", "у программы нет подписи разработчика", 6, rule="sig:none"))
+    if mark == "bad":
+        found.append(_f("danger", "ты отметил: это вирус", 90, rule="mark:bad", src="mark"))
+    hard = bool(detected) or any(f.get("hard") for f in found)
+    if not hard_by:
+        hard_by = next((f.get("by") or "" for f in found if f.get("hard")), "")
+    soft_dropped = False
+    if trust > 0:
+        kept = [f for f in found if f.get("rule") not in SOFT_RULES]
+        soft_dropped, found = len(kept) != len(found), kept
+    if trust < 0 and risky:
+        found.append(_f("warn", "ты пометил его −реп", 20, rule="rep:minus", src="rep"))
+    if tune:
+        for f in found:
+            m = tune.get(f.get("rule") or "")
+            if m and f["w"] > 0 and not f.get("hard") and f.get("src") != "engine":
+                f["w"] = int(round(f["w"] * m))
     score = sum(f["w"] for f in found)
     kinds = Counter()
     for f in found:
-        if f["kind"] and f["w"] > 0:
+        if f.get("kind") and f["w"] > 0:
             kinds[f["kind"]] += f["w"]
     strong = any(f["level"] == "danger" and f["w"] >= 40 for f in found)
     if detected:
@@ -1203,13 +1375,17 @@ def verdict(rep: dict, engines: list[dict] | None = None, origin: list[dict] | N
         status = "danger"
     elif score >= 25:
         status = "warn"
-    elif category in RISKY_CATEGORIES and not trusted:
+    elif category in RISKY_CATEGORIES and not trusted and trust <= 0:
+        status = "warn"
+    elif trust < 0 and risky:
         status = "warn"
     elif facts.get("partial") and category not in ("media", "text", "document"):
         status = "unknown"
     else:
         status = "ok"
     if trusted and status == "warn" and not any(f["level"] == "danger" for f in found) and score < 40:
+        status = "ok"
+    if trust > 0 and status == "warn" and not any(f["level"] in ("warn", "danger") and f["w"] > 0 for f in found):
         status = "ok"
     kind = ""
     for e in detected:
@@ -1220,22 +1396,44 @@ def verdict(rep: dict, engines: list[dict] | None = None, origin: list[dict] | N
         best, w = kinds.most_common(1)[0]
         if w >= 25 or status == "danger":
             kind = best
+    pua = status == "warn" and any(f.get("rule") == "engine:pua" for f in found)
+    if pua:
+        kind = next(f["kind"] for f in found if f.get("rule") == "engine:pua")
     title = {
-        "danger": f"Опасно: {KIND_SHORT[kind]}" if kind else "Опасно: похоже на вирус",
-        "warn": f"Подозрительно: похоже на {KIND_SHORT[kind]}" if kind and score >= 40 else
+        "danger": f"Опасно: {KIND_SHORT[kind]}" if kind in KIND_SHORT else "Опасно: похоже на вирус",
+        "warn": "Осторожно: средство взлома или нежелательная программа" if pua else
+                f"Подозрительно: похоже на {KIND_SHORT[kind]}" if kind in KIND_SHORT and score >= 40 else
                 ("Осторожно: программа" if category in RISKY_CATEGORIES else "Осторожно"),
         "ok": "Похоже, безопасно",
         "unknown": "Проверить полностью не вышло",
     }[status]
+    top: list[dict] = []
+    if mark == "safe":
+        if hard:
+            top.append({"level": "info", "src": "mark",
+                        "text": f"ты отметил «Ложная тревога», но файл знает {hard_by or 'антивирус'} — щит остаётся"})
+        else:
+            status, kind, title = "ok", "", "Безопасно — ты отметил"
+            top.append({"level": "ok", "text": "ты отметил: ложная тревога", "src": "mark"})
+    if trust > 0:
+        if status == "danger":
+            top.append({"level": "danger", "src": "rep", "text": "у тебя он +реп, но файл опасен: возможно, его аккаунт "
+                                                                 "взломан — спроси у него другим способом"})
+        elif status == "ok" and mark != "safe" and (risky or soft_dropped):
+            title = "Безопасно: от своего"
+            top.append({"level": "ok", "text": "у тебя он +реп — запускай, только если ждал этот файл от него", "src": "rep"})
     found.sort(key=lambda f: (-LEVEL_ORDER.get(f["level"], 0), -abs(f["w"])))
-    seen, reasons = set(), []
+    seen, reasons = set(), list(top)
     for f in found:
         if f["text"] in seen:
             continue
         seen.add(f["text"])
-        reasons.append({"level": f["level"], "text": f["text"]})
+        reasons.append({"level": f["level"], "text": f["text"], "src": f.get("src", "")})
+    evidence = list(dict.fromkeys(f["ev"] for f in found if f.get("ev")))
+    rules = sorted({f["rule"] for f in found if f.get("rule") and f["w"] > 0})
     return {"status": status, "kind": kind, "kind_about": KIND_ABOUT.get(kind, ""), "title": title,
-            "score": max(0, min(100, score)), "reasons": reasons[:24]}
+            "score": max(0, min(100, score)), "reasons": reasons[:24], "hard": hard, "hard_by": hard_by,
+            "rules": rules, "evidence": evidence}
 
 
 # ------------------------------------------------------------------------ антивирусы, подпись, VirusTotal

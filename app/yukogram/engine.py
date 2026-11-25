@@ -710,12 +710,13 @@ class Engine:
                 found.append(f("danger", "Telegram пометил отправителя как " + ("мошенника" if s.get("scam") else "фейковый аккаунт"),
                                60, "phishing"))
             elif stranger:
-                found.append(f("warn", "прислал человек не из твоих контактов", 8))
+                found.append(f("warn", "прислал человек не из твоих контактов", 8, rule="origin:stranger"))
         kind_ru = {"private": "личка", "group": "группа", "channel": "канал"}.get(info.get("kind"), "")
         rows.append({"label": "Чат", "value": info["name"] + (f" · {kind_ru}" if kind_ru else ""), "level": ""})
         if meta.get("first") and risky and not meta.get("out"):
             rows.append({"label": "Переписка", "value": "файл пришёл первым же сообщением в этом чате", "level": "warn"})
-            found.append(f("warn", "файл пришёл первым же сообщением — так пишут незнакомцы-мошенники", 12))
+            found.append(f("warn", "файл пришёл первым же сообщением — так пишут незнакомцы-мошенники", 12,
+                           rule="origin:first"))
         fwd = meta.get("fwd")
         if fwd:
             value = fwd.get("name") or "скрытый отправитель"
