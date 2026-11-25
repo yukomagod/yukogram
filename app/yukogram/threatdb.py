@@ -277,7 +277,7 @@ class ThreatDB:
                 info = json.loads(r["info"] or "{}")
             except ValueError:
                 info = {}
-            out.append({"key": r["report_key"], "t": r["t"], "strength": r["strength"], "items": r["n"],
+            out.append({"key": r["report_key"], "t": int(info.get("t") or r["t"]), "strength": r["strength"], "items": r["n"],
                         "name": info.get("name", ""), "kind": info.get("kind", ""), "family": info.get("family", ""),
                         "sender": info.get("sender", ""), "chat": info.get("chat", "")})
         return out

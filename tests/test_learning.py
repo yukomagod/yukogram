@@ -739,10 +739,11 @@ class LearningInChats(T.EngineCase):
         self.assertFalse([e for e in self.drain() if e["type"] == "notify"], "второй раз не уведомляет")
 
     async def test_sync_needs_key_and_waits_an_hour(self) -> None:
+        fake = self.engine.feeds = FakeFeeds()
         self.engine.settings.update({"abuse_key": ""})
         with self.assertRaises(T.config.UserError):
             await self.engine.learn_sync()
-        fake = self.engine.feeds = FakeFeeds()
+        self.assertFalse(self.engine.learn_summary()["has_key"])
         self.engine.settings.update({"abuse_key": "KEY123"})
         await self.engine.learn_sync()
         res = await self.engine.learn_sync()
@@ -791,19 +792,45 @@ class LearningInChats(T.EngineCase):
         self.assertFalse(row.get("entity"))
 
     async def test_summary_forget_and_reset(self) -> None:
+        base = self.engine.learn_summary()["counts"]["learned"]  # в демо уже есть выученное «из прошлого»
         r = await self.check("102", "фото_с_дачи.scr")
         r2 = await self.check("101", "a_tool.exe", _stealer())
         s = self.engine.learn_summary()
-        self.assertEqual(s["counts"]["learned"], 2)
-        self.assertEqual({x["key"] for x in s["learned"]}, {r["key"], r2["key"]})
+        self.assertEqual(s["counts"]["learned"], base + 2)
+        self.assertLessEqual({r["key"], r2["key"]}, {x["key"] for x in s["learned"]})
         await self.engine.learn_forget(r2["key"])
-        self.assertEqual(self.engine.learn_summary()["counts"]["learned"], 1)
+        self.assertEqual(self.engine.learn_summary()["counts"]["learned"], base + 1)
         await self.engine._fc_recheck(None, lower=True)
-        self.assertEqual(self.engine.learn_summary()["counts"]["learned"], 1, "забытое само не возвращается")
+        self.assertEqual(self.engine.learn_summary()["counts"]["learned"], base + 1, "забытое само не возвращается")
         await self.engine.learn_reset()
         await self.engine._fc_recheck(None, lower=True)
         self.assertEqual(self.engine.learn_summary()["counts"]["learned"], 0, "сброшенное само не возвращается")
         self.assertEqual(self.engine.file_check_get(r["key"])["status"], "danger", "сам файл по-прежнему опасен")
+
+
+class DemoLearning(T.EngineCase):
+    """Демо-режим: «Чему научился» не пустой, базы обновляются без сети."""
+
+    async def test_demo_seeds_learning(self) -> None:
+        s = self.engine.learn_summary()
+        self.assertGreater(s["counts"]["samples"], 1000)
+        self.assertTrue(s["has_key"], "в демо ключ не нужен")
+        self.assertTrue(s["learned"])
+        self.assertEqual([x["value"] for x in s["rep"]], [-1])
+        self.assertTrue(s["sources"]["malwarebazaar"].get("ok"))
+        self.assertIn("rep", self.engine.state()["learn"])
+        before = s["counts"]["samples"]
+        r = await self.engine.learn_sync()
+        self.assertFalse(r.get("skipped"))
+        self.assertGreater(r["counts"]["samples"], before)
+
+    async def test_demo_cheat_channel_has_rep_buttons(self) -> None:
+        msgs = self.engine.tg._chats["-1005"]["msgs"]
+        m = next(x for x in msgs if x.get("media") == "file")
+        r = await self.engine.file_check("-1005", m["id"])
+        row = next(x for x in r["origin"] if x["label"] == "Переслано из")
+        self.assertEqual((row["entity"], row["rep"]), ("c:777", -1))
+        self.assertTrue(any("−реп" in x["text"] for x in r["reasons"]))
 
 
 if __name__ == "__main__":

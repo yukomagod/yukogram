@@ -249,6 +249,8 @@ function onEvent(ev) {
       break;
     case 'usage': if (S.state) { S.state.usage = ev.usage; renderTop(); } break;
     case 'filecheck': onFilecheck(ev); break;
+    case 'learn': onLearn(ev); break;
+    case 'rep': onRep(ev); break;
     case 'limits':
       if (!S.state) break;
       S.state.limits = ev.limits;
@@ -877,8 +879,15 @@ function fcAdvice(r) {
 
 function fcReportHtml(r) {
   const f = r.facts || {};
-  const rows = (list) => list.map((x) => `<div class="fc-row ${esc(x.level || '')}"><span>${esc(x.label)}</span><b>${esc(x.value)}</b></div>`).join('');
-  const reasons = (r.reasons || []).map((x) => `<li class="${esc(x.level)}">${shield(x.level === 'info' ? 'none' : x.level)}<span>${esc(x.text)}</span></li>`).join('');
+  const rows = (list) => list.map((x) => `<div class="fc-row ${esc(x.level || '')}"><span>${esc(x.label)}</span><b>${esc(x.value)}${x.entity ? repBtns(x.entity, x.ekind, x.ename, x.rep || 0) : ''}</b></div>`).join('');
+  const reasons = (r.reasons || []).map((x) => `<li class="${esc(x.level)}">${shield(x.level === 'info' ? 'none' : x.level)}<span>${esc(x.text)}${SRC_TAG[x.src] ? ` <em class="fc-src ${String(x.src).startsWith('base') ? 'base' : esc(x.src)}">${SRC_TAG[x.src]}</em>` : ''}</span></li>`).join('');
+  const learnedNote = r.learned === 'full' ? 'Анализатор запомнил приметы этого файла — узнает его копии и переделки.'
+    : r.learned === 'weak' ? 'Анализатор запомнил приметы этого файла, но осторожно — пока это не подтвердится.' : '';
+  const marks = r.key && r.status !== 'unknown' && !r.error ? `<section class="fc-sec fc-marks"><h3>Твоя отметка</h3>
+    ${r.hard ? `<p class="fc-hardnote">${shield('danger')}<span>Это не ложная тревога: файл знает ${esc(r.hard_by || 'антивирус')}.</span></p>`
+      : `<div class="fc-markbtns"><button class="btn ${r.mark === 'bad' ? 'on bad' : ''}" data-act="fc-mark" data-key="${esc(r.key)}" data-mark="${r.mark === 'bad' ? '' : 'bad'}" aria-pressed="${r.mark === 'bad'}">${shield('danger')} Это вирус</button><button class="btn ${r.mark === 'safe' ? 'on good' : ''}" data-act="fc-mark" data-key="${esc(r.key)}" data-mark="${r.mark === 'safe' ? '' : 'safe'}" aria-pressed="${r.mark === 'safe'}">${shield('ok')} Ложная тревога</button></div>
+        <p class="muted small">Анализатор учится на твоих отметках. Нажми ещё раз, чтобы снять.</p>`}
+    ${learnedNote ? `<p class="muted small fc-learned">${ICON.spark}<span>${learnedNote}</span></p>` : ''}</section>` : '';
   const engines = (r.engines || []).map((e) => {
     const txt = e.engine === 'signature'
       ? ({ valid: `подписана: ${e.signer || 'подпись действительна'}`, none: 'подписи разработчика нет', broken: 'подпись повреждена', untrusted: `подпись недоверенная${e.signer ? ' (' + e.signer + ')' : ''}` }[e.status] || 'не удалось проверить')
@@ -899,6 +908,7 @@ function fcReportHtml(r) {
     <div class="fc-meter ${esc(r.status)}" title="Насколько опасно: ${r.score || 0} из 100"><i style="--w:${((r.score || 0) / 100).toFixed(3)}"></i></div>
     ${about.length ? `<p class="fc-about muted">${about.map(esc).join(' · ')}</p>` : ''}
     ${reasons ? `<section class="fc-sec"><h3>Почему так</h3><ul class="fc-reasons">${reasons}</ul></section>` : ''}
+    ${marks}
     ${engines ? `<section class="fc-sec"><h3>Антивирусы и подпись</h3>${engines}</section>` : ''}
     ${(r.origin || []).length ? `<section class="fc-sec"><h3>Откуда файл</h3>${rows(r.origin)}</section>` : ''}
     ${inner}${urls}
@@ -954,6 +964,91 @@ function onFilecheck(ev) {
   if (ev.badge?.status === 'danger' && S.cur !== ev.chat_id && windowFocused()) toast(`⚠ Опасный файл в чате «${chatName(ev.chat_id)}»: ${ev.badge.title}`, 'err', 9000);
 }
 
+// Анализатор учится: откуда причина, ±реп, «Чему научился»
+const SRC_TAG = { 'base-exact': 'база abuse.ch', 'base-fuzzy': 'база abuse.ch', 'base-ioc': 'база abuse.ch', learned: 'опыт', mark: 'твоя отметка', rep: '±реп' };
+function entityOfChat(c) {
+  if (!c) return '';
+  const id = String(c.id || '');
+  if (c.kind === 'private') return /^\d+$/.test(id) ? 'u:' + id : '';
+  if (c.kind === 'channel') return 'c:' + id.replace(/^-100/, '').replace(/^-/, '');
+  return '';
+}
+const repOf = (e) => (e && S.state?.learn?.rep?.[e]) || 0;
+const repChip = (v) => (v ? `<span class="repchip ${v > 0 ? 'plus' : 'minus'}" title="${v > 0 ? 'Ты пометил: свой, доверяю' : 'Ты пометил: не доверяю'}">${v > 0 ? '+реп' : '−реп'}</span>` : '');
+function repBtns(entity, kind, name, v) {
+  const b = (val, cls, label, tip) => `<button class="repbtn ${cls} ${v === val ? 'on' : ''}" data-act="rep-set" data-entity="${esc(entity)}" data-kind="${esc(kind || '')}" data-name="${esc(name || '')}" data-v="${v === val ? 0 : val}" data-val="${val}" aria-pressed="${v === val}" title="${tip}">${label}</button>`;
+  return `<span class="repbtns" data-entity="${esc(entity)}">${b(1, 'plus', '+реп', 'Свой: его файлы проверяются мягче (настоящую опасность это не прячет)')}${b(-1, 'minus', '−реп', 'Не доверяю: его файлы проверяются всегда и строже')}</span>`;
+}
+function syncRepButtons(entity, v) {
+  $$(`.repbtns[data-entity="${CSS.escape(entity)}"] .repbtn`).forEach((btn) => {
+    const val = +btn.dataset.val;
+    btn.classList.toggle('on', v === val);
+    btn.setAttribute('aria-pressed', String(v === val));
+    btn.dataset.v = v === val ? 0 : val;
+  });
+}
+function applyRepList(list) {
+  if (!S.state) return;
+  S.state.learn = { ...(S.state.learn || {}), rep: Object.fromEntries((list || []).map((x) => [x.entity, x.value])) };
+}
+function agoText(t) {
+  const s = Math.max(0, Date.now() / 1000 - t);
+  if (s < 90) return 'только что';
+  if (s < 3600) { const m = Math.round(s / 60); return `${m} ${plural(m, 'минуту', 'минуты', 'минут')} назад`; }
+  if (s < 86400 * 2) { const h = Math.round(s / 3600); return `${h} ${plural(h, 'час', 'часа', 'часов')} назад`; }
+  const d = Math.round(s / 86400);
+  return `${d} ${plural(d, 'день', 'дня', 'дней')} назад`;
+}
+function learnHtml(L) {
+  if (!L) return '<h3>Чему научился</h3><p class="muted"><span class="spin"></span></p>';
+  const c = L.counts || {}, prev = S.learnPrev || {};
+  const tile = (k, label, cls = '') => `<div class="ltile ${cls}"><b data-lc-from="${prev[k] ?? 0}" data-lc-to="${c[k] || 0}">${fmtNum(prev[k] ?? 0)}</b><span>${label}</span></div>`;
+  S.learnPrev = { ...c };
+  const errs = [...new Set(Object.values(L.sources || {}).filter((x) => x && x.ok === false).map((x) => x.error))];
+  const soon = L.manual_after && L.manual_after > Date.now() / 1000;
+  const status = L.busy ? '<span class="spin"></span> обновляю базы…' : L.last_sync ? 'базы обновлены ' + agoText(L.last_sync) : 'базы ещё не обновлялись';
+  const head = `<div class="lhead"><h3>Чему научился</h3><span class="spacer"></span>${L.has_key ? `<span class="muted small">${status}</span><button class="linkbtn" data-act="learn-sync" ${L.busy || soon ? 'disabled' : ''} title="${soon ? 'Обновлять можно не чаще раза в час' : 'Скачать свежие базы abuse.ch сейчас'}">Обновить</button>` : ''}</div>`;
+  const nokey = L.has_key ? '' : `<div class="lnokey">${ICON.shield}<div><b>Добавь бесплатный ключ abuse.ch</b>
+    <ol><li>Открой <a href="https://auth.abuse.ch/" target="_blank" rel="noopener">auth.abuse.ch</a> и войди — через Google, GitHub, X, LinkedIn или по ссылке из письма.</li>
+    <li>В профиле, в разделе «Optional», создай Auth-Key и скопируй его.</li>
+    <li>Вставь его в Настройки → Проверка файлов → «Ключ abuse.ch».</li></ol>
+    <p class="muted small">Тогда анализатор раз в день будет брать свежие базы вирусов и адреса их серверов. Сверка идёт у тебя на компьютере: файлы и их хэши никуда не уходят. Без ключа он учится только на твоих файлах.</p>
+    <button class="btn" data-act="learn-settings">Открыть настройки</button></div></div>`;
+  const tiles = `<div class="ltiles">${L.has_key ? tile('samples', 'свежих вирусов в базе', 'base') + tile('servers', 'адресов их серверов', 'base') + tile('links', 'вредоносных ссылок', 'base') : ''}${tile('learned', 'выучено на твоих файлах', 'own')}${tile('marks', 'твоих отметок', 'own')}${tile('rep', 'с ±реп', 'own')}</div>`;
+  const learned = (L.learned || []).length ? `<div class="llist">${L.learned.map((x) => `<div class="lli"><span class="fico sm"><b>${esc(fileExt(x.name || '').slice(0, 4))}</b></span><span class="fmeta"><span class="fname">${esc(x.name || 'файл')}</span><span class="fsub">${esc(KIND_SHORT[x.kind] || 'опасный файл')}${x.sender ? ' · от ' + esc(x.sender) : x.chat ? ' · ' + esc(x.chat) : ''} · ${esc(listTime(x.t))}${x.strength === 'weak' ? ' · пока не подтверждён' : ''}</span></span><button class="linkbtn" data-act="learn-forget" data-key="${esc(x.key)}">Забыть</button></div>`).join('')}</div>`
+    : '<p class="muted small">Пока ничего: анализатор учится на опасных файлах, которые тебе присылают, и на твоих отметках.</p>';
+  const rep = (L.rep || []).length ? `<h4>Репутация</h4><div class="llist">${L.rep.map((x) => `<div class="lli">${repChip(x.value)}<span class="fmeta"><span class="fname">${esc(x.name || x.entity)}</span><span class="fsub">${x.kind === 'channel' ? 'канал' : 'человек'} · ${esc(listTime(x.t))}</span></span><button class="linkbtn" data-act="rep-set" data-entity="${esc(x.entity)}" data-kind="${esc(x.kind || '')}" data-name="${esc(x.name || '')}" data-v="0">Снять</button></div>`).join('')}</div>` : '';
+  const reset = (L.learned || []).length || c.marks ? '<div class="lfoot"><button class="linkbtn danger" data-act="learn-reset">Сбросить обучение</button></div>' : '';
+  return head + nokey + (errs.length ? `<p class="lerr">${esc(errs.join('; '))}</p>` : '') + tiles + '<h4>Выучено</h4>' + learned + rep + reset;
+}
+function animateCounts(root) {
+  requestAnimationFrame(() => $$('[data-lc-to]', root).forEach((el) => {
+    const from = +el.dataset.lcFrom, to = +el.dataset.lcTo;
+    el.removeAttribute('data-lc-to');
+    countUp(el, from, to, (v) => fmtNum(Math.round(v)), 1400);
+  }));
+}
+function drawLearn() {
+  const box = $('#learn-box');
+  if (!box || !S.learn) return;
+  box.innerHTML = learnHtml(S.learn);
+  animateCounts(box);
+}
+function onLearn(ev) {
+  if (ev.summary) S.learn = ev.summary;
+  if (S.learn) S.learn.busy = !!ev.busy;
+  if (ev.summary && S.state) S.state.learn = { ...(S.state.learn || {}), counts: ev.summary.counts, busy: !!ev.busy };
+  drawLearn();
+}
+function onRep(ev) {
+  if (!S.state) return;
+  const rep = { ...(S.state.learn?.rep || {}) };
+  if (ev.value) rep[ev.entity] = ev.value; else delete rep[ev.entity];
+  S.state.learn = { ...(S.state.learn || {}), rep };
+  syncRepButtons(ev.entity, ev.value || 0);
+  if (S.view) renderChatHead();
+}
+
 // Окно «Проверка файлов»: перетащить, выбрать на компьютере, недавние загрузки, история
 async function openFcTool() {
   S.fcOpen = 'tool';
@@ -968,6 +1063,7 @@ async function openFcTool() {
           <div class="fc-drop" id="fc-drop">${shield('none')}<b>Перетащи файл сюда</b><span class="muted">или</span>
             <button class="btn primary" data-act="fc-pick">Выбрать файл…</button>
             <span class="muted small">Выбранный кнопкой файл проверится вместе с тем, с какого сайта он скачан. Сам файл никуда не отправляется.</span></div>
+          <section class="fc-sec learn" id="learn-box">${learnHtml(S.learn)}</section>
           ${S.state?.demo ? '' : `<section class="fc-sec"><h3>Недавние загрузки</h3>${dl === null ? '<p class="muted"><span class="spin"></span> смотрю папку «Загрузки»…</p>'
             : dl.items.length ? `<div class="fc-list">${dl.items.map((x) => `<button class="fc-li ${x.risky ? 'risky' : ''}" data-act="fc-path" data-path="${esc(x.path)}"><span class="fico sm"><b>${esc(fileExt(x.name).slice(0, 4))}</b></span><span class="fmeta"><span class="fname">${esc(x.name)}</span><span class="fsub">${fmtSize(x.size)}${x.host ? ' · с ' + esc(x.host) : ''} · ${esc(listTime(x.t))}</span></span></button>`).join('')}</div>` : '<p class="muted">В папке «Загрузки» пусто.</p>'}</section>`}
           <section class="fc-sec"><h3>Уже проверено</h3>${hist === null ? '<p class="muted"><span class="spin"></span></p>' : hist.items.length
@@ -977,8 +1073,11 @@ async function openFcTool() {
       </div>`;
   };
   draw(null, null);
+  animateCounts(m);
+  api('/api/learn').then((L) => { S.learn = L; drawLearn(); }).catch(() => {});
   const [dl, hist] = await Promise.all([S.state?.demo ? { items: [] } : api('/api/filecheck/downloads').catch(() => ({ items: [] })), api('/api/filecheck/history').catch(() => ({ items: [] }))]);
   draw(dl, hist);
+  animateCounts(m);
 }
 
 async function fcRun(promise, name) {
@@ -1380,7 +1479,7 @@ function renderChatHead() {
   el.innerHTML = `<div class="chead-row">
       <button class="iconbtn back" data-act="close-chat" aria-label="Назад к чатам">${ICON.back}</button>
       <button class="chead-who" data-act="profile" data-id="${esc(c.id)}" title="Профиль">${avatar(c.name, c.id)}
-      <div class="ctitle-wrap"><div class="ctitle">${esc(c.name)}</div><div class="csub" id="csub">${chatSub(c)}</div></div></button>
+      <div class="ctitle-wrap"><div class="ctitle">${esc(c.name)}${repChip(repOf(entityOfChat(c)))}</div><div class="csub" id="csub">${chatSub(c)}</div></div></button>
       <span class="spacer"></span>
       <button class="iconbtn" data-act="chat-search" title="Поиск в этом чате" aria-label="Поиск в чате">${ICON.search}</button>
       ${dv ? `<div class="seg seg-sm" role="group" aria-label="Что делает Yukogram в этом чате" title="${esc(modeHint(c.mode, c.tone))}">${MODES.map((m) => `<button data-act="set-mode" data-v="${m.id}" aria-pressed="${c.mode === m.id}" class="${c.mode === m.id ? 'on ' + m.id : ''}">${m.name}</button>`).join('')}</div>
@@ -1604,6 +1703,8 @@ async function openProfile(pid) {
   if (p.kind === 'private') acts.push(`<button class="btn primary" data-act="prof-open" data-id="${esc(p.id)}">Написать</button>`);
   else acts.push(`<button class="btn primary" data-act="prof-open" data-id="${esc(p.id)}">Открыть</button>`);
   if (p.kind !== 'private' && !p.joined && !isChat) acts.push(`<button class="btn" data-act="join" data-id="${esc(p.id)}">${p.kind === 'channel' ? 'Подписаться' : 'Вступить'}</button>`);
+  const ent = p.kind === 'private' ? (p.bot ? '' : entityOfChat({ id: p.id, kind: 'private' })) : p.kind === 'channel' ? entityOfChat({ id: p.id, kind: 'channel' }) : '';
+  if (ent) acts.push(repBtns(ent, p.kind === 'private' ? 'user' : 'channel', p.name, repOf(ent)));
   m.innerHTML = `<div class="sm-back" data-act="profile-close"></div>
     <div class="sm-panel prof-panel" role="dialog" aria-label="Профиль">
       <header class="sm-head"><b>${p.kind === 'private' ? 'Профиль' : p.kind === 'channel' ? 'Канал' : 'Группа'}</b><span class="spacer"></span><button class="iconbtn" data-act="profile-close" aria-label="Закрыть">${ICON.close}</button></header>
@@ -2970,6 +3071,9 @@ function renderSettings() {
       ${field('filecheck_notify', 'Предупреждать об опасных', sw('filecheck_notify'), 'Уведомление, если прислали вирус, стиллер или фишинг.')}
       ${S.state.windows ? field('filecheck_defender', 'Защитник Windows', sw('filecheck_defender'), 'Ещё одна проверка — базами Защитника и облаком Microsoft. Если он найдёт угрозу, Windows может и сама показать уведомление — это нормально.') : ''}
       ${field('vt_key', 'Ключ VirusTotal', txt('vt_key', 'необязательно', 'password'), 'Бесплатный ключ: зарегистрируйся на <a href="https://www.virustotal.com/gui/join-us" target="_blank" rel="noopener">virustotal.com</a> → профиль → API Key. Тогда к итогу добавится мнение ~70 антивирусов. Туда уходит только хэш (отпечаток) файла, сам файл — нет.')}
+      ${field('learn_feeds', 'Учиться на свежих базах abuse.ch', sw('learn_feeds'), 'Раз в день Yukogram скачивает открытые списки свежих вирусов и адресов их серверов и сверяет с ними файлы — у тебя на компьютере. Файлы и их хэши никуда не уходят. Нужен ключ ниже.')}
+      ${field('abuse_key', 'Ключ abuse.ch', txt('abuse_key', 'бесплатный', 'password'), 'Получи его на <a href="https://auth.abuse.ch/" target="_blank" rel="noopener">auth.abuse.ch</a>: войди (Google, GitHub, X, LinkedIn или письмом) и в профиле, в разделе «Optional», создай Auth-Key. Ключ хранится только на этом компьютере.')}
+      <div class="actions"><button class="btn" data-act="fc-tool">${ICON.spark} Чему научился анализатор</button></div>
     </section>
 
     <section class="sec" id="sec-privacy"><h2>Журнал и приватность</h2>
@@ -3330,6 +3434,42 @@ const ACT = {
     if (S.fcOpen === rep.key) showFcReport(rep);
   },
   'fc-copy': (a) => { navigator.clipboard?.writeText(a.dataset.v).then(() => toast('Скопировано'), () => {}); },
+  'fc-mark': async (a) => {
+    const mark = a.dataset.mark;
+    const r = await run(() => api('/api/filecheck/mark', { key: a.dataset.key, mark }));
+    if (!r || !r.key) return;
+    if (S.fcOpen === r.key) showFcReport(r);
+    toast(mark === 'bad' ? 'Запомнил: это вирус' : mark === 'safe' ? 'Запомнил: ложная тревога' : 'Отметка снята');
+  },
+  'rep-set': async (a) => {
+    const v = +a.dataset.v, name = a.dataset.name || '';
+    const r = await run(() => api('/api/rep', { entity: a.dataset.entity, kind: a.dataset.kind, name, value: v }));
+    if (!r) return;
+    applyRepList(r.rep);
+    syncRepButtons(r.entity, r.value);
+    if (S.view) renderChatHead();
+    if (S.fcReport && S.fcOpen === S.fcReport.key) {
+      try { showFcReport(await api('/api/filecheck/get?key=' + enc(S.fcReport.key))); } catch (e) { /* проверку могли убрать */ }
+    }
+    if (S.learn) { S.learn.rep = r.rep; S.learn.counts = { ...(S.learn.counts || {}), rep: r.rep.length }; drawLearn(); }
+    toast(v > 0 ? `${name || 'Отметка'}: +реп` : v < 0 ? `${name || 'Отметка'}: −реп` : 'Отметка снята');
+  },
+  'learn-sync': async () => {
+    if (S.learn) { S.learn.busy = true; drawLearn(); }
+    const r = await run(() => api('/api/learn/sync', {}));
+    if (r) { S.learn = r; toast(r.skipped || 'Базы обновлены'); } else if (S.learn) S.learn.busy = false;
+    drawLearn();
+  },
+  'learn-forget': async (a) => {
+    const r = await run(() => api('/api/learn/forget', { key: a.dataset.key }));
+    if (r) { S.learn = r; drawLearn(); toast('Забыл этот файл'); }
+  },
+  'learn-reset': async () => {
+    if (!confirm('Сбросить всё, чему анализатор научился на твоих файлах, и твои отметки? Свежие базы и ±реп останутся.')) return;
+    const r = await run(() => api('/api/learn/reset', {}));
+    if (r) { S.learn = r; drawLearn(); toast('Обучение сброшено'); }
+  },
+  'learn-settings': () => { S.fcOpen = null; closeModal($('#fcmodal')); location.hash = '#settings/files'; },
   'limits-close': () => { S.limOpen = false; renderLimits(); },
   'limits-probe': async () => {
     if (S.limBusy) return;

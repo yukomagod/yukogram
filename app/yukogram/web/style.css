@@ -1304,3 +1304,61 @@ body.fc-dragging::after { content: "Отпусти — проверю файл �
   border: 3px dashed var(--double); border-radius: 24px; background: color-mix(in srgb, var(--panel) 72%, transparent); backdrop-filter: blur(4px);
   font: 600 22px var(--display); color: var(--double); animation: fade .2s ease-out; }
 @media (max-width: 560px) { .fc-row { grid-template-columns: 1fr; gap: 2px; } .fc-hero { flex-direction: column; text-align: center; } }
+
+/* ---------------------------------------------------------------- анализатор учится (2.2.0) */
+.fc-src { font-style: normal; font-size: 11px; padding: 1px 7px; border-radius: 999px; margin-left: 6px; white-space: nowrap;
+  background: color-mix(in srgb, var(--double) 14%, transparent); color: var(--double); vertical-align: 1px; }
+.fc-src.base { background: color-mix(in srgb, #2a9a91 16%, transparent); color: #2a9a91; }
+.fc-src.mark, .fc-src.rep { background: color-mix(in srgb, var(--amber) 16%, transparent); color: var(--amber); }
+.repbtns { display: inline-flex; gap: 4px; margin-left: 8px; vertical-align: middle; }
+.repbtn { font: inherit; font-size: 12px; font-weight: 600; line-height: 1; padding: 4px 9px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--line, rgba(127,127,127,.3)); background: transparent; color: var(--muted, inherit);
+  transition: background .2s, color .2s, border-color .2s, transform .15s; }
+.repbtn:hover { transform: translateY(-1px); }
+.repbtn.plus.on { background: var(--green); border-color: var(--green); color: #fff; }
+.repbtn.minus.on { background: var(--red); border-color: var(--red); color: #fff; }
+.repbtn.on { animation: rep-pop .35s ease; }
+@keyframes rep-pop { 40% { transform: scale(1.15); } }
+.repchip { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; margin-left: 7px; border-radius: 999px;
+  vertical-align: 2px; color: #fff; background: var(--green); }
+.repchip.minus { background: var(--red); }
+.fc-marks .fc-markbtns { display: flex; gap: 8px; flex-wrap: wrap; }
+.fc-marks .btn .shield, .fc-marks .btn svg { width: 16px; height: 16px; }
+.fc-marks .btn.on.bad { background: var(--red); border-color: var(--red); color: #fff; }
+.fc-marks .btn.on.good { background: var(--green); border-color: var(--green); color: #fff; }
+.fc-hardnote { display: flex; gap: 8px; align-items: center; margin: 0; font-weight: 600; }
+.fc-hardnote svg { width: 20px; height: 20px; flex: none; }
+.fc-learned { display: flex; gap: 6px; align-items: center; }
+.fc-learned svg { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.learn .lhead { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.learn .lhead h3 { margin: 0; }
+.learn h4 { margin: 14px 0 6px; font-size: 13px; color: var(--muted, inherit); font-weight: 600; }
+.ltiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+.ltile { position: relative; overflow: hidden; border-radius: 14px; padding: 12px 12px 10px;
+  background: color-mix(in srgb, var(--double) 8%, transparent); border: 1px solid color-mix(in srgb, var(--double) 18%, transparent);
+  animation: ltile-in .5s cubic-bezier(.2,.8,.2,1) both; }
+.ltile.base { background: color-mix(in srgb, #2a9a91 9%, transparent); border-color: color-mix(in srgb, #2a9a91 22%, transparent); }
+.ltile:nth-child(2) { animation-delay: .05s; } .ltile:nth-child(3) { animation-delay: .1s; }
+.ltile:nth-child(4) { animation-delay: .15s; } .ltile:nth-child(5) { animation-delay: .2s; } .ltile:nth-child(6) { animation-delay: .25s; }
+.ltile b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; letter-spacing: -.5px; }
+.ltile span { font-size: 12px; color: var(--muted, inherit); }
+.ltile::after { content: ""; position: absolute; inset: 0; transform: translateX(-120%);
+  background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,.18) 50%, transparent 70%); animation: ltile-shine 2.4s .6s ease-out 1; }
+@keyframes ltile-in { from { opacity: 0; transform: translateY(8px) scale(.97); } }
+@keyframes ltile-shine { to { transform: translateX(120%); } }
+.llist { display: grid; gap: 4px; }
+.lli { display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-radius: 10px; }
+.lli:hover { background: color-mix(in srgb, var(--double) 6%, transparent); }
+.lli .fmeta { flex: 1; min-width: 0; }
+.lnokey { display: flex; gap: 12px; padding: 12px; border-radius: 14px; margin-bottom: 10px;
+  background: color-mix(in srgb, var(--amber) 10%, transparent); border: 1px solid color-mix(in srgb, var(--amber) 26%, transparent); }
+.lnokey > svg { width: 28px; height: 28px; flex: none; fill: none; stroke: var(--amber); stroke-width: 1.6; }
+.lnokey ol { margin: 6px 0; padding-left: 18px; }
+.lerr { color: var(--red); font-size: 13px; margin: 0 0 8px; }
+.lfoot { margin-top: 10px; text-align: right; }
+.linkbtn.danger { color: var(--red); }
+[data-motion="off"] .ltile, [data-motion="off"] .ltile::after, [data-motion="off"] .repbtn.on { animation: none; }
+@media (prefers-reduced-motion: reduce) { .ltile, .ltile::after, .repbtn.on { animation: none; } }
+.sec .actions .btn { display: inline-flex; align-items: center; gap: 7px; }
+.sec .actions .btn > svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round; }

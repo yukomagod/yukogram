@@ -277,8 +277,11 @@ class Engine:
         # Анализатор учится: свежие базы abuse.ch и выученное на своих файлах (threats.db), ±реп отправителей
         self.threats = threatdb.ThreatDB(data_path("threats.db"))
         self.learner = learning.Learner(self.threats)
-        self.feeds = feeds
+        from . import demo as demo_mod  # здесь «demo» — флаг демо-режима, а не модуль
+        self.feeds = demo_mod.FakeFeeds() if self.demo else feeds
         self._learn_busy = False
+        if self.demo:
+            demo_mod.seed_threats(self.threats)
         # Сколько осталось лимитов ИИ: подписка Claude сообщает это с каждым ответом, API — в заголовках
         self.limits = Limits(data_path("limits.json"))
         claude_code.on_limits = self.limits.claude_code
@@ -522,8 +525,8 @@ class Engine:
             "promises": self.promises_summary(),
             "awake": self._awake,
             "limits": self.limits_public(),
-            "learn": {"counts": self.threats.counts(), "has_key": bool(self.settings["abuse_key"]),
-                      "busy": self._learn_busy},
+            "learn": {"counts": self._learn_counts(), "has_key": self._abuse_key() != "", "busy": self._learn_busy,
+                      "rep": {r["entity"]: r["value"] for r in self.threats.rep_list()}},
         }
 
     def _media_state(self) -> dict:
@@ -1079,17 +1082,31 @@ class Engine:
         self.bus.emit("rep", entity=entity, value=v)
         return {"entity": entity, "value": v, "rep": self.threats.rep_list()}
 
+    def _abuse_key(self) -> str:
+        """Ключ abuse.ch; в демо (без сети) он не нужен."""
+        key = self.settings["abuse_key"]
+        if not key and self.demo and isinstance(self.feeds, demo.FakeFeeds):
+            return demo.DEMO_KEY
+        return key
+
+    def _learn_counts(self) -> dict:
+        counts = self.threats.counts()
+        if self.demo:
+            for k, v in (self.threats.meta().get("demo") or {}).items():
+                counts[k] = counts.get(k, 0) + int(v)
+        return counts
+
     def learn_summary(self) -> dict:
         """Чему научился анализатор: сколько знает, когда обновлял базы, что выучил, кого пометил ±реп."""
         meta = self.threats.meta()
         sync = meta.get("sync") or {}
         last = int(sync.get("t") or 0)
         manual = int(sync.get("manual") or 0)
-        return {"counts": self.threats.counts(),
+        return {"counts": self._learn_counts(),
                 "sources": {k: meta.get(k) or {} for k in ("malwarebazaar", "threatfox", "urlhaus")},
                 "last_sync": last, "next_sync": last + LEARN_EVERY if last else 0,
                 "manual_after": manual + LEARN_MANUAL_GAP if manual else 0, "busy": self._learn_busy,
-                "has_key": bool(self.settings["abuse_key"]), "feeds_on": bool(self.settings["learn_feeds"]),
+                "has_key": self._abuse_key() != "", "feeds_on": bool(self.settings["learn_feeds"]),
                 "learned": self.threats.learned_list(30), "rep": self.threats.rep_list(), "demo": self.demo}
 
     def _sync_feeds(self, key: str, first: bool) -> dict:
@@ -1117,7 +1134,7 @@ class Engine:
 
     async def learn_sync(self, manual: bool = True) -> dict:
         """Обновить базы abuse.ch сейчас и пересверить файлы за 30 дней — задним числом."""
-        key = self.settings["abuse_key"]
+        key = self._abuse_key()
         if not key:
             raise UserError("Нужен бесплатный ключ abuse.ch: получи его на auth.abuse.ch и вставь в Настройки → "
                             "Проверка файлов")

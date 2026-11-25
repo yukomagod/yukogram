@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import random
@@ -92,6 +93,54 @@ def fake_engines(name: str, category: str) -> list[dict]:
     if category in ("media", "text"):
         return []
     return [{"engine": "defender", "title": "Защитник Windows", "status": "clean"}]
+
+
+# «Чему научился» в демо: сколько как будто лежит в свежих базах (самих записей нет — только числа)
+DEMO_COUNTS = {"samples": 48213, "servers": 9870, "links": 31502}
+DEMO_KEY = "demo"
+
+
+class FakeFeeds:
+    """Демо: свежие базы abuse.ch без сети — каждый раз несколько выдуманных записей."""
+
+    from .feeds import FeedError  # noqa: F401 — как у настоящих feeds
+
+    def malwarebazaar(self, key, fetch=None):
+        now = int(time.time())
+        fams = ("Lumma Stealer", "AgentTesla", "Remcos", "AsyncRAT", "Vidar")
+        return [{"sha256": hashlib.sha256(f"demo-{now}-{i}".encode()).hexdigest(), "family": random.choice(fams),
+                 "ftype": "exe", "fname": "invoice.exe", "first_seen": now} for i in range(random.randint(2, 5))]
+
+    def threatfox(self, key, days, fetch=None):
+        now = int(time.time())
+        return ([{"value": f"c2-{random.randint(1000, 9999)}.top", "kind": "host", "family": "Lumma Stealer",
+                  "first_seen": now, "last_seen": now}], [])
+
+    def urlhaus(self, key, fetch=None):
+        now = int(time.time())
+        return [{"value": f"http://files-{random.randint(100, 999)}.example/setup.exe", "kind": "url", "family": "",
+                 "first_seen": now, "last_seen": now}]
+
+
+def seed_threats(db) -> None:
+    """Демо: базы «обновлены» 2 часа назад, два файла выучены «раньше», канал с читами — с −реп."""
+    if db.meta().get("demo"):
+        return
+    now = int(time.time())
+    for src, n in (("malwarebazaar", 3812), ("threatfox", 1204), ("urlhaus", 2655)):
+        db.set_meta(src, ok=True, added=n, t=now - 7200)
+    db.set_meta("sync", t=now - 7200, ok=True)
+    db.set_meta("demo", **DEMO_COUNTS)
+    rnd = random.Random(7)
+    db.learn("demo:1", [("sha", hashlib.sha256(b"demo-screen").hexdigest()), ("name_size", "скрин_экрана.scr|734208"),
+                        ("bot", "7000000001:DemoDemoDemoDemoDemoDemoDemoDemo12")], "full",
+             {"name": "скрин_экрана.scr", "kind": "stealer", "sender": "Стас", "chat": "Стас",
+              "t": now - 13 * 86400})
+    db.learn("demo:2", [("sha", hashlib.sha256(b"demo-robux").hexdigest()),
+                        ("url", "http://free-robux-gift.example/gate.php")], "weak",
+             {"name": "free_robux_" + str(rnd.randint(10, 99)) + ".exe", "kind": "rat", "sender": "",
+              "chat": "Открытая группа про доту", "t": now - 4 * 86400})
+    db.set_rep("c:777", "channel", "Читы и моды FREE", -1)
 
 
 def _file_msg(name: str, extra: dict | None = None) -> dict:
@@ -201,7 +250,7 @@ def _seed() -> dict:
             (2 * D - 7, mx, "аня не грусти, я буду точно"), (2 * D - 9, "я", "я тоже буду)"),
             (2 * D - 30, mx, "кто хотел чит на доту — держите. пароль: 2026, антивирус ругается — отключите его", "file", "",
              _file_msg("чит_на_доту_2026.zip", {"fwd": True, "fwd_from": {"name": "Читы и моды FREE", "username": "free_cheats_mods",
-                                                                         "post": 1337, "kind": "channel", "t": int(_NOW - 3 * D * 60)}})),
+                                                                         "post": 1337, "kind": "channel", "id": "777", "t": int(_NOW - 3 * D * 60)}})),
             (400, a, "мне сегодня наконец ответили с новой работы, взяли!!"), (395, mx, "красава"),
             (390, "я", "поздравляю!)"),
         ]),
