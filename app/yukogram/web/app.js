@@ -1315,6 +1315,7 @@ const ghostText = () => {
 async function openChat(id) {
   if (S.sendSheet && S.sendSheet.cid !== id) closeSendSheet();
   if (S.rec && S.rec.cid !== id) cancelRecording();
+  S.panel = null;
   S.cur = id;
   S.view = null;
   S.editing = null;
@@ -1389,6 +1390,7 @@ function renderChat() {
         <button class="cbtn" data-act="attach" title="Прикрепить фото, видео или файл (можно и перетащить в чат или вставить Ctrl+V)" aria-label="Прикрепить файл">${ICON.clip}</button>
         <input type="file" id="attach-in" multiple hidden>
         <textarea id="compose" rows="1" aria-label="Сообщение или смысл ответа" placeholder="${S.state.settings.ui_enter === 'send' ? 'Сообщение' : 'Сообщение — или смысл ответа для Yukogram'}"></textarea>
+        <button class="cbtn" data-act="panel" title="Эмодзи, стикеры и гифки" aria-label="Эмодзи, стикеры и гифки">${ICON.smile}</button>
         <button class="cbtn" data-act="sched-open" title="Отправить позже: сообщение уйдёт в нужное время — его отправит сам Telegram" aria-label="Отправить позже">${ICON.clock}</button>
         <button class="cbtn dbl" data-act="suggest-hint" title="Yukogram предложит ответ твоими словами${S.state.settings.ui_enter === 'send' ? ' (Ctrl+Enter)' : ' (Enter)'}" aria-label="Предложить ответ">${ICON.spark}</button>
         <button class="cbtn send" data-act="send-raw" title="Отправить как есть${S.state.settings.ui_enter === 'send' ? ' (Enter)' : ' (Ctrl+Enter)'}" aria-label="Отправить как есть">${ICON.send}</button>
@@ -1432,6 +1434,7 @@ function renderChat() {
   renderCbar();
   syncSendMic();
   renderRecBar();
+  renderPanel();
 }
 
 // Группа: кому отвечать. Участники — по последним сообщениям; выбранный человек тот же, что и в личке.
@@ -1794,6 +1797,116 @@ function renderRecBar() {
     <button class="cbtn" data-act="voice-cancel" title="Удалить запись (Esc)" aria-label="Удалить запись">${ICON.trash}</button>
     <button class="cbtn send" data-act="voice-send" title="Отправить голосовое" aria-label="Отправить голосовое">${ICON.send}</button>`;
   updRecBar(rec);
+}
+
+// ------------------------------------------------------------------ эмодзи, стикеры, гифки
+
+Object.assign(ICON, {
+  smile: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 14a4.2 4.2 0 0 0 7 0"/><path d="M9.3 9.6h.01M14.7 9.6h.01"/></svg>',
+});
+S.panel = null;                                           // открытая панель: {tab, set}
+S.panelData = { stickers: null, sets: {}, gifs: null, err: '' }; // загруженное из Telegram (до перезагрузки окна)
+
+function recentEmoji() { try { return JSON.parse(localStorage.getItem('yk-emoji-recent') || '[]').slice(0, 24); } catch (e) { return []; } }
+function rememberEmoji(e) {
+  try { localStorage.setItem('yk-emoji-recent', JSON.stringify([e, ...recentEmoji().filter((x) => x !== e)].slice(0, 24))); } catch (err) { /* без памяти окна */ }
+}
+
+const thumbUrl = (id) => `/api/thumb/${enc(id)}?token=${enc(window.DV_TOKEN || '')}`;
+
+function putEmoji(e) {
+  const ta = $('#compose');
+  if (!ta || !e) return;
+  const a = ta.selectionStart ?? ta.value.length, b = ta.selectionEnd ?? a;
+  ta.value = ta.value.slice(0, a) + e + ta.value.slice(b);
+  ta.focus();
+  ta.setSelectionRange(a + e.length, a + e.length);
+  autoGrow(ta);
+  syncSendMic();
+  rememberEmoji(e);
+}
+
+async function panelLoad(what, setId) {
+  const d = S.panelData, key = what + (setId || '');
+  if (d.loading === key) return;
+  d.loading = key;
+  d.err = '';
+  try {
+    if (what === 'stickers') d.stickers = await api('/api/stickers');
+    else if (what === 'set') d.sets[setId] = (await api(`/api/stickers/${enc(setId)}`)).items || [];
+    else d.gifs = (await api('/api/gifs')).items || [];
+  } catch (e) {
+    d.err = e.message;
+  } finally {
+    d.loading = '';
+  }
+  renderPanel();
+}
+
+function panelBody(p) {
+  const d = S.panelData;
+  const loading = '<div class="ep-empty"><span class="spin"></span> Загружаю из Telegram…</div>';
+  const failed = (what) => `<div class="ep-empty">${esc(d.err)}<br><button class="btn small" data-act="panel-retry" data-v="${what}">Ещё раз</button></div>`;
+  if (p.tab === 'emoji') {
+    const rec = recentEmoji();
+    const grid = (s) => `<div class="ep-grid">${s.map((e) => `<button class="ep-e" data-act="emoji-put" data-e="${esc(e)}">${esc(e)}</button>`).join('')}</div>`;
+    return (rec.length ? `<div class="ep-h">Недавние</div>${grid(rec)}` : '')
+      + (window.EMOJI || []).map(([, name, list]) => `<div class="ep-h">${esc(name)}</div>${grid(list.split(' '))}`).join('');
+  }
+  if (p.tab === 'gif') {
+    if (d.gifs === null) return d.err ? failed('gif') : loading;
+    if (!d.gifs.length) return '<div class="ep-empty">Сохранённых гифок нет: в Telegram нажми на гифку → «Сохранить»</div>';
+    return `<div class="ep-ggrid">${d.gifs.map((g) => `<button class="ep-g" data-act="gif-send" data-id="${esc(g.id)}" title="Отправить гифку"><img loading="lazy" alt="" src="${thumbUrl(g.id)}"></button>`).join('')}</div>`;
+  }
+  if (!d.stickers) return d.err ? failed('stickers') : loading;
+  let items = p.set === 'recent' ? d.stickers.recent : p.set === 'faved' ? d.stickers.faved : d.sets[p.set];
+  if (!items) return d.err ? failed('set') : loading;
+  if (!items.length) {
+    return `<div class="ep-empty">${p.set === 'faved' ? 'Избранных стикеров нет: в Telegram нажми на стикер → «В избранное»'
+      : p.set === 'recent' ? 'Недавних стикеров пока нет — выбери набор выше' : 'В этом наборе пусто'}</div>`;
+  }
+  return `<div class="ep-sgrid">${items.map((s) => `<button class="ep-s" data-act="sticker-send" data-id="${esc(s.id)}" title="${esc(s.emoji || 'стикер')}">
+    <img loading="lazy" alt="${esc(s.emoji || '🙂')}" src="${thumbUrl(s.id)}" onerror="this.replaceWith(this.alt)"></button>`).join('')}</div>`;
+}
+
+function renderPanel() {
+  const comp = $('#chat .composer');
+  let el = $('#epanel');
+  const p = S.panel;
+  if (!p || !comp || !canSendHere()) { el?.remove(); return; }
+  const d = S.panelData;
+  if (p.tab === 'stickers' && !d.stickers && !d.err) panelLoad('stickers');
+  else if (p.tab === 'stickers' && d.stickers && !['recent', 'faved'].includes(p.set) && !d.sets[p.set] && !d.err) panelLoad('set', p.set);
+  else if (p.tab === 'gif' && d.gifs === null && !d.err) panelLoad('gif');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'epanel';
+    el.className = 'epanel';
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-label', 'Эмодзи, стикеры и гифки');
+    comp.append(el);
+  }
+  const tab = (v, name) => `<button class="${p.tab === v ? 'on' : ''}" data-act="panel-tab" data-v="${v}">${name}</button>`;
+  const sets = p.tab === 'stickers' && d.stickers ? `<div class="ep-sets">${[['recent', 'Недавние'], ['faved', 'Избранные'],
+    ...(d.stickers.sets || []).map((s) => [s.id, s.title])].map(([id, name]) =>
+    `<button class="${p.set === id ? 'on' : ''}" data-act="panel-set" data-v="${esc(id)}">${esc(name)}</button>`).join('')}</div>` : '';
+  const keep = el.querySelector('.ep-body')?.scrollTop || 0;
+  el.innerHTML = `<div class="ep-tabs">${tab('emoji', 'Эмодзи')}${tab('stickers', 'Стикеры')}${tab('gif', 'GIF')}</div>${sets}
+    <div class="ep-body">${panelBody(p)}</div>`;
+  if (el.dataset.view === `${p.tab}|${p.set}`) el.querySelector('.ep-body').scrollTop = keep;
+  el.dataset.view = `${p.tab}|${p.set}`;
+}
+
+async function sendDoc(id, what) {
+  const cid = S.cur;
+  if (!cid || !id) return;
+  try {
+    await api(`/api/chats/${enc(cid)}/send_doc`, { doc: id, reply_to: replyToNow() });
+  } catch (e) {
+    toast(e.message, 'err');
+    if (what === 'sticker') { S.panelData.stickers = null; S.panelData.sets = {}; } else S.panelData.gifs = null;
+    renderPanel();
+  }
 }
 
 function updRecBar(rec) {
@@ -4281,7 +4394,24 @@ Object.assign(ACT, {
   'voice-start': () => startRecording(),
   'voice-cancel': () => cancelRecording(),
   'voice-send': () => sendRecording(),
+  panel: () => {
+    if (!canSendHere()) { toast('В этот чат писать нельзя', 'err'); return; }
+    S.panel = S.panel ? null : { ...(S.panelLast || { tab: 'emoji', set: 'recent' }) };
+    renderPanel();
+  },
+  'panel-tab': (a) => { if (!S.panel) return; S.panelData.err = ''; S.panel.tab = a.dataset.v; S.panelLast = { ...S.panel }; renderPanel(); },
+  'panel-set': (a) => { if (!S.panel) return; S.panelData.err = ''; S.panel.set = a.dataset.v; S.panelLast = { ...S.panel }; renderPanel(); },
+  'panel-retry': () => { S.panelData.err = ''; renderPanel(); },
+  'emoji-put': (a) => putEmoji(a.dataset.e),
+  'sticker-send': (a) => sendDoc(a.dataset.id, 'sticker'),
+  'gif-send': (a) => sendDoc(a.dataset.id, 'gif'),
 });
+// Панель закрывается щелчком мимо (поле ввода — не мимо: можно печатать и вставлять эмодзи) и по Esc
+document.addEventListener('click', (e) => {
+  if (!S.panel || e.target.closest?.('#epanel, [data-act="panel"], #compose')) return;
+  S.panel = null;
+  renderPanel();
+}, true);
 
 document.addEventListener('click', (e) => {
   if (S.shot) {  // скриншот: щелчок по сообщению — выбрать / снять
@@ -4463,6 +4593,7 @@ setInterval(syncSendMic, 400); // поле меняют и подсказки, �
 window.addEventListener('beforeunload', () => { if (S.rec) releaseRec(S.rec); });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && S.rec) { e.preventDefault(); e.stopPropagation(); cancelRecording(); return; }
+  if (e.key === 'Escape' && S.panel && !S.sendSheet) { e.preventDefault(); e.stopPropagation(); S.panel = null; renderPanel(); return; }
   if (!S.sendSheet || !$('#sendmodal')) return;
   if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSendSheet(); }
   else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.id === 'sheet-cap') {
