@@ -479,7 +479,7 @@ function renderDrawer() {
   const st = S.state, me = st.tg.me || {};
   const paused = st.settings.paused;
   const fresh = st.settings.seen_version !== st.version;
-  const items = [['digest', 'Сводка и обещания', ICON.digest], ['stats', 'Статистика переписки', ICON.chart], ['sandbox', 'Проверка', ICON.check], ['style', 'Мой стиль', ICON.style], ['modes', 'Режимы ответа', ICON.modes],
+  const items = [['contacts', 'Контакты', ICON.contacts], ['digest', 'Сводка и обещания', ICON.digest], ['stats', 'Статистика переписки', ICON.chart], ['sandbox', 'Проверка', ICON.check], ['style', 'Мой стиль', ICON.style], ['modes', 'Режимы ответа', ICON.modes],
     ['journal', 'Журнал', ICON.journal], ['deleted', 'Удалённые', ICON.trash], ['settings', 'Настройки', ICON.gear], ['help', 'Справка', ICON.help]];
   el.innerHTML = `<div class="drawer-back" data-act="drawer"></div>
     <aside class="drawer-panel" aria-label="Меню">
@@ -1660,6 +1660,7 @@ function renderNav() {
       const k = folderCount(id);
       return `<a href="#chats" class="rail-btn ${onChats && S.filter === id ? 'on' : ''}" data-act="folder" data-v="${esc(id)}">${icon}<span>${esc(name)}</span>${k ? `<b class="nbadge ${id === 'needs' ? 'warn' : ''}">${k > 99 ? '99+' : k}</b>` : ''}</a>`;
     }).join('')
+    + contactsRail()
     + '<span class="spacer"></span>'
     + limitsRail()
     + `<a href="#digest" class="rail-btn ${S.page === 'digest' ? 'on' : ''}">${ICON.digest}<span>Сводка</span>${dueCount() ? `<b class="nbadge warn">${dueCount()}</b>` : ''}</a>`
@@ -1694,6 +1695,7 @@ function renderMain() {
   S.behindHash = location.hash || '#chats';
   renderNav();
   switch (S.page) {
+    case 'contacts': return renderContactsPage();
     case 'sandbox': return renderSandbox();
     case 'style': return renderStylePage();
     case 'modes': return renderModes();
@@ -3484,6 +3486,89 @@ document.addEventListener('keydown', (e) => {
   if (!S.newChat || !$('#newmodal:not(.closing)')) return;
   if (e.key === 'Escape' && !$('#ctxmenu')) { e.preventDefault(); e.stopImmediatePropagation(); closeNewChat(); }
   else if (e.key === 'Enter' && e.target.id === 'new-title' && !e.isComposing) { e.preventDefault(); newChatCreate(); }
+});
+
+// ------------------------------------------------------------------ контакты и свой профиль
+
+Object.assign(ICON, {
+  contacts: '<svg viewBox="0 0 24 24"><rect x="5" y="3.5" width="14" height="17" rx="2"/><circle cx="12" cy="10" r="2.3"/><path d="M8.3 16.2c.6-1.9 2-2.8 3.7-2.8s3.1.9 3.7 2.8"/><path d="M3 8h2M3 12h2M3 16h2"/></svg>',
+  me: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="2.8"/><path d="M6.6 18.2c1.1-2.2 3-3.3 5.4-3.3s4.3 1.1 5.4 3.3"/></svg>',
+});
+PAGES.push(['contacts', 'Контакты', ICON.contacts]);
+Object.assign(S, { contacts: null, contactsQ: '' });
+
+const contactsRail = () => `<a href="#contacts" class="rail-btn ${S.page === 'contacts' ? 'on' : ''}">${ICON.contacts}<span>Контакты</span></a>`;
+
+const ctNorm = (s) => String(s ?? '').toLowerCase().replace(/ё/g, 'е').trim();
+
+function contactMatches(c, q) {
+  q = ctNorm(q);
+  if (!q) return true;
+  if (q[0] === '@') {
+    const u = q.slice(1).trim();
+    return !!u && ctNorm(c.username).includes(u);
+  }
+  if (ctNorm(c.name).includes(q) || (c.username && ctNorm(c.username).includes(q))) return true;
+  const d = q.replace(/\D/g, '');
+  return d.length >= 3 && (c.phone || '').replace(/\D/g, '').includes(d);
+}
+
+function contactRow(c) {
+  const st = c.status ? (c.online ? `<span class="ct-online">${esc(c.status)}</span>` : esc(c.status)) : '';
+  const un = c.username ? `${st ? ' · ' : ''}@${esc(c.username)}` : '';
+  return `<div class="citem ct-row" data-act="open-chat" data-id="${esc(c.id)}" role="button" tabindex="0">${avatar(c.name, c.id)}
+    <div class="cbody"><div class="cline"><span class="cname">${esc(c.name)}</span></div>
+    <div class="cline"><span class="clast">${st}${un}</span></div></div></div>`;
+}
+
+function renderContactList() {
+  const el = $('#ct-list');
+  if (!el) return;
+  const cnt = $('#ct-count');
+  if (S.state?.tg?.state !== 'ready') {
+    if (cnt) cnt.textContent = '';
+    el.innerHTML = '<div class="empty-list">Контакты появятся, когда подключишь Telegram.</div>';
+    return;
+  }
+  if (S.contacts === null) {
+    if (cnt) cnt.textContent = '';
+    el.innerHTML = '<div class="loading"><span class="spin"></span> Загружаю контакты…</div>';
+    return;
+  }
+  const n = S.contacts.length;
+  if (cnt) cnt.textContent = `${fmtNum(n)} ${plural(n, 'контакт', 'контакта', 'контактов')}`;
+  if (!n) { el.innerHTML = '<div class="empty-list">Контактов пока нет. Добавь первого — по номеру телефона.</div>'; return; }
+  const list = S.contacts.filter((c) => contactMatches(c, S.contactsQ));
+  el.innerHTML = list.length ? list.map(contactRow).join('') : '<div class="empty-list">Никого не нашлось.</div>';
+}
+
+async function loadContacts() {
+  if (S.state?.tg?.state !== 'ready') { S.contacts = null; renderContactList(); return; }
+  try {
+    const r = await api('/api/contacts');
+    S.contacts = r.contacts || [];
+  } catch (e) {
+    toast(e.message, 'err');
+    S.contacts = S.contacts || [];
+  }
+  renderContactList();
+}
+
+function renderContactsPage() {
+  $('#main').innerHTML = `<div class="page" id="ct-page"><div class="page-in contacts-page">
+    <div class="ct-head"><a class="iconbtn ct-back" href="#chats" aria-label="К чатам">${ICON.back}</a>
+      <h1 class="ptitle">Контакты</h1><span class="ct-count" id="ct-count"></span><span class="spacer"></span></div>
+    <p class="psub">Люди из твоих контактов Telegram. Нажми — откроется переписка, даже если вы ещё не писали друг другу.</p>
+    <label class="search ct-search">${ICON.search}<input id="ct-q" type="search" placeholder="Поиск по имени, @имени или номеру" value="${esc(S.contactsQ)}" autocomplete="off"></label>
+    <div class="ct-list" id="ct-list"></div></div></div>`;
+  renderContactList();
+  loadContacts();
+}
+
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'ct-q') return;
+  S.contactsQ = e.target.value;
+  renderContactList();
 });
 
 // ------------------------------------------------------------------ собеседник

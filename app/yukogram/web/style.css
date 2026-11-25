@@ -1656,3 +1656,15 @@ body.send-dragging::after { content: "Отпусти — отправлю в э�
 .new-count { color: var(--muted); font-size: 13px; }
 .ctx-item.ic { flex-direction: row; align-items: center; gap: 10px; }
 .ctx-item.ic svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---- контакты и свой профиль ---- */
+.contacts-page { max-width: 720px; }
+.ct-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ct-head .ptitle { margin-bottom: 0; }
+.ct-count { color: var(--muted); }
+.ct-back { display: none; }
+@media (max-width: 760px) { .ct-back { display: inline-grid; } }
+.ct-search { margin-bottom: 12px; }
+.ct-list { display: grid; gap: 2px; }
+.ct-row { margin: 0; }
+.ct-online { color: var(--double); }
