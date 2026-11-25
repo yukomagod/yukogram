@@ -1607,20 +1607,33 @@ class TG:
         return out
 
     async def doc_thumb(self, doc_id: str) -> tuple[str, bytes] | None:
-        """Картинка стикера или гифки: превью от Telegram, а у обычного (webp) стикера — сам файл."""
+        """Картинка стикера или гифки: превью от Telegram, у обычного (webp) стикера — сам файл, а если у гифки
+        есть лишь размытый «стриппед»-снимок — он (настоящий JPEG). Нет картинки или Telegram отказал — None."""
         from telethon import types
+        if not self.ready():
+            return None
         self._own_docs()
         doc = self._docs.get(str(doc_id))
         if doc is None:
             return None
-        still = sorted((t for t in getattr(doc, "thumbs", None) or []
-                        if isinstance(t, (types.PhotoSize, types.PhotoCachedSize))),
+        thumbs = getattr(doc, "thumbs", None) or []
+        still = sorted((t for t in thumbs if isinstance(t, (types.PhotoSize, types.PhotoCachedSize))),
                        key=lambda t: -((getattr(t, "w", 0) or 0) * (getattr(t, "h", 0) or 0)))
-        data = b""
-        if still:
-            data = bytes(await self._guard(self.client.download_media(doc, bytes, thumb=still[0])) or b"")
-        elif (getattr(doc, "mime_type", "") or "").lower() == "image/webp" and (doc.size or 0) <= STICKER_MAX_BYTES:
-            data = bytes(await self._guard(self.client.download_media(doc, bytes)) or b"")
+        blurry = sorted((t for t in thumbs if isinstance(t, types.PhotoStrippedSize)),
+                        key=lambda t: -len(t.bytes or b""))
+        try:
+            data = b""
+            if still:
+                data = bytes(await self._guard(self.client.download_media(doc, bytes, thumb=still[0])) or b"")
+            elif (getattr(doc, "mime_type", "") or "").lower() == "image/webp" and (doc.size or 0) <= STICKER_MAX_BYTES:
+                data = bytes(await self._guard(self.client.download_media(doc, bytes)) or b"")
+            if not image_mime(data) and blurry:
+                data = bytes(await self._guard(self.client.download_media(doc, bytes, thumb=blurry[0])) or b"")
+        except UserError:
+            raise
+        except Exception as e:
+            log.info("Картинка документа %s не скачалась: %s", doc_id, e)
+            return None
         mime = image_mime(data) if data else ""
         return (mime, data) if mime else None
 

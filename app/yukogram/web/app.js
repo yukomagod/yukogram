@@ -1986,7 +1986,7 @@ function panelBody(p) {
   if (p.tab === 'gif') {
     if (d.gifs === null) return d.err ? failed('gif') : loading;
     if (!d.gifs.length) return '<div class="ep-empty">Сохранённых гифок нет: в Telegram нажми на гифку → «Сохранить»</div>';
-    return `<div class="ep-ggrid">${d.gifs.map((g) => `<button class="ep-g" data-act="gif-send" data-id="${esc(g.id)}" title="Отправить гифку"><img loading="lazy" alt="" src="${thumbUrl(g.id)}"></button>`).join('')}</div>`;
+    return `<div class="ep-ggrid">${d.gifs.map((g) => `<button class="ep-g" data-act="gif-send" data-id="${esc(g.id)}" title="Отправить гифку"><img loading="lazy" alt="" src="${thumbUrl(g.id)}" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'ep-gtext',textContent:'GIF'}))"></button>`).join('')}</div>`;
   }
   if (!d.stickers) return d.err ? failed('stickers') : loading;
   let items = p.set === 'recent' ? d.stickers.recent : p.set === 'faved' ? d.stickers.faved : d.sets[p.set];

@@ -769,3 +769,48 @@ class ServerRoutes(T.EngineCase):
         self.assertEqual(st, 400)
         self.assertIn("2000 МБ", json.loads(body)["error"])
         self.assertEqual(list(self.engine.uploads.folder.glob("*.bin")), [])
+
+class DocThumb(unittest.IsolatedAsyncioTestCase):
+    """Превью документа из панели: обычное, «стриппед» (у гифок) и отказ Telegram."""
+
+    def _tg(self, doc, download):
+        t = tg.TG.__new__(tg.TG)
+        t.state, t.client = "ready", SimpleNamespace(download_media=download)
+        t._docs, t._sets, t._panel_cache, t._docs_owner = {"7": doc}, {}, None, ""
+        t._own_docs = lambda: None
+        return t
+
+    @staticmethod
+    def _doc(thumbs, mime="video/mp4"):
+        from telethon import types
+        return types.Document(id=7, access_hash=1, file_reference=b"", date=None, mime_type=mime, size=1000,
+                              dc_id=2, attributes=[], thumbs=thumbs)
+
+    async def test_stripped_thumb_gives_jpeg(self):
+        from telethon import types, utils
+        stripped = types.PhotoStrippedSize("i", bytes([1, 40, 40, 1, 2, 3]))
+        seen = []
+
+        async def download(doc, file, thumb=None):
+            seen.append(thumb)
+            return utils.stripped_photo_to_jpg(thumb.bytes)
+
+        t = self._tg(self._doc([stripped]), download)
+        r = await t.doc_thumb("7")
+        self.assertEqual(seen, [stripped])
+        self.assertEqual(r[0], "image/jpeg")
+        self.assertTrue(r[1].startswith(bytes([0xFF, 0xD8])))
+
+    async def test_no_thumbs_and_errors_give_none(self):
+        from telethon import errors, types
+
+        async def boom(*a, **k):
+            raise errors.FileReferenceExpiredError(None)
+
+        self.assertIsNone(await self._tg(self._doc([]), boom).doc_thumb("7"))
+        stripped = types.PhotoStrippedSize("i", bytes([1, 40, 40, 1, 2, 3]))
+        self.assertIsNone(await self._tg(self._doc([stripped]), boom).doc_thumb("7"))  # ошибка Telegram — не исключение
+        t = self._tg(self._doc([stripped]), boom)
+        t.client = None
+        self.assertIsNone(await t.doc_thumb("7"))  # после выхода клиента нет
+
