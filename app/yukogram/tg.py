@@ -892,7 +892,7 @@ class TG:
                         "app": " ".join(x for x in (a.app_name, a.app_version) if x),
                         "official": bool(a.official_app), "country": a.country or "", "region": a.region or "",
                         "ip": a.ip or "", "active": ts(a.date_active), "created": ts(a.date_created),
-                        "current": bool(a.current), "pending": unconfirmed or bool(a.password_pending),
+                        "current": bool(a.current), "pending": bool(a.password_pending),
                         "unconfirmed": unconfirmed})
         return out
 

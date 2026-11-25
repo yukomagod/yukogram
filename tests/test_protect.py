@@ -449,6 +449,74 @@ class ProtectTgTest(unittest.TestCase):
         self.assertEqual(len(asyncio.run(t.authorizations())), len(a) - 1)
         self.assertFalse(asyncio.run(t.password_enabled()))
 
+    def test_authorizations_pending_is_only_password_pending(self):
+        import asyncio
+        import types as pytypes
+        from yukogram import config
+
+        def auth(h, **kw):
+            base = dict(hash=h, device_model="d", app_name="a", app_version="1", official_app=False,
+                        country="", region="", ip="", date_active=0, date_created=0, current=False,
+                        password_pending=False, unconfirmed=False)
+            base.update(kw)
+            return pytypes.SimpleNamespace(**base)
+
+        class Client:
+            async def __call__(self, req):
+                return pytypes.SimpleNamespace(authorizations=[
+                    auth(1), auth(2, unconfirmed=True), auth(3, password_pending=True)])
+        t = tg.TG(config.Settings(), None, lambda s: None)
+        t.state, t.client = "ready", Client()
+        got = {a["hash"]: a for a in asyncio.run(t.authorizations())}
+        self.assertEqual([(got[h]["pending"], got[h]["unconfirmed"]) for h in "123"],
+                         [(False, False), (False, True), (True, False)])
+        d = {a["hash"]: a for a in asyncio.run(_demo().authorizations())}
+        self.assertEqual([(d[h]["pending"], d[h]["unconfirmed"]) for h in "123"],
+                         [(False, False), (False, False), (True, True)])
+
+    def test_service_chat_event_and_new_auth(self):
+        import asyncio
+        import datetime as dt
+        import logging
+        import types as pytypes
+        from yukogram import config
+
+        class H(logging.Handler):
+            def __init__(self):
+                super().__init__(0)
+                self.lines = []
+
+            def emit(self, rec):
+                self.lines.append(rec.getMessage() + str(rec.exc_info))
+        h = H()
+        root = logging.getLogger()
+        root.addHandler(h)
+        old = root.level
+        root.setLevel(0)
+        got, msgs, auths = [], [], []
+        try:
+            t = tg.TG(config.Settings(), msgs.append, lambda s: None)
+            t.on_service = got.append
+            t.on_auth = auths.append
+            ev = pytypes.SimpleNamespace(chat_id=777000, message=pytypes.SimpleNamespace(
+                raw_text="Код для входа: 48213. Никому не говорите", action=None))
+            asyncio.run(t._on_new(ev))
+            ev.message.raw_text = "Новый вход. Мы заметили вход в аккаунт"
+            asyncio.run(t._on_new(ev))
+            ev.message.raw_text = "Просто привет"
+            asyncio.run(t._on_new(ev))
+            when = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.timezone.utc)
+            asyncio.run(t._on_new_auth(pytypes.SimpleNamespace(
+                hash=99, unconfirmed=True, date=when, device="Pixel", location="Нидерланды")))
+        finally:
+            root.removeHandler(h)
+            root.setLevel(old)
+        self.assertEqual(got, ["code", "login"])
+        self.assertEqual(msgs, [])
+        self.assertFalse([x for x in h.lines if "48213" in x])
+        self.assertEqual(auths, [{"hash": "99", "unconfirmed": True, "date": int(when.timestamp()),
+                                  "device": "Pixel", "location": "Нидерланды"}])
+
 
 if __name__ == "__main__":
     unittest.main()
