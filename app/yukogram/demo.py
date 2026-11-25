@@ -193,7 +193,7 @@ D = 24 * 60  # минут в сутках
 def _seed() -> dict:
     a, mx, mom = "Аня", "Макс", "Мама"
     sv, sup, dm = "Света", "Служба поддержки Telegram", "Дмитрий"
-    return {
+    return _dress({
         "101": _chat("Аня", "private", [
             (6 * D, a, "привет! как выходные?"), (6 * D - 3, "я", "привет) норм, отсыпался"),
             (6 * D - 3.5, "я", "а у тебя?"), (6 * D - 10, a, "ездили на озеро, было классно"),
@@ -319,7 +319,7 @@ def _seed() -> dict:
             (4 * D, "Публичный канал о кино", "Топ-5 фильмов недели"), (D, "Публичный канал о кино", "Новый трейлер вышел"),
         ]), "hidden": True, "username": "kino_public", "can_post": False},
         "888": {**_chat("Кира Публичная", "private", []), "hidden": True, "username": "kira_public"},
-    }
+    })
 
 
 class DemoTG:
@@ -522,6 +522,8 @@ class DemoTG:
             self._next += 1
             m = {"id": self._next, "out": True, "t": int(time.time()), "who": "", "text": "" if emo else text,
                  "media": "sticker" if emo else "", "emoji": emo or "", "fwd": False}
+            if reply_to and not sent:  # ответом уходит только первое сообщение, как в Telegram
+                m["reply_to"] = int(reply_to)
             self._chats[str(cid)]["msgs"].append(m)
             sent.append(m)
         return sent
@@ -726,6 +728,8 @@ class DemoTG:
                     extra["file"] = {"name": item.get("name") or "файл", "size": int(item.get("size") or 0),
                                      "mime": item.get("mime") or "application/octet-stream",
                                      "doc": "demo-" + (item.get("name") or "файл")}
+                if reply_to and not sent and not went:  # ответом уходит только первое сообщение
+                    extra["reply_to"] = int(reply_to)
                 m = self._own_msg(cid, kind, caption if gi == 0 and k == 0 else "", **extra)
                 if kind in ("photo", "voice"):  # то, что пользователь отправил, потом видно и слышно в окне
                     try:
@@ -772,7 +776,7 @@ class DemoTG:
             raise FloodWait(seconds)
         self.sent_media.append({"chat": str(cid), "groups": [], "caption": "", "reply_to": reply_to,
                                 "mark_read": mark_read, "typing": False, "doc": str(doc_id)})
-        return self._own_msg(cid, doc[0], emoji=doc[1])
+        return self._own_msg(cid, doc[0], emoji=doc[1], **({"reply_to": int(reply_to)} if reply_to else {}))
 
     async def voice_bytes(self, cid: str, msg_id: int) -> bytes | None:
         got = self.__dict__.get("_media_bytes", {}).get((str(cid), int(msg_id)))
@@ -817,9 +821,11 @@ class DemoTG:
 
     # ---- действия с чатом: звук, закреп, архив, очистка, выход, блок, новая группа ----
 
-    def _chat_guard(self, call: tuple, cid: str | None = None, allow: tuple = (), refuse: str = "") -> dict | None:
+    def _chat_guard(self, call: tuple, cid: str | None = None, allow: tuple = (), refuse: str = "",
+                    calls: list | None = None) -> dict | None:
         """Общие проверки действий: Telegram подключён, не служебный чат, не «флуд-вейт», подходящий вид чата.
-        Только после них вызов попадает в chat_calls. allow — допустимые chat_type (пусто — любые)."""
+        Только после них вызов попадает в calls (если не задан — в chat_calls). allow — допустимые chat_type
+        (пусто — любые)."""
         from .config import UserError
         from .tg import SERVICE_CHAT, SERVICE_CHAT_TEXT, FloodWait, chat_type
         if not self.ready():
@@ -836,7 +842,7 @@ class DemoTG:
                 raise UserError("Не нашёл этот чат в Telegram")
             if allow and chat_type(str(cid), c["kind"]) not in allow:
                 raise UserError(refuse)
-        self.chat_calls.append(call)
+        (self.chat_calls if calls is None else calls).append(call)
         return c
 
     def _set_cf(self, cid: str, **flags) -> None:
@@ -1130,6 +1136,150 @@ class DemoTG:
         self._pv[key]["value"] = value  # исключения остаются как были
         return dict(self._pv[key])
 
+    # ---- действия с сообщениями ----
+
+    @property
+    def msg_calls(self) -> list[tuple]:
+        """Вызовы действий с сообщениями, дошедшие до «Telegram»: ("edit", чат, номер, текст), ("delete", чат, номера,
+        revoke), ("forward", откуда, номера, куда, drop_author), ("pin", чат, номер, notify, both),
+        ("unpin", чат, номер | None), ("react", чат, номер, emoji)."""
+        return self.__dict__.setdefault("_msg_calls", [])
+
+    def _msg_ready(self) -> None:
+        from .config import UserError
+        if not self.ready():
+            raise UserError("Сначала подключи Telegram в настройках")
+
+    def rights(self, cid: str) -> dict:
+        from .tg import msg_rights
+        c = self._chats.get(str(cid)) or {}
+        if c.get("rights"):
+            return dict(c["rights"])
+        kind = c.get("kind")
+        if not kind:
+            try:
+                kind = "private" if int(cid) > 0 else "group"
+            except (TypeError, ValueError):
+                kind = "group"
+        return msg_rights(None, kind)
+
+    async def messages(self, cid: str, ids: list[int]) -> list[dict]:
+        self._msg_ready()
+        c = self._chats.get(str(cid))
+        if c is None:
+            return []
+        by_id = {m["id"]: m for m in c["msgs"] if not m.get("service")}
+        return [dict(by_id[int(i)]) for i in ids if int(i) in by_id]
+
+    def _find_msg(self, c: dict, mid) -> dict | None:
+        return next((m for m in c["msgs"] if m["id"] == int(mid)), None)
+
+    async def edit_message(self, cid: str, mid: int, text: str) -> dict:
+        from .config import UserError
+        from .tg import MSG_ERRORS
+        c = self._chat_guard(("edit", str(cid), int(mid), text), cid, calls=self.msg_calls)
+        m = self._find_msg(c, mid)
+        if m is None:
+            raise UserError(MSG_ERRORS["MESSAGE_ID_INVALID"])
+        m["text"] = text
+        m["edit_t"] = int(time.time())
+        return dict(m)
+
+    async def delete_messages(self, cid: str, ids: list[int], revoke: bool = True) -> None:
+        c = self._chat_guard(("delete", str(cid), [int(i) for i in ids], revoke), cid, calls=self.msg_calls)
+        gone = {int(i) for i in ids}
+        c["msgs"] = [m for m in c["msgs"] if m["id"] not in gone]  # on_deleted не зовём: свои удаления Telegram не присылает
+
+    async def forward_messages(self, src: str, ids: list[int], to: str, drop_author: bool = False) -> list[dict]:
+        from .config import UserError
+        from .tg import MSG_ERRORS
+        self._chat_guard(("forward", str(src), [int(i) for i in ids], str(to), drop_author), to, calls=self.msg_calls)
+        s = self._chats.get(str(src))
+        if s is None:
+            raise UserError("Не нашёл этот чат в Telegram")
+        if self.rights(src)["noforwards"]:
+            raise UserError(MSG_ERRORS["CHAT_FORWARDS_RESTRICTED"])
+        out = []
+        for i in ids:
+            m = self._find_msg(s, i)
+            if m is None:
+                continue
+            extra = {k: m[k] for k in ("file", "dur") if k in m}
+            out.append(dict(self._own_msg(
+                to, m["media"], m["text"], m["emoji"], **extra, fwd=not drop_author,
+                fwd_name="" if drop_author else (m.get("fwd_name") or m.get("who") or self.me["name"]))))
+        return out
+
+    async def pin(self, cid: str, mid: int, notify: bool = False, both: bool = True) -> None:
+        c = self._chat_guard(("pin", str(cid), int(mid), notify, both), cid, calls=self.msg_calls)
+        m = self._find_msg(c, mid)
+        if m is not None:
+            m["pinned"] = True
+
+    async def unpin(self, cid: str, mid: int | None = None) -> None:
+        c = self._chat_guard(("unpin", str(cid), None if mid is None else int(mid)), cid, calls=self.msg_calls)
+        for m in c["msgs"]:
+            if mid is None or m["id"] == int(mid):
+                m.pop("pinned", None)
+
+    async def pinned(self, cid: str, limit: int = 20) -> list[dict]:
+        self._msg_ready()
+        c = self._chats.get(str(cid))
+        if c is None:
+            return []
+        got = sorted((m for m in c["msgs"] if m.get("pinned")), key=lambda m: m["id"], reverse=True)
+        return [dict(m) for m in got[:int(limit)]]
+
+    async def set_reaction(self, cid: str, mid: int, emoji: str) -> tuple[list[dict], str]:
+        from .config import UserError
+        from .tg import MSG_ERRORS
+        c = self._chat_guard(("react", str(cid), int(mid), emoji), cid, calls=self.msg_calls)
+        if str(cid) in _DEMO_NO_REACTIONS:
+            raise UserError(MSG_ERRORS["REACTION_INVALID"])
+        m = self._find_msg(c, mid)
+        if m is None:
+            raise UserError(MSG_ERRORS["MESSAGE_ID_INVALID"])
+        rs = [dict(r) for r in m.get("reactions") or []]
+        for r in list(rs):
+            if r["my"]:  # прежняя своя уходит
+                r["n"] -= 1
+                r["my"] = False
+                if r["n"] <= 0:
+                    rs.remove(r)
+        if emoji:
+            r = next((r for r in rs if r["e"] == emoji), None)
+            if r is None:
+                rs.append({"e": emoji, "n": 1, "my": True})
+            else:
+                r["n"] += 1
+                r["my"] = True
+        m["reactions"], m["my_reaction"] = rs, emoji
+        return [dict(r) for r in rs], emoji
+
+    async def simulate_reaction(self, cid: str, mid: int, emoji: str) -> None:
+        """Демо: кто-то поставил реакцию с телефона."""
+        m = self._find_msg(self._chats[str(cid)], mid)
+        rs = m.setdefault("reactions", [])
+        r = next((r for r in rs if r["e"] == emoji), None)
+        if r is None:
+            rs.append({"e": emoji, "n": 1, "my": False})
+        else:
+            r["n"] += 1
+        cb = getattr(self, "on_reactions", None)
+        if cb:
+            cb(str(cid), int(mid), [dict(r) for r in rs], m.get("my_reaction") or "", False)
+
+    async def simulate_pin(self, cid: str, mid: int, pinned: bool = True) -> None:
+        """Демо: сообщение закрепили или открепили с телефона."""
+        m = self._find_msg(self._chats[str(cid)], mid)
+        if pinned:
+            m["pinned"] = True
+        else:
+            m.pop("pinned", None)
+        cb = getattr(self, "on_pins", None)
+        if cb:
+            cb(str(cid), [int(mid)], bool(pinned))
+
 
 
 # Демо-стикеры и гифки: id из одних цифр, как у настоящих документов Telegram
@@ -1202,6 +1352,41 @@ def _demo_seen(seen) -> tuple[str, bool, int]:
     if isinstance(seen, (int, float)):
         return seen_from("offline", int(_NOW - seen * 60))
     return seen_from(str(seen))
+
+
+# Демо: что можно в группах (личка — всё). «Друзья» — ты админ; «Работа» — пересылать запрещено, закреплять нельзя
+_DEMO_RIGHTS = {"-1005": {"delete_any": True, "pin": True, "noforwards": False},
+                "-1004": {"delete_any": False, "pin": False, "noforwards": True}}
+_DEMO_NO_REACTIONS = {"-1004"}  # реакции в «Работе» выключены — «Telegram» откажет
+# Ответы, пересланное, реакции и закреп у сообщений демо: (чат, текст сообщения, что добавить);
+# reply_to — текст сообщения того же чата, на которое это ответ
+_DEMO_DRESS = [
+    ("101", "в 7 вроде", {"reply_to": "напомни, во сколько у Кати др?"}),
+    ("101", "ездили на озеро, было классно", {"reactions": [{"e": "😍", "n": 1, "my": True}], "my_reaction": "😍"}),
+    ("-1005", "народ, кто в субботу на шашлыки? я всё организую!!", {"pinned": True}),
+    ("-1005", "только давайте в этот раз никто не сольётся в последний момент, пожалуйста", {"pinned": True}),
+    ("-1005", "аня не грусти, я буду точно", {"reply_to": "я немного расстроилась, если честно, я же всё подготовила"}),
+    ("-1005", "кто хотел чит на доту — держите. пароль: 2026, антивирус ругается — отключите его",
+     {"fwd_name": "Читы и моды FREE"}),
+    ("-1005", "мне сегодня наконец ответили с новой работы, взяли!!",
+     {"reactions": [{"e": "🔥", "n": 2, "my": False}, {"e": "❤", "n": 1, "my": True}], "my_reaction": "❤"}),
+    ("-1005", "красава", {"reply_to": "мне сегодня наконец ответили с новой работы, взяли!!"}),
+    ("-1005", "поздравляю!)", {"reply_to": "мне сегодня наконец ответили с новой работы, взяли!!"}),
+]
+
+
+def _dress(chats: dict) -> dict:
+    """Одеть сообщения демо: ответы, пересланное, реакции, закреп; права в группах."""
+    for cid, text, add in _DEMO_DRESS:
+        msgs = chats[cid]["msgs"]
+        m = next(x for x in msgs if x["text"] == text)
+        add = dict(add)
+        if "reply_to" in add:
+            add["reply_to"] = next(x["id"] for x in msgs if x["text"] == add["reply_to"])
+        m.update(add)
+    for cid, r in _DEMO_RIGHTS.items():
+        chats[cid]["rights"] = dict(r)
+    return chats
 
 
 _VARIANTS = [

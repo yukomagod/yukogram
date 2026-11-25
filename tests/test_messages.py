@@ -12,7 +12,7 @@ import test_safety as T  # noqa: F401 — пути к app/ и временная
 from test_chats import TgCase  # noqa: E402 — настоящий tg.TG с поддельным клиентом Telethon
 from test_protect import FakeMsg  # noqa: E402 — только то, что читает tg.msg_dict
 
-from yukogram import tg  # noqa: E402
+from yukogram import demo, tg  # noqa: E402
 from yukogram.config import UserError  # noqa: E402
 
 NOW = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
@@ -264,3 +264,86 @@ class TgMessages(TgCase):
         await t._on_reactions(types.UpdateMessageReactions(peer=types.PeerUser(777000), msg_id=1, reactions=min_rs))
         self.assertEqual(seen, [("r", "-1001000000002", 7, [{"e": "👍", "n": 4, "my": False}], "", True),
                                 ("p", "-1001000000002", [3, 4], True), ("p", "101", [5], False)])  # служебного нет
+
+
+class DemoMessages(T.EngineCase):
+    def mid(self, cid, text):
+        return next(m["id"] for m in self.engine.tg._chats[cid]["msgs"] if m["text"] == text)
+
+    async def test_demo_chats_have_replies_forwards_reactions_pins(self):
+        t = self.engine.tg
+        msgs = {m["text"]: m for m in await t.history("-1005", 50)}
+        self.assertEqual(msgs["аня не грусти, я буду точно"]["reply_to"],
+                         self.mid("-1005", "я немного расстроилась, если честно, я же всё подготовила"))
+        cheat = next(m for m in msgs.values() if m["media"] == "file")
+        self.assertEqual((cheat["fwd"], cheat["fwd_name"]), (True, "Читы и моды FREE"))
+        job = msgs["мне сегодня наконец ответили с новой работы, взяли!!"]
+        self.assertEqual((job["reactions"], job["my_reaction"]),
+                         ([{"e": "🔥", "n": 2, "my": False}, {"e": "❤", "n": 1, "my": True}], "❤"))
+        self.assertEqual([m["text"] for m in await t.pinned("-1005")],
+                         ["только давайте в этот раз никто не сольётся в последний момент, пожалуйста",
+                          "народ, кто в субботу на шашлыки? я всё организую!!"])   # новые сверху
+        self.assertEqual(next(m for m in await t.history("101", 50) if m["text"] == "в 7 вроде")["reply_to"],
+                         self.mid("101", "напомни, во сколько у Кати др?"))
+        self.assertEqual(t.rights("-1005"), {"delete_any": True, "pin": True, "noforwards": False})
+        self.assertEqual(t.rights("-1004"), {"delete_any": False, "pin": False, "noforwards": True})
+        self.assertEqual(t.rights("101"), {"delete_any": True, "pin": True, "noforwards": False})
+        self.assertEqual(t.rights("-1001000000001"), {"delete_any": False, "pin": False, "noforwards": False})
+        self.assertEqual([m["id"] for m in await t.messages("101", [2, 1, 999])], [2, 1])
+        self.assertEqual(await t.messages("101", []), [])
+
+    async def test_demo_sends_reply(self):
+        t = self.engine.tg
+        sent = await t.send("101", ["ответ", "и ещё"], reply_to=1)
+        self.assertEqual([m.get("reply_to") for m in sent], [1, None])         # ответом — только первое, как в Telegram
+        self.assertEqual((await t.send_doc("101", "900001", reply_to=2))["reply_to"], 2)
+
+    async def test_demo_actions_record_calls(self):
+        t = self.engine.tg
+        mid = (await t.send("101", ["опечатка"]))[0]["id"]
+        self.assertEqual((await t.edit_message("101", mid, "без опечатки"))["text"], "без опечатки")
+        job = self.mid("-1005", "мне сегодня наконец ответили с новой работы, взяли!!")
+        self.assertEqual(await t.set_reaction("-1005", job, "🔥"), ([{"e": "🔥", "n": 3, "my": True}], "🔥"))  # ❤ ушла
+        got = await t.forward_messages("101", [mid], "102", drop_author=False)
+        self.assertEqual((got[0]["out"], got[0]["fwd"], got[0]["fwd_name"], got[0]["text"]),
+                         (True, True, "Ты (демо)", "без опечатки"))
+        hidden = await t.forward_messages("101", [mid], "102", drop_author=True)
+        self.assertEqual((hidden[0]["fwd"], hidden[0]["fwd_name"]), (False, ""))
+        await t.pin("101", mid, notify=False, both=True)
+        self.assertEqual([m["id"] for m in await t.pinned("101")], [mid])
+        await t.unpin("101")
+        self.assertEqual(await t.pinned("101"), [])
+        await t.delete_messages("101", [mid], revoke=True)
+        self.assertEqual(await t.messages("101", [mid]), [])
+        self.assertEqual([c[0] for c in t.msg_calls], ["edit", "react", "forward", "forward", "pin", "unpin", "delete"])
+        self.assertEqual(t.msg_calls[-1], ("delete", "101", [mid], True))
+        self.assertEqual(t.chat_calls, [])                                    # действия с чатом — отдельно
+
+    async def test_demo_refusals_and_flood(self):
+        t = self.engine.tg
+        work = self.mid("-1004", "принято")
+        with self.assertRaises(UserError) as cm:
+            await t.forward_messages("-1004", [work], "102")
+        self.assertEqual(str(cm.exception), "В этом чате запрещено пересылать сообщения — так решили его админы")
+        with self.assertRaises(UserError) as cm:
+            await t.set_reaction("-1004", work, "👍")
+        self.assertEqual(str(cm.exception), "В этом чате такую реакцию поставить нельзя")
+        for call in (t.edit_message("777000", 1, "x"), t.delete_messages("777000", [1], False), t.pin("777000", 1)):
+            with self.assertRaises(UserError):
+                await call
+        demo.CHAOS["flood_wait"] = 20
+        with self.assertRaises(tg.FloodWait):
+            await t.pin("101", 1)
+        self.assertEqual([c[0] for c in t.msg_calls], ["forward", "react"])   # дошло до «Telegram» и получило отказ
+
+    async def test_demo_phone_reaction_and_pin(self):
+        t = self.engine.tg
+        seen = []
+        t.on_reactions = lambda *a: seen.append(("r",) + a)
+        t.on_pins = lambda *a: seen.append(("p",) + a)
+        mid = self.mid("102", "го в доту вечером")
+        await t.simulate_reaction("102", mid, "👍")
+        await t.simulate_pin("102", mid, True)
+        self.assertEqual(seen, [("r", "102", mid, [{"e": "👍", "n": 1, "my": False}], "", False),
+                                ("p", "102", [mid], True)])
+        self.assertTrue((await t.messages("102", [mid]))[0]["pinned"])
