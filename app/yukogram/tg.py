@@ -349,6 +349,8 @@ class TG:
         self.on_typing = None  # (chat_id, печатает ли) — собеседник печатает / записывает голосовое
         self.on_edited = None  # (info, msg) — сообщение изменили
         self.on_deleted = None  # (chat_id или None, [id]) — сообщения удалили
+        self.on_flags = None  # (chat_id, {поле: значение}) — закреп / архив / звук / «непрочитано» поменялись с телефона;
+        #                       (None, {}) — список и папки поменялись, перечитай
         self.client = None
         self.state = "no_creds"
         self.error = ""
@@ -368,6 +370,9 @@ class TG:
         self._sets: dict[str, tuple[int, int]] = {}
         self._panel_cache: tuple[float, dict] | None = None
         self._docs_owner = ""  # чьи они (id аккаунта): вошёл другой — прежние забываем
+        # Папки Telegram (кеш на 5 минут) и «заблокирован ли» (чат → (время, ответ)) — тоже у каждого аккаунта свои
+        self._folders_cache: tuple[float, list[dict]] | None = None
+        self._blocked: dict[str, tuple[float, bool]] = {}
 
     # ---- состояние ----
 
@@ -561,6 +566,10 @@ class TG:
                                                                    types.UpdateChannelUserTyping)))
         self.client.add_event_handler(self._on_edit, events.MessageEdited())
         self.client.add_event_handler(self._on_delete, events.MessageDeleted())
+        self.client.add_event_handler(self._on_chat_update, events.Raw((
+            types.UpdateNotifySettings, types.UpdateDialogPinned, types.UpdatePinnedDialogs,
+            types.UpdateDialogUnreadMark, types.UpdateFolderPeers, types.UpdatePeerBlocked,
+            types.UpdateDialogFilter, types.UpdateDialogFilters, types.UpdateDialogFilterOrder)))
         self._retry_n = 0
         try:
             await self.dialogs(force=True)
@@ -657,6 +666,7 @@ class TG:
                               or getattr(ent, "deleted", False) or d.id == SERVICE_CHAT):
                 continue
             kind = "private" if d.is_user else "channel" if (d.is_channel and not d.is_group) else "group"
+            flags = self._dialog_flags(d)
             m = d.message
             last = ""
             if m is not None:
@@ -667,10 +677,12 @@ class TG:
             item = {"id": str(d.id), "name": d.name or "Без имени", "kind": kind, "unread": d.unread_count,
                     "last": " ".join(last.split())[:120], "last_out": bool(getattr(m, "out", False)),
                     "t": int(d.date.timestamp()) if d.date else 0, "can_post": can_post(ent, kind),
-                    "username": getattr(ent, "username", None) or "", "verified": bool(getattr(ent, "verified", False))}
+                    "username": getattr(ent, "username", None) or "", "verified": bool(getattr(ent, "verified", False)),
+                    **flags}
             out.append(item)
             self._chats[item["id"]] = {"name": item["name"], "kind": kind, "entity": d.input_entity,
-                                       "can_post": item["can_post"], "joined": True, "username": item["username"]}
+                                       "can_post": item["can_post"], "joined": True, "username": item["username"],
+                                       **flags}
         self._dialogs_cache = (time.time(), out)
         return out
 
@@ -1533,6 +1545,7 @@ class TG:
         if self._docs_owner != who:
             self._docs_owner = who
             self._docs, self._sets, self._panel_cache = {}, {}, None
+            self._folders_cache, self._blocked = None, {}
 
     def _remember_doc(self, doc) -> str:
         key = str(doc.id)
@@ -1671,3 +1684,151 @@ class TG:
             return None
         data = await self._guard(self.client.download_media(m, bytes))
         return bytes(data) if data else None
+
+    # ---- действия с чатом, папки Telegram ----
+
+    @staticmethod
+    def _dialog_flags(d) -> dict:
+        """Закреп, архив, «без звука» (до какого времени), метка «непрочитано» и «есть в контактах» у диалога Telethon."""
+        return {"pinned": bool(d.pinned), "archived": bool(d.archived),
+                "muted_until": _ts(getattr(getattr(d.dialog, "notify_settings", None), "mute_until", None)),
+                "unread_mark": bool(getattr(d.dialog, "unread_mark", False)),
+                "contact": bool(d.is_user and getattr(d.entity, "contact", False))}
+
+    def chat_flags(self, chat_id: str) -> dict:
+        c = self._chats.get(str(chat_id)) or {}
+        return {"pinned": bool(c.get("pinned")), "archived": bool(c.get("archived")),
+                "muted_until": int(c.get("muted_until") or 0), "unread_mark": bool(c.get("unread_mark"))}
+
+    def muted(self, chat_id: str) -> bool:
+        return self.chat_flags(chat_id)["muted_until"] > time.time()
+
+    def _set_flags(self, chat_id: str, **flags) -> None:
+        """Запоминает, что поменялось с телефона; следующий список чатов — свежий из Telegram."""
+        c = self._chats.get(str(chat_id))
+        if c is not None:
+            c.update(flags)
+        self._dialogs_cache = (0.0, self._dialogs_cache[1])
+
+    async def is_blocked(self, chat_id: str) -> bool:
+        """Заблокирован ли собеседник (только личка); ответ помним 5 минут. Не вышло спросить — «нет»: меню всё равно откроется."""
+        from telethon import errors, functions
+        self._require()
+        cid = str(chat_id)
+        known = self._chats.get(cid)
+        kind = known["kind"] if known else ("private" if int(cid) > 0 else "group")
+        if chat_type(cid, kind) != "private" or int(cid) == SERVICE_CHAT:
+            return False
+        self._own_docs()
+        got = self._blocked.get(cid)
+        if got and time.monotonic() - got[0] < 300:
+            return got[1]
+        try:
+            full = await self._guard(self.client(functions.users.GetFullUserRequest(await self._peer(cid))))
+        except (errors.FloodWaitError, errors.RPCError) as e:
+            log.warning("Не получилось узнать, заблокирован ли чат: %s", type(e).__name__)
+            return False
+        self._blocked[cid] = (time.monotonic(), bool(full.full_user.blocked))
+        return self._blocked[cid][1]
+
+    async def folders(self) -> list[dict]:
+        """Папки Telegram как правила (folder_rule); Telegram спрашиваем не чаще раза в 5 минут, списку чатов не мешаем."""
+        import copy
+        from telethon import errors, functions
+        self._require()
+        self._own_docs()
+        cache = self._folders_cache
+        if cache and time.monotonic() - cache[0] < 300:
+            return copy.deepcopy(cache[1])
+        try:
+            r = await self._guard(self.client(functions.messages.GetDialogFiltersRequest()))
+        except (errors.FloodWaitError, errors.RPCError) as e:
+            log.warning("Не получилось прочитать папки Telegram: %s", type(e).__name__)
+            return copy.deepcopy(cache[1]) if cache else []
+        rules = [x for x in (folder_rule(f) for f in getattr(r, "filters", r) or []) if x]
+        self._folders_cache = (time.monotonic(), rules)
+        return copy.deepcopy(rules)
+
+    async def _on_chat_update(self, update) -> None:
+        """Телефон поменял закреп, архив, звук, метку «непрочитано», блокировку или папки — подхватываем."""
+        from telethon import types
+        try:
+            self._own_docs()
+            u = update
+            if isinstance(u, types.UpdateNotifySettings) and isinstance(u.peer, types.NotifyPeer):
+                self._flag_changed(_peer_key(u.peer.peer), "muted_until",
+                                   _ts(getattr(u.notify_settings, "mute_until", None)))
+            elif isinstance(u, types.UpdateDialogPinned) and isinstance(u.peer, types.DialogPeer):
+                self._flag_changed(_peer_key(u.peer.peer), "pinned", bool(u.pinned))
+            elif isinstance(u, types.UpdateDialogUnreadMark) and isinstance(u.peer, types.DialogPeer):
+                self._flag_changed(_peer_key(u.peer.peer), "unread_mark", bool(u.unread))
+            elif isinstance(u, types.UpdateFolderPeers):
+                for fp in u.folder_peers:
+                    self._flag_changed(_peer_key(fp.peer), "archived", fp.folder_id == 1)
+            elif isinstance(u, types.UpdatePeerBlocked):
+                key = _peer_key(u.peer_id)
+                if key:
+                    self._blocked[key] = (time.monotonic(), bool(u.blocked))
+            elif isinstance(u, (types.UpdatePinnedDialogs, types.UpdateDialogFilter, types.UpdateDialogFilters,
+                                types.UpdateDialogFilterOrder)):  # что именно — не разбираем, читаем заново
+                if not isinstance(u, types.UpdatePinnedDialogs):
+                    self._folders_cache = None
+                self._dialogs_cache = (0.0, self._dialogs_cache[1])
+                if self.on_flags:
+                    self.on_flags(None, {})
+        except Exception:
+            log.exception("Не получилось разобрать изменение чата с телефона")
+
+    def _flag_changed(self, chat_id: str | None, field: str, value) -> None:
+        if not chat_id:
+            return
+        self._set_flags(chat_id, **{field: value})
+        if self.on_flags:
+            self.on_flags(chat_id, {field: value})
+
+
+MUTE_FOREVER = 2 ** 31 - 1  # «без звука навсегда» в Telegram: mute_until на границе 32-битного времени
+
+
+def _ts(v) -> int:
+    """Время из Telegram (datetime или число) — unix-секунды; нет — 0."""
+    if isinstance(v, dt.datetime):
+        return int(v.timestamp())
+    return int(v) if isinstance(v, (int, float)) else 0
+
+
+def _peer_key(p) -> str | None:
+    """Номер чата в нашем виде (с минусом у групп и каналов) по Peer* или InputPeer*; у «себя» и пустого — None."""
+    from telethon import utils
+    try:
+        return str(utils.get_peer_id(p))
+    except (TypeError, ValueError):
+        return None
+
+
+def chat_type(chat_id: str, kind: str) -> str:
+    """private | basic (обычная группа) | super (супергруппа) | channel."""
+    if kind == "private":
+        return "private"
+    if kind == "channel":
+        return "channel"
+    return "basic" if -10 ** 12 < int(chat_id) < 0 else "super"
+
+
+def folder_rule(f) -> dict | None:
+    """Папка Telegram как правило: кого включать, исключать, какие виды чатов брать."""
+    from telethon import types
+    if isinstance(f, types.DialogFilterDefault) or getattr(f, "id", None) is None:
+        return None
+
+    def keys(attr):
+        return [k for k in (_peer_key(p) for p in getattr(f, attr, None) or []) if k]
+
+    def flag(attr):  # у общих папок этих полей нет
+        return bool(getattr(f, attr, False))
+    title = getattr(f.title, "text", f.title)
+    return {"id": f.id, "title": (title or "").strip() or "Папка", "emoticon": getattr(f, "emoticon", None) or "",
+            "pinned": keys("pinned_peers"), "include": keys("include_peers"), "exclude": keys("exclude_peers"),
+            "contacts": flag("contacts"), "non_contacts": flag("non_contacts"), "groups": flag("groups"),
+            "broadcasts": flag("broadcasts"), "bots": flag("bots"), "exclude_muted": flag("exclude_muted"),
+            "exclude_read": flag("exclude_read"), "exclude_archived": flag("exclude_archived")}

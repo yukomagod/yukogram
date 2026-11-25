@@ -365,7 +365,8 @@ class DemoTG:
                 unread += 1
             out.append({"id": cid, "name": c["name"], "kind": c["kind"], "unread": unread,
                         "last": msg_text(last), "last_out": last["out"], "t": last["t"],
-                        "can_post": c.get("can_post", True), "username": c.get("username", "")})
+                        "can_post": c.get("can_post", True), "username": c.get("username", ""),
+                        **self._dialog_extra(cid)})
         out.sort(key=lambda x: -x["t"])
         return out
 
@@ -676,6 +677,43 @@ class DemoTG:
         got = self.__dict__.get("_media_bytes", {}).get((str(cid), int(msg_id)))
         return got[1] if got and got[0].startswith("audio/") else None
 
+    # ---- действия с чатом, папки Telegram ----
+
+    @property
+    def _cf(self) -> dict[str, dict]:
+        """Флаги чатов (pinned, archived, muted_until, unread_mark, contact, blocked, read_upto) по id."""
+        return self.__dict__.setdefault("_chat_flags", _demo_chat_flags())
+
+    @property
+    def chat_calls(self) -> list[tuple]:
+        """Вызовы действий с чатом (их пишет задача 2): (действие, чат, ...)."""
+        return self.__dict__.setdefault("_chat_calls", [])
+
+    def _dialog_extra(self, cid: str) -> dict:
+        f = self._cf.get(str(cid), {})
+        out = {"pinned": bool(f.get("pinned")), "archived": bool(f.get("archived")),
+               "muted_until": int(f.get("muted_until") or 0), "unread_mark": bool(f.get("unread_mark")),
+               "contact": bool(f.get("contact"))}
+        if "read_upto" in f:  # «Прочитано» обнуляет счётчик
+            out["unread"] = sum(1 for m in self._chats[str(cid)]["msgs"]
+                                if not m["out"] and not m.get("service") and m["id"] > f["read_upto"])
+        return out
+
+    def chat_flags(self, cid: str) -> dict:
+        f = self._cf.get(str(cid), {})
+        return {"pinned": bool(f.get("pinned")), "archived": bool(f.get("archived")),
+                "muted_until": int(f.get("muted_until") or 0), "unread_mark": bool(f.get("unread_mark"))}
+
+    def muted(self, cid: str) -> bool:
+        return self.chat_flags(cid)["muted_until"] > time.time()
+
+    async def folders(self) -> list[dict]:
+        import copy
+        return copy.deepcopy(_DEMO_FOLDERS)
+
+    async def is_blocked(self, cid: str) -> bool:
+        return bool(self._cf.get(str(cid), {}).get("blocked"))
+
 
 # Демо-стикеры и гифки: id из одних цифр, как у настоящих документов Telegram
 _DEMO_SETS = [
@@ -700,6 +738,23 @@ def _demo_doc(doc_id: str) -> tuple[str, str] | None:
             if s["id"] == doc_id:
                 return "sticker", s["emoji"]
     return ("gif", "") if any(g[0] == doc_id for g in _DEMO_GIFS) else None
+
+
+def _demo_chat_flags() -> dict[str, dict]:
+    """Закреп, архив и звук у демо-чатов — как если бы их так настроили в Telegram."""
+    from .tg import MUTE_FOREVER
+    return {"103": {"pinned": True, "contact": True}, "-1004": {"muted_until": MUTE_FOREVER},
+            "-1001000000001": {"archived": True}, "101": {"contact": True}, "102": {"contact": True}}
+
+
+_DEMO_FOLDERS = [
+    {"id": 2, "title": "Близкие", "emoticon": "🏠", "pinned": ["103"], "include": ["101"], "exclude": ["-1004"],
+     "contacts": False, "non_contacts": False, "groups": True, "broadcasts": False, "bots": False,
+     "exclude_muted": False, "exclude_read": False, "exclude_archived": False},
+    {"id": 3, "title": "Непрочитанные", "emoticon": "✅", "pinned": [], "include": [], "exclude": [],
+     "contacts": True, "non_contacts": True, "groups": True, "broadcasts": True, "bots": False,
+     "exclude_muted": False, "exclude_read": True, "exclude_archived": True},
+]
 
 
 _VARIANTS = [
