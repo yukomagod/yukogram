@@ -113,6 +113,27 @@ class ChatChoicesInEngine(T.EngineCase):
         self.assertEqual([(r["id"], r["keep_deleted"]) for r in rows], [("102", "off")])
         self.assertEqual(rows[0]["name"], "Макс")
 
+    async def test_notify_needs_saving(self) -> None:
+        self.engine.settings.update({"notify_deleted": True, "archive_mode": "only"})
+        self.assertFalse(self.engine._keeps("102", "notify"), "без сохранения удаление не заметить — и не уведомить")
+        self.engine.chat_config("102", {"keep_deleted": "on"})
+        self.assertTrue(self.engine._keeps("102", "notify"))
+        self.engine.settings.update({"archive_on": False})
+        self.assertFalse(self.engine._keeps("102", "notify"))
+
+    async def test_turning_off_keeps_what_was_saved(self) -> None:
+        mid = await self.msg("102", "было")
+        await self.engine.tg.simulate_edit("102", mid, "стало")
+        self.engine.settings.update({"notify_deleted": True})
+        self.engine.chat_config("102", {"keep_deleted": "off"})
+        got = self.engine._archive("102", [{"id": mid, "t": 1, "text": "стало"}])
+        self.assertEqual(got[mid]["edits"][0]["text"], "было", "правки сохранённого видны и после выключения")
+        self.drain()
+        await self.engine.tg.simulate_delete("102", [mid])
+        events = self.drain()
+        self.assertTrue(any(e["type"] == "deleted" for e in events), "удаление сохранённого раньше видно сразу")
+        self.assertFalse(any(e["type"] == "notify" for e in events), "но без уведомления — в чате сохранение выключено")
+
     async def test_clear_chat_api(self) -> None:
         mid = await self.msg("102", "сохранится")
         self.assertIsNotNone(self.engine.archive.get("102", mid))

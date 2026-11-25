@@ -1690,21 +1690,27 @@ const ARCH_KEYS = [['keep_deleted', 'Удалённые и правки'], ['kee
 function archChoice(cid) {
   return (S.state?.archive_chats || []).find((x) => x.id === String(cid)) || { id: String(cid), keep_deleted: '', keep_photos: '', notify_deleted: '' };
 }
+function archKeeps(c) {  // сохраняются ли сообщения этого чата (так же решает и Yukogram)
+  const s = S.state?.settings || {};
+  return !!s.archive_on && (c.keep_deleted ? c.keep_deleted === 'on' : s.archive_mode !== 'only');
+}
 function archDefault(key, c, kind) {  // что сейчас значит «как везде» в этом чате
   const s = S.state?.settings || {};
-  if (key === 'notify_deleted') return !!s.notify_deleted;
-  const keepAll = !!s.archive_on && s.archive_mode !== 'only';
-  if (key === 'keep_deleted') return keepAll;
-  const keep = !!s.archive_on && (c.keep_deleted ? c.keep_deleted === 'on' : keepAll);
-  return keep && !!s.archive_photos && kind === 'private';
+  if (key === 'keep_deleted') return !!s.archive_on && s.archive_mode !== 'only';
+  if (!archKeeps(c)) return false;  // фото и уведомления — только пока сообщения чата сохраняются
+  return key === 'notify_deleted' ? !!s.notify_deleted : !!s.archive_photos && kind === 'private';
 }
 function archBlock(cid, kind) {
   const c = archChoice(cid), s = S.state?.settings || {};
-  const rows = ARCH_KEYS.map(([k, label]) => {
+  const keep = archKeeps(c);
+  const keys = ARCH_KEYS.filter(([k]) => !(k === 'keep_photos' && kind === 'channel'));  // в каналах фото не сохраняются
+  const rows = keys.map(([k, label]) => {
     const v = c[k] || '';
-    const b = (val, text) => `<button class="${v === val ? 'on' : ''}" data-act="arch-chat" data-id="${esc(cid)}" data-kind="${esc(kind || '')}" data-k="${k}" data-v="${val}" aria-pressed="${v === val}">${text}</button>`;
-    return `<div class="arch-row"><span>${label}</span><div class="seg seg-sm" role="group" aria-label="${esc(label)}">${b('', `Как везде · ${archDefault(k, c, kind) ? 'да' : 'нет'}`)}${b('on', 'Да')}${b('off', 'Нет')}</div></div>`;
-  }).join('');
+    const off = k !== 'keep_deleted' && !keep;
+    const b = (val, text) => `<button class="${v === val ? 'on' : ''}" data-act="arch-chat" data-id="${esc(cid)}" data-kind="${esc(kind || '')}" data-k="${k}" data-v="${val}" aria-pressed="${v === val}" ${off ? 'disabled' : ''}>${text}</button>`;
+    return `<div class="arch-row ${off ? 'off' : ''}"><span>${label}</span><div class="seg seg-sm" role="group" aria-label="${esc(label)}">${b('', `Как везде · ${archDefault(k, c, kind) ? 'да' : 'нет'}`)}${b('on', 'Да')}${b('off', 'Нет')}</div></div>`;
+  }).join('') + (s.archive_on && !keep ? '<div class="help">Фото и уведомления об удалении работают, только пока сообщения этого чата сохраняются.</div>' : '')
+    + (kind === 'channel' ? '<div class="help">В каналах фото не сохраняются.</div>' : '');
   return `<div class="sm-group arch-chat" data-id="${esc(cid)}" data-kind="${esc(kind || '')}"><div class="arch-title">Удалённые и правки в этом чате</div>
     ${s.archive_on ? '' : '<div class="help">Сохранение выключено в Настройках → «Удалённые и изменённые» — пока оно выключено, здесь ничего не сохраняется.</div>'}
     ${rows}<button class="linkbtn danger" data-act="arch-clear-chat" data-id="${esc(cid)}">Стереть сохранённое из этого чата</button></div>`;

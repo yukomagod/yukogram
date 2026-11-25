@@ -1373,3 +1373,4 @@ body.fc-dragging::after { content: "Отпусти — проверю файл �
 .arch-li { display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-radius: 10px; }
 .arch-li .fmeta { flex: 1; min-width: 0; }
 .arch-li:hover { background: color-mix(in srgb, var(--double) 6%, transparent); }
+.arch-row.off { opacity: .55; }

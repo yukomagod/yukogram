@@ -1400,6 +1400,8 @@ class Engine:
         s = self.settings
         cfg = self.chats.get(cid) if cid else {}
         if what == "notify":
+            if not self._keeps(cid, "deleted"):
+                return False  # без сохранения удаление не заметить — и не уведомить
             v = cfg.get("notify_deleted", "")
             return v == "on" if v else bool(s["notify_deleted"])
         if not s["archive_on"]:
@@ -1422,8 +1424,15 @@ class Engine:
 
     def _archive(self, cid: str, msgs: list[dict], name: str = "") -> dict:
         """Сохраняет сообщения в свою копию. Возвращает {id: {"edits": [...]}} для изменённых."""
-        if not msgs or not self._keeps(cid, "deleted"):
+        if not msgs or not self.settings["archive_on"]:
             return {}
+        if not self._keeps(cid, "deleted"):
+            # в этом чате сохранять выключили: новое не пишем, но правки уже сохранённого остаются видны
+            try:
+                return self.archive.known_edits(cid, [m.get("id") for m in msgs])
+            except Exception:
+                log.exception("Не получилось прочитать правки из своей копии")
+                return {}
         try:
             return self.archive.add(cid, msgs, name or self.tg.chat_info(cid)["name"])
         except Exception:
@@ -1431,7 +1440,8 @@ class Engine:
             return {}
 
     def _archive_photo(self, cid: str, kind: str, msg: dict) -> None:
-        """Фото из лички сохраняем сразу — чтобы видеть его, даже если сообщение удалят (и исчезающие тоже)."""
+        """Фото сохраняем сразу — чтобы видеть его, даже если сообщение удалят (и исчезающие тоже). По умолчанию —
+        из личек; в чате можно включить или выключить отдельно."""
         if not self._keeps(cid, "photos", kind):
             return
         if msg.get("media") != "photo" or not msg.get("id"):
@@ -1471,8 +1481,7 @@ class Engine:
         for r in rows:
             by_chat[r["chat"]].append(_archived_msg(r))
         for cid, msgs in by_chat.items():
-            if not self._keeps(cid, "deleted"):
-                continue  # в этом чате сохранять выключили — удаление не показываем
+            # удалили сохранённое раньше — показываем всегда; уведомляем — только если в чате сохранение включено
             self.bus.emit("deleted", chat_id=cid, name=msgs[0].get("chat_name", ""), msgs=msgs)
             if self._keeps(cid, "notify"):
                 first = msgs[0]
