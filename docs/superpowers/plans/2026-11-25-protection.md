@@ -1,5 +1,7 @@
 # Защита (Yukogram 2.3.0) — план реализации
 
+> Вышла как Yukogram 2.4.0 (версии 2.3.0 и 2.3.1 успел выпустить другой поток работ).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Yukogram проверяет ссылки в сообщениях, предупреждает о входах в аккаунт и о разводах в переписке (правила + Claude), не отправляя наружу ничего лишнего.
@@ -214,7 +216,7 @@
     - при ошибке Telegram — запись и следующий круг.
   - `Engine.devices() -> dict` — список, `password`, у каждого устройства `trusted`;
   - `Engine.device_kick(hash)` — FRESH_RESET → `UserError` «Telegram разрешит выкидывать устройства через сутки после входа Yukogram»;
-  - `Engine.device_kick_others() -> dict` — без `current` и `trusted`; `alone: bool`, если останется один Yukogram;
+  - `Engine.device_kick_others(hashes) -> dict` — без `current` и `trusted`; `alone: bool`, если останется один Yukogram;
   - `Engine.device_trust(hash, yes)`;
   - `Engine.login_code() -> dict` — `{"code", "until": now + 60}` без записи куда-либо;
   - маршруты:
