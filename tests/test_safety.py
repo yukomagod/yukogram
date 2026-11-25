@@ -270,20 +270,53 @@ class StickersSeen(EngineCase):
             got = await self.engine.media_photo(self.CHAT, self.engine.tg._next)
             self.assertEqual(got[0], "image/png", kind)
 
-    def test_sticker_preview_picks_real_picture(self) -> None:
-        """У анимированного стикера среди превью есть контур (SVG) и размытая миниатюра — берём картинку."""
+    async def test_window_takes_first_frame_when_video_has_no_cover(self) -> None:
+        local = FakeLocal()
+        self.engine.media.local = local
+
+        async def no_preview(cid, mid):
+            return None
+
+        async def video_file(cid, mid, folder, max_bytes):
+            folder.mkdir(parents=True, exist_ok=True)
+            p = folder / f"vid-{mid}.mp4"
+            p.write_bytes(b"mp4")
+            return str(p)
+        self.engine.tg.preview_bytes = no_preview
+        self.engine.tg.video_file = video_file
+        await self.engine.tg.simulate(self.CHAT, "", media="gif")
+        mid = self.engine.tg._next
+        await self.engine.chat_view(self.CHAT)  # переписку открыли — вложение попало в свою копию с видом «гифка»
+        got = await self.engine.media_photo(self.CHAT, mid)
+        self.assertEqual(got, ("image/jpeg", b"JPG"))  # «SlBH» — это base64 от «JPG»
+        self.assertEqual(local.calls[-1][1:], (1, False))  # один кадр, без речи
+        self.assertEqual(list((local.root / "tmp").iterdir()), [], "ролик после разбора удалён")
+
+    async def test_preview_tries_thumbs_until_a_real_picture(self) -> None:
+        """Превью перебираются от лучшего; контур (SVG) пропускается; то, что не картинка (видео), не годится."""
+        from types import SimpleNamespace
         from telethon import types
-        doc = types.Document(id=1, access_hash=1, file_reference=b"", date=None, mime_type="application/x-tgsticker",
+        jpeg = b"\xff\xd8\xff\xe0" + b"0" * 50
+        answers = {"m": b"\x1aE\xdf\xa3webm", "s": jpeg, "i": jpeg}  # «m» оказалось видео — берём «s»
+        tried: list[str] = []
+
+        async def download_media(m, file=None, thumb=None):
+            tried.append(thumb.type)
+            return answers[thumb.type]
+
+        doc = types.Document(id=1, access_hash=1, file_reference=b"", date=None, mime_type="video/mp4",
                              size=30000, dc_id=1, attributes=[], thumbs=[
                                  types.PhotoPathSize(type="j", bytes=b"\x01"),
                                  types.PhotoStrippedSize(type="i", bytes=b"\x01\x02"),
                                  types.PhotoSize(type="s", w=64, h=64, size=900),
-                                 types.PhotoSize(type="m", w=128, h=128, size=3000)])
-        t = tg._still_thumb(doc)
-        self.assertEqual((t.type, t.w), ("m", 128))
-        empty = types.Document(id=1, access_hash=1, file_reference=b"", date=None, mime_type="video/webm", size=1,
-                               dc_id=1, attributes=[], thumbs=[types.PhotoPathSize(type="j", bytes=b"\x01")])
-        self.assertIsNone(tg._still_thumb(empty))
+                                 types.PhotoSize(type="m", w=320, h=180, size=3000)])
+        client = tg.TG(config.Settings(), None, lambda s: None)
+        client.client = SimpleNamespace(download_media=download_media)
+        msg = SimpleNamespace(document=doc)
+        self.assertEqual(await client._thumb_image(msg), ("image/jpeg", jpeg))
+        self.assertEqual(tried, ["m", "s"])
+        answers.update(s=b"\x1aE\xdf\xa3", i=b"\x1aE\xdf\xa3")  # картинок нет вовсе
+        self.assertIsNone(await client._thumb_image(msg))
 
     def test_image_type_by_bytes(self) -> None:
         self.assertEqual(tg.image_mime(b"RIFF\x00\x00\x00\x00WEBPVP8 "), "image/webp")

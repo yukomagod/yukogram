@@ -29,6 +29,7 @@ log = logging.getLogger("dvoinik")
 MAX_PHOTOS = 4            # фото в одном запросе к ИИ
 MAX_STICKERS = 2          # стикеров в одном запросе к ИИ
 PREVIEW_CACHE = 80        # картинок для окна чата в памяти
+PREVIEW_VIDEO_MAX = 20 * 2**20  # у ролика нет обложки — кадр для окна берём сами, если он не больше этого
 MAX_VOICES = 3            # голосовых, которые расшифровываются для одного ответа
 MAX_VOICE_SEC = 300       # голосовые длиннее не расшифровываем
 FRESH = 48 * 3600         # вложения старше — не смотрим
@@ -68,6 +69,7 @@ class Media:
         self._videos: OrderedDict[tuple, tuple] = OrderedDict()  # (чат, id) → (кадры, пояснение, речь)
         self._stickers: OrderedDict[tuple, tuple[str, str]] = OrderedDict()  # (чат, id) → (mime, base64)
         self._previews: OrderedDict[tuple, tuple[str, bytes] | None] = OrderedDict()  # для окна чата
+        self._frame_slot = asyncio.Semaphore(1)  # кадры для окна — по одному ролику за раз
         self.file = data_path("voice.json")
         data = load_json(self.file, {})
         self._voice: dict[str, dict] = data if isinstance(data, dict) else {}
@@ -210,8 +212,9 @@ class Media:
         item = await self._photo(cid, mid)
         return (item[0], base64.b64decode(item[1])) if item else None
 
-    async def preview_raw(self, cid: str, mid) -> tuple[str, bytes] | None:
-        """Картинка для окна чата: фото, стикер, обложка видео/гифки/кружка (None — показать нечего)."""
+    async def preview_raw(self, cid: str, mid, kind: str = "") -> tuple[str, bytes] | None:
+        """Картинка для окна чата: фото, стикер, обложка видео/гифки/кружка (None — показать нечего).
+        У ролика нет обложки от Telegram — первый кадр берём сами (если есть разбор видео на этом компьютере)."""
         key = (str(cid), int(mid))
         if key in self._photos:
             item = self._photos[key]
@@ -219,11 +222,40 @@ class Media:
         if key in self._previews:
             self._previews.move_to_end(key)
             return self._previews[key]
-        got = await self.tg.preview_bytes(cid, mid)
+        if key in self._videos and self._videos[key][0]:  # Двойник уже смотрел этот ролик — кадр есть
+            got = ("image/jpeg", base64.b64decode(self._videos[key][0][0]["jpeg"]))
+        else:
+            got = await self.tg.preview_bytes(cid, mid)
+            if not got and kind in VIDEO_KINDS:
+                got = await self._first_frame(cid, mid)
         self._previews[key] = got
         while len(self._previews) > PREVIEW_CACHE:
             self._previews.popitem(last=False)
         return got
+
+    async def _first_frame(self, cid: str, mid) -> tuple[str, bytes] | None:
+        local = self.local
+        if local is None or not local.ready():
+            return None
+        async with self._frame_slot:
+            folder = Path(local.root) / "tmp"
+            try:
+                path = await self.tg.video_file(cid, mid, folder, PREVIEW_VIDEO_MAX)
+            except Exception as e:
+                log.info("Ролик для обложки не скачался: %s", e)
+                return None
+            if not path:
+                return None
+            try:
+                res = await asyncio.to_thread(local.video, Path(path), 1, False, 0, threading.Event())
+            except Exception as e:
+                log.info("Кадр для обложки не получился: %s", e)
+                return None
+            finally:
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+        frames = res.get("frames") or []
+        return ("image/jpeg", base64.b64decode(frames[0]["jpeg"])) if frames else None
 
     async def _sticker(self, cid: str, mid) -> tuple[str, str] | None:
         key = (str(cid), int(mid))

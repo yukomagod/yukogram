@@ -81,18 +81,6 @@ def image_mime(data: bytes) -> str:
     return ""
 
 
-def _still_thumb(doc):
-    """Самая крупная обычная картинка-превью документа (не контур и не видео) — или None."""
-    from telethon import types
-    best = None
-    for t in getattr(doc, "thumbs", None) or []:
-        if isinstance(t, (types.PhotoSize, types.PhotoCachedSize)):
-            area = (getattr(t, "w", 0) or 0) * (getattr(t, "h", 0) or 0)
-            if best is None or area > best[0]:
-                best = (area, t)
-    return best[1] if best else None
-
-
 STICKER_MAX_BYTES = 1_000_000  # обычный стикер (webp) скачиваем целиком, если не больше этого
 
 
@@ -705,27 +693,44 @@ class TG:
             return await self._photo_of(m)
         if getattr(m, "sticker", None):
             return await self._sticker_of(m)
+        return await self._thumb_image(m)
+
+    async def _thumb_image(self, m) -> tuple[str, bytes] | None:
+        """Картинка-превью документа от Telegram: сначала лучшая обычная, потом остальные обычные, потом размытая
+        миниатюра. Только то, что правда картинка (не контур и не видео), иначе None — и в журнал, что там было."""
+        from telethon import types
         doc = getattr(m, "document", None)
-        thumb = _still_thumb(doc) if doc is not None else None
-        if thumb is None:
-            return None
-        data = await self._guard(self.client.download_media(m, bytes, thumb=thumb))
-        data = bytes(data) if data else b""
-        mime = image_mime(data)
-        return (mime, data) if mime and len(data) <= IMAGE_MAX_BYTES else None
+        thumbs = list(getattr(doc, "thumbs", None) or []) if doc is not None else []
+        still = sorted((t for t in thumbs if isinstance(t, (types.PhotoSize, types.PhotoCachedSize))),
+                       key=lambda t: -((getattr(t, "w", 0) or 0) * (getattr(t, "h", 0) or 0)))
+        order = still + [t for t in thumbs if isinstance(t, types.PhotoStrippedSize)]
+        for t in order:
+            try:
+                data = await self._guard(self.client.download_media(m, bytes, thumb=t))
+            except UserError:
+                raise
+            except Exception as e:  # одно превью не скачалось — пробуем следующее
+                log.info("Превью %s не скачалось: %s", getattr(t, "type", "?"), e)
+                continue
+            data = bytes(data or b"")
+            mime = image_mime(data)
+            if mime and len(data) <= IMAGE_MAX_BYTES:
+                return mime, data
+        if doc is not None:
+            log.info("У вложения нет картинки-превью (%s): %s", getattr(doc, "mime_type", "") or "?",
+                     ", ".join(f"{type(t).__name__}:{getattr(t, 'type', '')}" for t in thumbs) or "превью нет")
+        return None
 
     async def _sticker_of(self, m) -> tuple[str, bytes] | None:
         if not getattr(m, "sticker", None):
             return None
         doc = m.document
-        data = b""
         if (getattr(doc, "mime_type", "") or "").lower() == "image/webp" and (doc.size or 0) <= STICKER_MAX_BYTES:
             data = bytes(await self._guard(self.client.download_media(m, bytes)) or b"")
-        if not image_mime(data):
-            thumb = _still_thumb(doc)
-            data = bytes(await self._guard(self.client.download_media(m, bytes, thumb=thumb)) or b"") if thumb else b""
-        mime = image_mime(data)
-        return (mime, data) if mime and len(data) <= IMAGE_MAX_BYTES else None
+            mime = image_mime(data)
+            if mime and len(data) <= IMAGE_MAX_BYTES:
+                return mime, data
+        return await self._thumb_image(m)  # анимированный или видеостикер — его кадр
 
     async def _photo_of(self, m) -> tuple[str, bytes] | None:
         if getattr(m, "photo", None):
@@ -808,12 +813,13 @@ class TG:
         return str(path) if path else None
 
     async def video_thumb(self, chat_id: str, msg_id: int) -> bytes | None:
-        """Обложка видео от Telegram (один кадр) — когда сам ролик слишком большой или разбирать нечем."""
+        """Обложка видео от Telegram (один кадр, JPEG) — когда сам ролик слишком большой или разбирать нечем.
+        Раньше брался «самый большой» вариант превью, а им бывает и короткое видео — Claude такой запрос отклонил бы."""
         _, m = await self._message(chat_id, msg_id)
-        if m is None or not getattr(m, "document", None) or not getattr(m.document, "thumbs", None):
+        if m is None or not getattr(m, "document", None):
             return None
-        data = await self._guard(self.client.download_media(m, bytes, thumb=-1))
-        return bytes(data) if data and len(data) <= IMAGE_MAX_BYTES else None
+        got = await self._thumb_image(m)
+        return got[1] if got and got[0] == "image/jpeg" else None
 
     async def _event_msg(self, event) -> tuple[dict, dict] | None:
         """(сведения о чате, сообщение) из события Telegram — или None, если чат Двойнику не интересен."""

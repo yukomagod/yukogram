@@ -1284,6 +1284,7 @@ class Engine:
     async def media_photo(self, cid: str, mid: int) -> tuple[str, bytes] | None:
         """Фото для окна чата. Сообщение удалили — показываем сохранённое в своей копии."""
         saved = await asyncio.to_thread(self.archive.photo, cid, mid)
+        row = None
         if saved:
             row = self.archive.get(cid, mid)
             if row and row["deleted"]:
@@ -1292,8 +1293,9 @@ class Engine:
             if saved:
                 return saved
             raise UserError("Telegram не подключён")
+        row = row if saved else self.archive.get(cid, mid)
         try:
-            got = await self.media.preview_raw(cid, mid)  # фото, стикер, обложка видео — что есть
+            got = await self.media.preview_raw(cid, mid, (row or {}).get("media") or "")  # фото, стикер, обложка
         except Exception:
             if saved:
                 return saved
