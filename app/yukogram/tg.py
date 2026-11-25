@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import contextlib
 import datetime as dt
 import logging
 import platform
@@ -238,6 +239,31 @@ def file_brief(m) -> dict:
             "mime": str(getattr(doc, "mime_type", "") or ""), "doc": str(getattr(doc, "id", "") or "")}
 
 
+def input_media(item: dict, file, thumb=None):
+    """Загруженный файл + описание из элемента отправки (см. send_media) -> то, что принимает send_file."""
+    import os
+    from telethon import types, utils
+    kind, name = item.get("kind") or "file", item.get("name") or "файл"
+    if kind == "photo":
+        return types.InputMediaUploadedPhoto(file)
+    attrs = [] if kind == "voice" else [types.DocumentAttributeFilename(name)]
+    mime = item.get("mime") or "application/octet-stream"
+    if kind == "video" and item.get("w") and item.get("h"):
+        attrs.append(types.DocumentAttributeVideo(duration=float(item.get("dur") or 0), w=int(item["w"]),
+                                                  h=int(item["h"]), supports_streaming=True))
+    elif kind == "audio":
+        attrs.append(types.DocumentAttributeAudio(duration=int(round(item.get("dur") or 0)),
+                                                  title=os.path.splitext(name)[0]))
+    elif kind == "voice":
+        mime = "audio/ogg"
+        wave = item.get("wave")
+        attrs.append(types.DocumentAttributeAudio(
+            duration=int(round(item.get("dur") or 0)), voice=True,
+            waveform=utils.encode_waveform(wave) if wave else None))
+    return types.InputMediaUploadedDocument(file, mime_type=mime, attributes=attrs, thumb=thumb,
+                                            force_file=kind == "file")
+
+
 def _who(ent) -> dict:
     """Кто это: имя, @username, в контактах ли, не пометил ли его Telegram как мошенника."""
     if ent is None:
@@ -410,6 +436,11 @@ class TG:
         # Расшифровки голосовых, которые Telegram делает не сразу: id расшифровки → ожидание / готовый текст
         self._tr_wait: dict[int, asyncio.Future] = {}
         self._tr_done: dict[int, str] = {}
+        # Стикеры и гифки: документы по id (из них потом отправляем), наборы и кеш панели на 10 минут
+        self._docs: dict[str, object] = {}
+        self._sets: dict[str, tuple[int, int]] = {}
+        self._panel_cache: tuple[float, dict] | None = None
+        self._docs_owner = ""  # чьи они (id аккаунта): вошёл другой — прежние забываем
 
     # ---- состояние ----
 
@@ -1522,3 +1553,286 @@ class TG:
                 await self._session_dead(e)
                 return
             log.exception("Ошибка при обработке нового сообщения")
+
+
+    # ---- вложения, стикеры, гифки ----
+
+    # Что в этом чате нельзя отправлять — по коду ошибки Telegram. Для части кодов в Telethon 1.42 нет своего
+    # класса (музыка, файлы, кружки) — они приходят общей ForbiddenError с кодом в .message.
+    _FORBIDDEN = {"CHAT_SEND_STICKERS_FORBIDDEN": "стикеры", "CHAT_SEND_GIFS_FORBIDDEN": "гифки",
+                  "CHAT_SEND_PHOTOS_FORBIDDEN": "фото", "CHAT_SEND_VIDEOS_FORBIDDEN": "видео",
+                  "CHAT_SEND_VOICES_FORBIDDEN": "голосовые", "CHAT_SEND_ROUNDVIDEOS_FORBIDDEN": "кружки",
+                  "CHAT_SEND_AUDIOS_FORBIDDEN": "музыку", "CHAT_SEND_DOCS_FORBIDDEN": "файлы"}
+
+    @staticmethod
+    def _rpc_code(e) -> str:
+        """Код ошибки Telegram (CHAT_SEND_PHOTOS_FORBIDDEN): у знакомых Telethon — по классу, у прочих — из .message."""
+        from telethon import errors
+        for code, cls in errors.rpc_errors_dict.items():
+            if type(e) is cls:
+                return code
+        return str(getattr(e, "message", "") or "").upper()
+
+    async def _send_failed(self, e, media: str = "файлы") -> None:
+        """Ошибка отправки -> понятный UserError (или FloodWait). media — что отправляли, если в чате нельзя
+        никаких вложений («файлы», «стикеры», «гифки»)."""
+        from telethon import errors
+        if isinstance(e, errors.FloodWaitError):
+            raise _flood(e)
+        if auth_dead(e):
+            await self._session_dead(e)
+            raise UserError(ACCOUNT_DEAD if _account_dead(e) else AUTH_DEAD) from e
+        if not isinstance(e, errors.RPCError):
+            raise e
+        code = self._rpc_code(e)
+        if code in self._FORBIDDEN:
+            raise UserError(f"В этом чате нельзя отправлять {self._FORBIDDEN[code]}") from e
+        if code == "CHAT_SEND_MEDIA_FORBIDDEN":
+            raise UserError(f"В этом чате нельзя отправлять {media}") from e
+        if code == "CHAT_SEND_PLAIN_FORBIDDEN":  # подпись — это текст
+            raise UserError("В этом чате нельзя отправлять текст — отправь без подписи") from e
+        if code == "VOICE_MESSAGES_FORBIDDEN":
+            raise UserError("Этот человек не принимает голосовые") from e
+        if code in ("CHAT_WRITE_FORBIDDEN", "CHAT_ADMIN_REQUIRED"):
+            raise UserError("В этот чат нельзя писать") from e
+        if code == "USER_BANNED_IN_CHANNEL":
+            raise UserError("Тебе запретили писать в этот чат") from e
+        if isinstance(e, errors.SlowModeWaitError):
+            raise UserError(f"В этом чате медленный режим: следующее можно отправить через {e.seconds} сек") from e
+        if isinstance(e, errors.ForbiddenError):
+            raise UserError("В этом чате нельзя отправлять такое") from e
+        raise UserError(f"Telegram не отправил файл: {e}") from e
+
+    @contextlib.asynccontextmanager
+    async def _best_effort_action(self, peer, act):
+        """«Отправляет файл…» в чате — лишь украшение: его ошибки (и вход, и выход) отправку не ломают."""
+        cm = self.client.action(peer, act)
+        try:
+            await cm.__aenter__()
+        except Exception as e:
+            log.info("«Отправляет файл…» не показалось: %s", e)
+            cm = None
+        try:
+            yield
+        finally:
+            if cm is not None:
+                try:
+                    await asyncio.wait_for(cm.__aexit__(None, None, None), 5)
+                except Exception as e:  # в том числе TimeoutError; отмену (CancelledError) не глотаем
+                    log.info("«Отправляет файл…» не закрылось: %s", e)
+
+    async def send_media(self, chat_id: str, groups: list[list[dict]], caption: str = "", reply_to: int | None = None,
+                         mark_read: bool = True, typing: bool = False, progress=None, on_sent=None) -> list[dict]:
+        """Отправляет файлы: каждая группа — одно сообщение или альбом. Подпись и ответ — только у первой группы.
+        progress(done, total, n, of): отправлено байт из общего размера, номер файла (с 1) из скольких.
+        on_sent(msgs): группа ушла — её сообщения сразу (свои отправки Telethon обработчикам не отдаёт, а следующая
+        группа может и не уйти)."""
+        from telethon import errors
+        self._require()
+        peer = await self._peer(chat_id)
+        if mark_read:
+            try:
+                await self.client.send_read_acknowledge(peer)
+            except Exception:
+                pass
+        total = sum(int(i.get("size") or 0) for g in groups for i in g) or 1
+        of = sum(len(g) for g in groups)
+        done = n = 0
+        sent: list[dict] = []
+        photo_errors = (errors.PhotoInvalidDimensionsError, errors.PhotoSaveFileInvalidError,
+                        errors.ImageProcessFailedError, errors.PhotoExtInvalidError)
+        for gi, group in enumerate(groups):
+            if not group:
+                continue
+            act = {"photo": "photo", "video": "video", "audio": "audio", "voice": "audio"}.get(
+                group[0].get("kind"), "document")
+            scope = self._best_effort_action(peer, act) if typing else contextlib.nullcontext()
+            try:
+                async with scope:
+                    ups = []  # (элемент, загруженный файл, загруженная обложка)
+                    for item in group:
+                        n += 1
+
+                        def cb(cur, tot, base=done, k=n, size=int(item.get("size") or 0)):
+                            if progress:
+                                progress(min(total, base + (size * cur // tot if tot else 0)), total, k, of)
+                        f = await self._guard(self.client.upload_file(
+                            item["path"], file_name=item.get("name") or None, part_size_kb=512,
+                            progress_callback=cb))
+                        th = None
+                        if item.get("thumb") and item.get("kind") != "photo":
+                            th = await self._guard(self.client.upload_file(item["thumb"], file_name="thumb.jpg",
+                                                                          part_size_kb=512))
+                        done += int(item.get("size") or 0)
+                        if progress:
+                            progress(min(total, done), total, n, of)
+                        ups.append((item, f, th))
+                    cap = caption if gi == 0 else ""
+                    rep = reply_to if gi == 0 else None
+
+                    async def push(files):
+                        media = [input_media(it, f, th) for it, f, th in files]
+                        if len(media) == 1:
+                            return await self.client.send_file(peer, media[0], caption=cap, reply_to=rep,
+                                                           parse_mode=None)
+                        return await self.client.send_file(peer, media, caption=[cap] + [""] * (len(media) - 1),
+                                                           reply_to=rep, parse_mode=None)
+                    try:
+                        r = await push(ups)
+                    except photo_errors:  # Telegram не принял картинку как фото — отправим файлами
+                        r = await push([({**it, "kind": "file"}, f, th) for it, f, th in ups])
+            except UserError:
+                raise
+            except Exception as e:
+                await self._send_failed(e)
+            # None — Telegram не вернул сообщение (бывает с альбомами): показывать нечего, но группа ушла
+            got = [msg_dict(m) for m in (r if isinstance(r, list) else [r]) if m is not None]
+            sent += got
+            if on_sent:
+                on_sent(got)
+        return sent
+
+    def _own_docs(self) -> None:
+        """Стикеры, наборы и гифки у каждого аккаунта свои: вошёл другой — прежние (и кеш панели) забываем."""
+        who = str((self.me or {}).get("id") or "")
+        if self._docs_owner != who:
+            self._docs_owner = who
+            self._docs, self._sets, self._panel_cache = {}, {}, None
+
+    def _remember_doc(self, doc) -> str:
+        key = str(doc.id)
+        self._docs[key] = doc
+        while len(self._docs) > 3000:
+            self._docs.pop(next(iter(self._docs)))
+        return key
+
+    def _sticker_item(self, doc) -> dict:
+        from telethon import types
+        emoji = next((a.alt or "" for a in doc.attributes if isinstance(a, types.DocumentAttributeSticker)), "")
+        return {"id": self._remember_doc(doc), "emoji": emoji,
+                "anim": (getattr(doc, "mime_type", "") or "").lower() != "image/webp"}
+
+    async def sticker_panel(self) -> dict:
+        """Недавние, избранные и наборы стикеров; Telegram спрашиваем не чаще раза в 10 минут."""
+        from telethon import errors, functions
+        self._require()
+        self._own_docs()
+        if self._panel_cache and time.monotonic() - self._panel_cache[0] < 600:
+            return self._panel_cache[1]
+        try:
+            recent = await self._guard(self.client(functions.messages.GetRecentStickersRequest(hash=0)))
+            faved = await self._guard(self.client(functions.messages.GetFavedStickersRequest(hash=0)))
+            allst = await self._guard(self.client(functions.messages.GetAllStickersRequest(hash=0)))
+        except errors.FloodWaitError as e:
+            raise _flood(e)
+        except errors.RPCError as e:
+            raise UserError(f"Telegram не показал стикеры: {e}")
+        sets = []
+        for st in getattr(allst, "sets", None) or []:
+            self._sets[str(st.id)] = (st.id, st.access_hash)
+            sets.append({"id": str(st.id), "title": st.title, "count": int(st.count or 0)})
+        panel = {"recent": [self._sticker_item(d) for d in getattr(recent, "stickers", None) or []],
+                 "faved": [self._sticker_item(d) for d in getattr(faved, "stickers", None) or []],
+                 "sets": sets}
+        self._panel_cache = (time.monotonic(), panel)
+        return panel
+
+    async def sticker_set(self, set_id: str) -> list[dict]:
+        from telethon import errors, functions, types
+        self._require()
+        self._own_docs()
+        ref = self._sets.get(str(set_id))
+        if ref is None:
+            self._panel_cache = None  # «ещё раз» — и наборы спросим у Telegram заново
+            raise UserError("Не нашёл этот набор — открой панель ещё раз")
+        try:
+            r = await self._guard(self.client(functions.messages.GetStickerSetRequest(
+                types.InputStickerSetID(id=ref[0], access_hash=ref[1]), hash=0)))
+        except errors.FloodWaitError as e:
+            raise _flood(e)
+        except errors.RPCError as e:
+            raise UserError(f"Telegram не показал набор: {e}")
+        return [self._sticker_item(d) for d in getattr(r, "documents", None) or []]
+
+    async def saved_gifs(self) -> list[dict]:
+        from telethon import errors, functions, types
+        self._require()
+        self._own_docs()
+        try:
+            r = await self._guard(self.client(functions.messages.GetSavedGifsRequest(hash=0)))
+        except errors.FloodWaitError as e:
+            raise _flood(e)
+        except errors.RPCError as e:
+            raise UserError(f"Telegram не показал гифки: {e}")
+        out = []
+        for d in getattr(r, "gifs", None) or []:
+            v = next((a for a in d.attributes if isinstance(a, types.DocumentAttributeVideo)), None)
+            out.append({"id": self._remember_doc(d), "w": int(getattr(v, "w", 0) or 0),
+                        "h": int(getattr(v, "h", 0) or 0)})
+        return out
+
+    async def doc_thumb(self, doc_id: str) -> tuple[str, bytes] | None:
+        """Картинка стикера или гифки: превью от Telegram, у обычного (webp) стикера — сам файл, а если у гифки
+        есть лишь размытый «стриппед»-снимок — он (настоящий JPEG). Нет картинки или Telegram отказал — None."""
+        from telethon import types
+        if not self.ready():
+            return None
+        self._own_docs()
+        doc = self._docs.get(str(doc_id))
+        if doc is None:
+            return None
+        thumbs = getattr(doc, "thumbs", None) or []
+        still = sorted((t for t in thumbs if isinstance(t, (types.PhotoSize, types.PhotoCachedSize))),
+                       key=lambda t: -((getattr(t, "w", 0) or 0) * (getattr(t, "h", 0) or 0)))
+        blurry = sorted((t for t in thumbs if isinstance(t, types.PhotoStrippedSize)),
+                        key=lambda t: -len(t.bytes or b""))
+        try:
+            data = b""
+            if still:
+                data = bytes(await self._guard(self.client.download_media(doc, bytes, thumb=still[0])) or b"")
+            elif (getattr(doc, "mime_type", "") or "").lower() == "image/webp" and (doc.size or 0) <= STICKER_MAX_BYTES:
+                data = bytes(await self._guard(self.client.download_media(doc, bytes)) or b"")
+            if not image_mime(data) and blurry:
+                data = bytes(await self._guard(self.client.download_media(doc, bytes, thumb=blurry[0])) or b"")
+        except UserError:
+            raise
+        except Exception as e:
+            log.info("Картинка документа %s не скачалась: %s", doc_id, e)
+            return None
+        mime = image_mime(data) if data else ""
+        return (mime, data) if mime else None
+
+    async def send_doc(self, chat_id: str, doc_id: str, reply_to: int | None = None, mark_read: bool = True) -> dict:
+        """Отправляет стикер или гифку из панели (документ, который показал sticker_panel / saved_gifs).
+        Если Telegram не вернул сообщение — {"media": ...} без id (ушло, но показать нечего)."""
+        from telethon import errors, types
+        self._require()
+        self._own_docs()
+        doc = self._docs.get(str(doc_id))
+        if doc is None:
+            self._panel_cache = None  # «открой панель ещё раз» — и она спросит Telegram заново
+            raise UserError("Не нашёл этот стикер — открой панель ещё раз")
+        sticker = any(isinstance(a, types.DocumentAttributeSticker) for a in getattr(doc, "attributes", None) or [])
+        peer = await self._peer(chat_id)
+        if mark_read:
+            try:
+                await self.client.send_read_acknowledge(peer)
+            except Exception:
+                pass
+        try:
+            m = await self.client.send_file(peer, doc, reply_to=reply_to)
+        except errors.FileReferenceExpiredError:
+            self._panel_cache = None
+            self._docs.pop(str(doc_id), None)
+            raise UserError("Не нашёл этот стикер — открой панель ещё раз")
+        except Exception as e:
+            await self._send_failed(e, media="стикеры" if sticker else "гифки")
+        return msg_dict(m) if m is not None else {"media": "sticker" if sticker else "gif"}
+
+    async def voice_bytes(self, chat_id: str, msg_id: int) -> bytes | None:
+        """Звук голосового сообщения (Ogg) — чтобы проиграть в окне; больше 20 МБ не берём."""
+        m = await self._attached(chat_id, msg_id)
+        if m is None or not getattr(m, "voice", None) or (getattr(m.file, "size", 0) or 0) > 20 * 1024 * 1024:
+            return None
+        data = await self._guard(self.client.download_media(m, bytes))
+        return bytes(data) if data else None

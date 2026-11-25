@@ -553,6 +553,9 @@ class DemoTG:
         return out
 
     async def photo_bytes(self, cid: str, msg_id: int) -> tuple[str, bytes] | None:
+        mine = self.__dict__.get("_media_bytes", {}).get((str(cid), int(msg_id)))
+        if mine and mine[0].startswith("image/"):
+            return mine
         m = next((x for x in self._chats[str(cid)]["msgs"] if x["id"] == int(msg_id)), None)
         return ("image/png", demo_png()) if m and m.get("media") == "photo" else None
 
@@ -561,6 +564,9 @@ class DemoTG:
         return ("image/png", demo_png()) if m and m.get("media") == "sticker" else None
 
     async def preview_bytes(self, cid: str, msg_id: int, blurry: bool = False) -> tuple[str, bytes] | None:
+        mine = self.__dict__.get("_media_bytes", {}).get((str(cid), int(msg_id)))
+        if mine and mine[0].startswith("image/"):
+            return mine
         m = next((x for x in self._chats[str(cid)]["msgs"] if x["id"] == int(msg_id)), None)
         if not m or m.get("media") not in ("photo", "sticker", "video", "gif", "videonote"):
             return None
@@ -670,6 +676,130 @@ class DemoTG:
         c["msgs"] = [x for x in c["msgs"] if x["id"] not in set(ids)]
         if getattr(self, "on_deleted", None):
             await self.on_deleted(str(cid) if tell_chat else None, list(ids))
+
+    # ---- вложения, стикеры, гифки ----
+
+    @property
+    def sent_media(self) -> list[dict]:
+        """Каждый вызов send_media / send_doc: chat, groups, caption, reply_to, mark_read, typing, doc."""
+        return self.__dict__.setdefault("_sent_media", [])
+
+    def _own_msg(self, cid: str, media: str, text: str = "", emoji: str = "", **extra) -> dict:
+        self._next += 1
+        m = {"id": self._next, "out": True, "t": int(time.time()), "who": "", "text": text, "media": media,
+             "emoji": emoji, "fwd": False, **extra}
+        self._chats[str(cid)]["msgs"].append(m)
+        return m
+
+    async def send_media(self, cid: str, groups: list[list[dict]], caption: str = "", reply_to: int | None = None,
+                         mark_read: bool = True, typing: bool = False, progress=None, on_sent=None) -> list[dict]:
+        from pathlib import Path
+        from .config import UserError
+        from .tg import FloodWait
+        if not self.ready():
+            raise UserError("Сначала подключи Telegram в настройках")
+        if CHAOS["flood_wait"]:
+            seconds, CHAOS["flood_wait"] = CHAOS["flood_wait"], 0
+            raise FloodWait(seconds)
+        self.sent_media.append({"chat": str(cid), "groups": groups, "caption": caption, "reply_to": reply_to,
+                                "mark_read": mark_read, "typing": typing, "doc": None})
+        total = sum(int(i.get("size") or 0) for g in groups for i in g) or 1
+        of = sum(len(g) for g in groups)
+        done = n = 0
+        sent = []
+        for gi, group in enumerate(groups):
+            for item in group:
+                n += 1
+                await asyncio.sleep(0.05)  # «загружается»: видно ход, и работает отмена
+                done += int(item.get("size") or 0)
+                if progress:
+                    progress(min(total, done), total, n, of)
+            went = []  # группа (альбом) уходит разом, как в настоящем Telegram, — когда загрузилась вся
+            for k, item in enumerate(group):
+                kind = item.get("kind") or "file"
+                extra = {}
+                if kind in ("voice", "video", "audio"):
+                    extra["dur"] = int(round(item.get("dur") or 0))
+                if kind == "file":
+                    extra["file"] = {"name": item.get("name") or "файл", "size": int(item.get("size") or 0),
+                                     "mime": item.get("mime") or "application/octet-stream",
+                                     "doc": "demo-" + (item.get("name") or "файл")}
+                m = self._own_msg(cid, kind, caption if gi == 0 and k == 0 else "", **extra)
+                if kind in ("photo", "voice"):  # то, что пользователь отправил, потом видно и слышно в окне
+                    try:
+                        data = Path(item["path"]).read_bytes() if int(item.get("size") or 0) <= 20 << 20 else b""
+                    except OSError:
+                        data = b""
+                    if data:
+                        self.__dict__.setdefault("_media_bytes", {})[(str(cid), m["id"])] = (
+                            item.get("mime") or ("audio/ogg" if kind == "voice" else "image/png"), data)
+                went.append(m)
+            sent += went
+            if on_sent and group:
+                on_sent(went)
+        return sent
+
+    async def sticker_panel(self) -> dict:
+        stickers = [s for st in _DEMO_SETS for s in _demo_set_stickers(st["id"])]
+        return {"recent": stickers[:4], "faved": stickers[6:8],
+                "sets": [{"id": st["id"], "title": st["title"], "count": len(st["emoji"])} for st in _DEMO_SETS]}
+
+    async def sticker_set(self, set_id: str) -> list[dict]:
+        from .config import UserError
+        out = _demo_set_stickers(str(set_id))
+        if not out:
+            raise UserError("Не нашёл этот набор — открой панель ещё раз")
+        return out
+
+    async def saved_gifs(self) -> list[dict]:
+        return [{"id": i, "w": w, "h": h} for i, w, h in _DEMO_GIFS]
+
+    async def doc_thumb(self, doc_id: str) -> tuple[str, bytes] | None:
+        return ("image/png", demo_png()) if _demo_doc(str(doc_id)) else None
+
+    async def send_doc(self, cid: str, doc_id: str, reply_to: int | None = None, mark_read: bool = True) -> dict:
+        from .config import UserError
+        from .tg import FloodWait
+        if not self.ready():
+            raise UserError("Сначала подключи Telegram в настройках")
+        doc = _demo_doc(str(doc_id))
+        if doc is None:
+            raise UserError("Не нашёл этот стикер — открой панель ещё раз")
+        if CHAOS["flood_wait"]:
+            seconds, CHAOS["flood_wait"] = CHAOS["flood_wait"], 0
+            raise FloodWait(seconds)
+        self.sent_media.append({"chat": str(cid), "groups": [], "caption": "", "reply_to": reply_to,
+                                "mark_read": mark_read, "typing": False, "doc": str(doc_id)})
+        return self._own_msg(cid, doc[0], emoji=doc[1])
+
+    async def voice_bytes(self, cid: str, msg_id: int) -> bytes | None:
+        got = self.__dict__.get("_media_bytes", {}).get((str(cid), int(msg_id)))
+        return got[1] if got and got[0].startswith("audio/") else None
+
+
+# Демо-стикеры и гифки: id из одних цифр, как у настоящих документов Telegram
+_DEMO_SETS = [
+    {"id": "800001", "title": "Котики", "emoji": ["😺", "😹", "😻", "🙀", "😾", "😽"]},
+    {"id": "800002", "title": "Работа", "emoji": ["👍", "🔥", "✅", "⏰", "📎", "🤝"]},
+]
+_DEMO_GIFS = [("910001", 480, 270), ("910002", 360, 360), ("910003", 320, 480)]
+
+
+def _demo_set_stickers(set_id: str) -> list[dict]:
+    for i, st in enumerate(_DEMO_SETS):
+        if st["id"] == set_id:
+            return [{"id": str(900001 + i * 100 + k), "emoji": e, "anim": k % 3 == 2}
+                    for k, e in enumerate(st["emoji"])]
+    return []
+
+
+def _demo_doc(doc_id: str) -> tuple[str, str] | None:
+    """Документ демо-панели по id -> (media, emoji): стикер или гифка."""
+    for st in _DEMO_SETS:
+        for s in _demo_set_stickers(st["id"]):
+            if s["id"] == doc_id:
+                return "sticker", s["emoji"]
+    return ("gif", "") if any(g[0] == doc_id for g in _DEMO_GIFS) else None
 
 
 _VARIANTS = [

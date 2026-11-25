@@ -23,6 +23,7 @@ from . import chatexport
 from .promises import Promises, detect as promise_detect
 from . import reacts
 from . import power
+from . import outbox, voice
 from . import demo, feeds, filecheck, learning, threatdb
 from . import links, scam
 from .brain import Brain, format_history, neutral, query_from, sandbox_history
@@ -368,6 +369,10 @@ class Engine:
         self.cc: dict = {"found": None, "logged_in": None, "path": "", "method": "", "account": ""}
         # Проверка файлов: итоги проверок, проверки, которые идут сейчас, и не больше двух одновременно
         self.fchecks = filecheck.Checks(data_path("filecheck.json"))
+        # Отправка вложений: загрузки окна лежат во временной папке, в чате идёт не больше одной отправки
+        self.uploads = outbox.Uploads(DATA_DIR / "tmp" / "uploads")
+        self.uploads.sweep(0)  # процесс только запустился — ничего не отправляется, всё найденное — остатки
+        self._send_jobs: dict[str, dict] = {}
         self._fc_tasks: dict[str, asyncio.Task] = {}
         self._fc_slots = asyncio.Semaphore(2)
         # Анализатор учится: свежие базы abuse.ch и выученное на своих файлах (threats.db), ±реп отправителей
@@ -421,6 +426,7 @@ class Engine:
         self._spawn(self._reminders())
         self._spawn(self._learn_loop())
         self._spawn(self._devices_loop())
+        self._spawn(self._uploads_loop())
         if self.demo:
             self._spawn(self._demo_protect())
 
@@ -591,6 +597,7 @@ class Engine:
         self.stt.cancel()  # скачивание распознавателя не держит выключение (докачается в следующий раз)
         tasks = list(self._debounce.values()) + list(self._tasks) + list(self._gen.values())
         tasks += [j["task"] for j in self._jobs.values() if j.get("task")]
+        tasks += [j["task"] for j in self._send_jobs.values()]
         for t in tasks:
             t.cancel()
         await asyncio.to_thread(claude_code.drop_warm)
@@ -1494,7 +1501,7 @@ class Engine:
 
     def _is_ours(self, cid: str, text: str) -> bool:
         now = time.time()
-        items = [(t, exp) for t, exp in self._ours[cid] if exp > now]
+        items = [e for e in self._ours[cid] if e[1] > now]  # те же записи, не копии: отправка вложений продлевает свои
         for i, (t, _) in enumerate(items):
             if t == text:
                 items.pop(i)
@@ -3517,6 +3524,355 @@ class Engine:
     def dismiss(self, cid: str) -> None:
         self._live(cid).update(suggest=None, waiting=None, error=None)
         self._emit_live(cid)
+
+    # ------------------------------------------------------------------ отправка вложений
+
+    async def upload_save(self, cid: str, chunks, name: str, mime: str, length: int = 0) -> dict:
+        premium = bool((self.tg.me or {}).get("premium"))
+        limit = outbox.MAX_FILE_PREMIUM if premium else outbox.MAX_FILE
+        if length > limit:  # размер известен заранее — не копируем гигабайты, которые Telegram всё равно не примет
+            raise UserError(f"Файл больше {limit // 2**20} МБ — Telegram такой не примет")
+        return await self.uploads.save(chunks, name, mime, limit)
+
+    def _sending_uids(self) -> set[str]:
+        return {u for j in self._send_jobs.values() for u in j.get("uids", ())}
+
+    def upload_drop(self, cid: str, ids) -> dict:
+        """Окно передумало (закрыли окно отправки, убрали файл): его загрузки больше не нужны.
+        Те, что уже отправляются, не трогаем — их сотрёт сама отправка."""
+        busy, n = self._sending_uids(), 0
+        for uid in (ids if isinstance(ids, list) else [])[:300]:
+            if isinstance(uid, str) and uid not in busy and self.uploads.get(uid):
+                self.uploads.drop(uid)
+                n += 1
+        return {"dropped": n}
+
+    async def _sweep_uploads(self) -> int:
+        """Загрузки, которые так и не ушли (окно закрыли посреди загрузки, отправка не удалась), — старше 6 часов."""
+        return await asyncio.to_thread(self.uploads.sweep, 6 * 3600, self._sending_uids())
+
+    async def _uploads_loop(self) -> None:
+        while True:
+            await asyncio.sleep(3600)
+            try:
+                n = await self._sweep_uploads()
+            except Exception:
+                log.exception("Не получилось стереть старые загрузки окна")
+                continue
+            if n:
+                log.info("Стёр старые загрузки окна, которые так и не ушли: %s", n)
+
+    @staticmethod
+    def _num(v) -> float:
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return 0
+        return v if 0 <= v < 1e9 else 0
+
+    def _check_can_post(self, cid: str) -> None:
+        info = self.tg.chat_info(cid)
+        if info.get("can_post") is False or not info.get("joined", True):
+            raise UserError("В этот чат нельзя писать")
+
+    def _check_can_send(self, cid: str) -> None:
+        self._check_can_post(cid)
+        if cid in self._send_jobs:
+            raise UserError("Подожди: предыдущие файлы ещё отправляются")
+
+    def send_files(self, cid: str, items: list[dict], caption: str = "", compress: bool = True,
+                   reply_to: int | None = None) -> dict:
+        cid = str(cid)
+        self._check_can_send(cid)
+        if not items:
+            raise UserError("Не выбрано ни одного файла")
+        rows, uids = [], []
+        for it in items:
+            up = self.uploads.get(str(it.get("id") or "")) if isinstance(it, dict) else None
+            if not up:
+                raise UserError("Файл не загрузился — выбери его ещё раз")
+            uids.append(up["id"])
+            thumb = self.uploads.get(str(it.get("thumb") or ""))
+            if thumb:
+                uids.append(thumb["id"])
+            rows.append({"path": up["path"], "name": up["name"], "mime": up["mime"], "size": up["size"],
+                         "kind": outbox.kind_of(up["mime"], up["name"], up["size"], bool(compress)),
+                         "w": int(self._num(it.get("w"))), "h": int(self._num(it.get("h"))),
+                         "dur": self._num(it.get("dur")), "thumb": thumb["path"] if thumb else None, "wave": None})
+        return self._start_send(cid, rows, uids, str(caption or "").strip(), bool(compress), reply_to)
+
+    async def send_voice(self, cid: str, upload_id: str, levels: list[float], dur: float = 0,
+                         reply_to: int | None = None) -> dict:
+        cid = str(cid)
+        up = self.uploads.get(str(upload_id or ""))
+        try:  # и при отказе (чат занят, сюда нельзя писать) запись стирается: окно хранит свою и пришлёт снова
+            self._check_can_send(cid)
+            if not up:
+                raise UserError("Запись не сохранилась — запиши ещё раз")
+            data = await asyncio.to_thread(lambda: Path(up["path"]).read_bytes())
+            ogg, seconds = await asyncio.to_thread(voice.remux_voice, data)
+        except voice.VoiceError as e:
+            raise UserError(f"Не получилось подготовить голосовое: {e}")
+        finally:
+            if up:
+                self.uploads.drop(up["id"])
+        seconds = seconds or self._num(dur)
+        if seconds < 1:
+            raise UserError("Слишком короткое голосовое")
+        new = self.uploads.add_bytes(ogg, "voice.ogg", "audio/ogg")
+        row = {"path": self.uploads.get(new["id"])["path"], "name": "voice.ogg", "mime": "audio/ogg",
+               "size": new["size"], "kind": "voice", "w": 0, "h": 0, "dur": seconds, "thumb": None,
+               "wave": voice.waveform([self._num(x) for x in (levels or [])])}
+        try:
+            return self._start_send(cid, [row], [new["id"]], "", True, reply_to)
+        except BaseException:
+            self.uploads.drop(new["id"])
+            raise
+
+    @staticmethod
+    def _media_line(it: dict, caption: str = "") -> str:
+        kind = it["kind"]
+        if kind == "photo":
+            tag = "[фото]"
+        elif kind == "video":
+            tag = "[видео]"
+        elif kind == "voice":
+            s = int(round(it.get("dur") or 0))
+            tag = f"[голосовое {s // 60}:{s % 60:02d}]"
+        elif kind == "audio":
+            tag = f"[аудио] {it['name']}"
+        else:
+            tag = f"[файл] {it['name']}"
+        return f"{tag} {caption}".rstrip()
+
+    @staticmethod
+    def _u16(text: str) -> int:
+        """Длина в единицах UTF-16 — так Telegram считает знаки (эмодзи за пределами BMP — две)."""
+        return len(text.encode("utf-16-le")) // 2
+
+    @classmethod
+    def _split_caption(cls, text: str, limit: int = 4096) -> list[str]:
+        """Текст кусками не длиннее limit (в единицах UTF-16); режем по переводу строки, потом по пробелу."""
+        out = []
+        text = text.strip()
+        while text:
+            if cls._u16(text) <= limit:
+                out.append(text)
+                break
+            units = cut = 0
+            for cut, ch in enumerate(text):
+                units += 2 if ord(ch) > 0xFFFF else 1
+                if units > limit:
+                    break
+            head = text[:cut]
+            at = max(head.rfind("\n"), -1)
+            if at <= 0:
+                at = head.rfind(" ")
+            if at > 0:
+                cut = at
+            part = text[:cut].strip()
+            if part:
+                out.append(part)
+            text = text[cut:].strip()
+        return out
+
+    def _start_send(self, cid: str, rows: list[dict], uids: list[str], caption: str, compress: bool,
+                    reply_to: int | None) -> dict:
+        self._check_can_send(cid)  # голосовое ждало переупаковки — чат мог занять другая отправка
+        premium = bool((self.tg.me or {}).get("premium"))
+        separate = bool(caption) and self._u16(caption) > outbox.caption_limit(premium)
+        chunks = self._split_caption(caption) if separate else []
+        groups = outbox.plan_groups(rows, compress)
+        flat = [it for g in groups for it in g]
+        inline = "" if separate else caption
+        lines = [self._media_line(it, inline if i == 0 else "") for i, it in enumerate(flat)]
+        job_id = uuid.uuid4().hex[:10]
+        of = len(flat)
+        last = [0.0]
+        mine: list[list] = []  # записи «это наше» этой отправки — по одной на файл, потом куски подписи
+        went = {"groups": 0, "files": 0, "said": 0, "msgs": 0}  # сколько уже ушло: групп, файлов, кусков подписи
+
+        def keep_ours() -> None:
+            exp = time.time() + 60
+            for e in mine:
+                e[1] = exp  # те же объекты, что лежат в self._ours: _is_ours их не пересоздаёт
+
+        def progress(done: int, total: int, n: int, of_: int) -> None:
+            keep_ours()
+            now = time.monotonic()
+            if now - last[0] >= 0.25 or done >= total:
+                last[0] = now
+                self.bus.emit("upload", chat_id=cid, job=job_id, done=done, total=total, n=n, of=of_)
+
+        def shown(msgs: list[dict], text: str) -> None:
+            """Ушло — сразу в окно и в журнал: следующая группа может и не уйти (ошибка, «Отменить»)."""
+            keep_ours()
+            went["msgs"] += len(msgs)
+            name = self.tg.chat_info(cid)["name"]
+            for m in msgs:
+                self.bus.emit("message", chat_id=cid, name=name, msg=m)
+            self._after_send()
+            self._live(cid).update(suggest=None, waiting=None, error=None)
+            self._emit_live(cid)
+            self._log("you_sent", cid, text, "через Yukogram")
+
+        def group_sent(msgs: list[dict]) -> None:
+            k = len(groups[went["groups"]]) if went["groups"] < len(groups) else 0
+            first = went["files"]
+            went["groups"] += 1
+            went["files"] += k
+            shown(msgs, chr(10).join(lines[first:first + k]))
+
+        def forget_unsent() -> None:
+            """То, что не ушло, — не «наше»: если ты отправишь это сам с телефона, это ответ вручную."""
+            gone = {id(e) for e in mine[went["files"]:of] + mine[of + went["said"]:]}
+            if gone:
+                self._ours[cid] = [e for e in self._ours[cid] if id(e) not in gone]
+
+        def failed(reason: str) -> dict:
+            if went["files"]:
+                reason = f"Ушли {went['files']} из {of}: {reason}"
+            return {"ok": False, "error": reason, "sent": went["msgs"]}
+
+        async def run() -> dict:
+            try:
+                job = self._live(cid)["job"]
+                if job and job["status"] == "waiting" and not job.get("manual"):  # твой текст с паузой уйдёт
+                    self._cancel_job(job, "ты отправил файл")
+                exp = time.time() + 60
+                mine[:] = [[t, exp] for t in [inline] + [""] * (of - 1) + chunks]
+                self._ours[cid].extend(mine)
+                await self.tg.send_media(
+                    cid, groups, caption=inline, reply_to=reply_to, mark_read=not self._ghost("read"),
+                    typing=self.settings["send_typing"] and not self._ghost("typing"), progress=progress,
+                    on_sent=group_sent)
+                problem = ""
+                for chunk in chunks:  # длинная подпись — отдельными сообщениями; файлы к этому времени уже ушли
+                    keep_ours()
+                    try:
+                        msgs = await self.tg.send(cid, [chunk], typing=False, mark_read=False)
+                    except FloodWait as e:
+                        self._flood(e)
+                        problem = f"Telegram просит подождать {e.seconds} сек"
+                        break
+                    except UserError as e:
+                        problem = str(e)
+                        break
+                    except Exception as e:
+                        log.exception("Не получилось отправить подпись")
+                        problem = str(e)
+                        break
+                    went["said"] += 1
+                    shown(msgs, chunk)
+                err = f"Файлы ушли, а подпись — нет: {problem}" if problem else ""
+                return {"ok": True, "error": err, "sent": went["msgs"]}
+            except FloodWait as e:
+                self._flood(e)
+                return failed(f"Telegram просит подождать {e.seconds} сек — попробуй позже")
+            except UserError as e:
+                return failed(str(e))
+            except Exception as e:
+                log.exception("Не получилось отправить вложения")
+                return failed(f"Не получилось отправить: {e}")
+            finally:  # и при «Отменить»
+                forget_unsent()
+
+        def finish(t: asyncio.Task) -> None:
+            for uid in uids:
+                self.uploads.drop(uid)
+            if self._send_jobs.get(cid, {}).get("task") is t:
+                del self._send_jobs[cid]
+            if t.cancelled():
+                n = went["files"]
+                err = ("" if not n else f"Отправка отменена: ушли {n} из {of}" if n < of
+                       else "Отправка отменена: файлы ушли, а подпись — нет")
+                res = {"ok": False, "error": err, "sent": went["msgs"], "cancelled": True}
+            else:
+                res = {**t.result(), "cancelled": False}
+            self.bus.emit("upload_done", chat_id=cid, job=job_id, ok=res["ok"], error=res["error"],
+                          cancelled=res["cancelled"], sent=res["sent"])
+
+        task = asyncio.create_task(run())
+        task.add_done_callback(finish)
+        self._send_jobs[cid] = {"id": job_id, "task": task, "uids": set(uids)}
+        return {"job": job_id, "of": of}
+
+    def send_cancel(self, cid: str) -> bool:
+        job = self._send_jobs.get(str(cid))
+        return bool(job) and job["task"].cancel()  # уже закончилась — отменять нечего
+
+    async def stickers(self) -> dict:
+        return await self.tg.sticker_panel()
+
+    async def sticker_set(self, set_id: str) -> dict:
+        return {"items": await self.tg.sticker_set(str(set_id))}
+
+    async def gifs(self) -> dict:
+        return {"items": await self.tg.saved_gifs()}
+
+    async def thumb(self, doc_id: str) -> tuple[str, bytes] | None:
+        """Превью стикера или гифки: с диска, если уже скачано."""
+        doc_id = str(doc_id)
+        if not re.fullmatch(r"\d+", doc_id):
+            return None
+        folder = DATA_DIR / "cache" / "thumbs"
+        types = {"webp": "image/webp", "jpg": "image/jpeg", "png": "image/png"}
+        for ext, mime in types.items():
+            try:
+                return mime, (folder / f"{doc_id}.{ext}").read_bytes()
+            except OSError:
+                continue
+        got = await self.tg.doc_thumb(doc_id)
+        if not got:
+            return None
+        mime, data = got
+        ext = next((e for e, m in types.items() if m == mime), "jpg")
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{doc_id}.{ext}").write_bytes(data)
+        self._trim_thumbs(folder)
+        return mime, data
+
+    @staticmethod
+    def _trim_thumbs(folder: Path, keep: int = 1800, limit: int = 2000) -> None:
+        try:
+            files = [(p.stat().st_mtime, p) for p in folder.iterdir() if p.is_file()]
+        except OSError:
+            return
+        if len(files) <= limit:
+            return
+        for _, p in sorted(files)[:len(files) - keep]:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+    async def send_doc(self, cid: str, doc_id: str, reply_to: int | None = None) -> dict:
+        """Стикер или гифка из панели — сразу в чат."""
+        cid = str(cid)
+        self._check_can_post(cid)
+        lv = self._live(cid)
+        if lv["job"] and lv["job"]["status"] == "waiting" and not lv["job"].get("manual"):  # твой текст с паузой уйдёт
+            self._cancel_job(lv["job"], "ты отправил стикер")
+        self._remember_ours(cid, [""])
+        try:
+            m = await self.tg.send_doc(cid, str(doc_id), reply_to=reply_to, mark_read=not self._ghost("read"))
+        except FloodWait as e:
+            self._flood(e)
+            raise
+        if m.get("id"):  # без id — ушло, но Telegram не вернул сообщение: показать в окне нечего
+            self.bus.emit("message", chat_id=cid, name=self.tg.chat_info(cid)["name"], msg=m)
+        self._after_send()
+        lv.update(suggest=None, waiting=None, error=None)
+        self._emit_live(cid)
+        if m.get("media") == "sticker":
+            what = f"[стикер {m['emoji']}]" if m.get("emoji") else "[стикер]"
+        else:
+            what = "[гифка]"
+        self._log("you_sent", cid, what, "через Yukogram")
+        return m
+
+    async def media_voice(self, cid: str, mid: int) -> bytes | None:
+        return await self.tg.voice_bytes(str(cid), int(mid))
 
     def job_action(self, job_id: str, action: str) -> None:
         job = self._jobs.get(job_id)
