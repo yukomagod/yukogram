@@ -350,5 +350,114 @@ class ThreatStore(unittest.TestCase):
         self.assertEqual(self.db.counts()["learned"], 200)
 
 
+MB_CSV = (
+    "################################################################\n"
+    "# MalwareBazaar recent malware samples (CSV)                   #\n"
+    "################################################################\n"
+    '# "first_seen_utc","sha256_hash","md5_hash","sha1_hash","reporter","file_name","file_type_guess","mime_type",'
+    '"signature","clamav","vtpercent","imphash","ssdeep","tlsh"\n'
+    '"2026-11-24 10:00:00","' + "A" * 64 + '","m","s","r","photo.scr","exe","application/x-dosexec","Lumma Stealer",'
+    '"n/a","12.5","F34D5F2D4577ED6D9CEEC516C1F5A744","3:x","t1abc"\n'
+    '"2026-11-24 11:00:00","' + "b" * 64 + '","m","s","r","invoice.js","js","text/plain","n/a","n/a","n/a","n/a","n/a","n/a"\n'
+    "# END\n")
+UH_CSV = (
+    "# URLhaus recent\n"
+    "# id,dateadded,url,url_status,last_online,threat,tags,urlhaus_link,reporter\n"
+    '"3456","2026-11-24 10:00:00","HTTP://X.Example/a.exe/","online","2026-11-24 10:00:00","malware_download",'
+    '"exe,RedLineStealer","https://urlhaus.abuse.ch/url/3456/","r"\n'
+    '"3457","2026-11-24 10:05:00","http://y.example/b.sh","online","","malware_download","elf,sh","https://urlhaus.abuse.ch/url/3457/","r"\n')
+
+
+class Feeds(unittest.TestCase):
+    """Свежие базы abuse.ch: разбор ответов и ошибок (сеть подменяется)."""
+
+    def setUp(self) -> None:
+        from yukogram import feeds
+        self.feeds = feeds
+        self.calls = []
+
+    def fetcher(self, body: bytes):
+        def fetch(url, data=None, headers=None):
+            self.calls.append((url, data, headers))
+            return body
+        return fetch
+
+    def test_parse_abusech_csv(self) -> None:
+        rows = self.feeds.parse_csv(MB_CSV)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["sha256_hash"], "A" * 64)
+        self.assertEqual(rows[0]["signature"], "Lumma Stealer")
+        self.assertEqual(self.feeds.parse_csv(UH_CSV)[0]["url"], "HTTP://X.Example/a.exe/")
+        self.assertEqual(self.feeds.parse_csv("# только комментарий\n"), [])
+
+    def test_mb_rows(self) -> None:
+        import io
+        import zipfile
+        rows = self.feeds.malwarebazaar("KEY123", fetch=self.fetcher(MB_CSV.encode()))
+        self.assertIn("/v2/files/exports/KEY123/recent.csv", self.calls[0][0])
+        r = rows[0]
+        self.assertEqual((r["sha256"], r["family"], r["ftype"], r["fname"]), ("a" * 64, "Lumma Stealer", "exe", "photo.scr"))
+        self.assertEqual(r["imphash"], "f34d5f2d4577ed6d9ceec516c1f5a744")
+        self.assertEqual(r["tlsh"], "T1ABC")
+        self.assertEqual(r["first_seen"], 1795514400)
+        self.assertEqual((rows[1]["family"], rows[1]["imphash"], rows[1]["tlsh"]), ("", "", ""), "n/a — пусто")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("recent.csv", MB_CSV)
+        self.assertEqual(len(self.feeds.malwarebazaar("KEY123", fetch=self.fetcher(buf.getvalue()))), 2, "zip тоже")
+
+    def test_threatfox_rows(self) -> None:
+        body = {"query_status": "ok", "data": [
+            {"ioc": "Evil-C2.top", "ioc_type": "domain", "malware_printable": "Lumma Stealer",
+             "first_seen": "2026-11-24 10:00:00 UTC", "last_seen": None},
+            {"ioc": "1.2.3.4:8080", "ioc_type": "ip:port", "malware_printable": "AsyncRAT",
+             "first_seen": "2026-11-24 10:00:00 UTC", "last_seen": "2026-11-25 10:00:00 UTC"},
+            {"ioc": "http://x.example/gate.php", "ioc_type": "url", "malware_printable": "Vidar",
+             "first_seen": "2026-11-24 10:00:00 UTC"},
+            {"ioc": "C" * 64, "ioc_type": "sha256_hash", "malware_printable": "AgentTesla",
+             "first_seen": "2026-11-24 10:00:00 UTC"}]}
+        import json
+        iocs, samples = self.feeds.threatfox("KEY123", 7, fetch=self.fetcher(json.dumps(body).encode()))
+        url, data, headers = self.calls[0]
+        self.assertEqual(json.loads(data), {"query": "get_iocs", "days": 7})
+        self.assertEqual(headers["Auth-Key"], "KEY123")
+        kinds = {(i["kind"], i["value"], i["family"]) for i in iocs}
+        self.assertEqual(kinds, {("host", "evil-c2.top", "Lumma Stealer"), ("ipport", "1.2.3.4:8080", "AsyncRAT"),
+                                 ("url", "http://x.example/gate.php", "Vidar")})
+        self.assertEqual(samples, [{"sha256": "c" * 64, "family": "AgentTesla", "first_seen": 1795514400}])
+        empty = self.feeds.threatfox("KEY123", 2, fetch=self.fetcher(b'{"query_status": "no_result"}'))
+        self.assertEqual(empty, ([], []))
+
+    def test_urlhaus_rows(self) -> None:
+        rows = self.feeds.urlhaus("KEY123", fetch=self.fetcher(UH_CSV.encode()))
+        self.assertIn("/v2/files/exports/KEY123/recent.csv", self.calls[0][0])
+        self.assertEqual(rows[0]["value"], "http://x.example/a.exe")
+        self.assertEqual(rows[0]["kind"], "url")
+        self.assertEqual(rows[0]["family"], "RedLineStealer")
+        self.assertEqual(rows[1]["family"], "", "elf и sh — не семейства")
+
+    def test_feed_errors(self) -> None:
+        import urllib.error
+
+        def failing(code):
+            def fetch(url, data=None, headers=None):
+                raise urllib.error.HTTPError(url, code, "nope", {}, None)
+            return fetch
+
+        def offline(url, data=None, headers=None):
+            raise urllib.error.URLError(f"no route to {url}")
+
+        for fetch, kind in ((failing(401), "auth"), (failing(403), "auth"), (failing(429), "limit"), (offline, "net"),
+                            (self.fetcher(b"<!DOCTYPE html><html><body>Login</body></html>"), "format"),
+                            (self.fetcher(b"# a,b\n1,2\n"), "format")):
+            with self.assertRaises(self.feeds.FeedError) as cm:
+                self.feeds.malwarebazaar("KEY123", fetch=fetch)
+            self.assertEqual(cm.exception.kind, kind)
+            self.assertNotIn("KEY123", str(cm.exception), "ключ не попадает в текст ошибки")
+        with self.assertRaises(self.feeds.FeedError) as cm:
+            self.feeds.threatfox("KEY123", 2, fetch=self.fetcher(b'{"query_status": "unknown_auth_key"}'))
+        self.assertEqual(cm.exception.kind, "auth")
+
+
 if __name__ == "__main__":
     unittest.main()
