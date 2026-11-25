@@ -671,6 +671,58 @@ class EngineChats(T.EngineCase):
         self.assertTrue(await T.until(lambda: any(x["type"] == "chats_changed" for x in self.drain())))
         self.assertEqual([f["title"] for f in await e.tg_folders()], ["Поздняя"])
 
+    async def test_folders_error_does_not_break_the_list(self):
+        e = self.engine
+        self.assertEqual(len(await e.tg_folders()), 2)
+
+        async def broken():
+            raise UserError("Сначала подключи Telegram в настройках")
+        e.tg.folders = broken
+        e._folders_task = None
+        self.assertEqual([f["title"] for f in await e.tg_folders()], ["Близкие", "Непрочитанные"])  # что помним
+        self.assertTrue(await e.chats_list())
+
+    async def _slow_folders(self, result):
+        e = self.engine
+        gate = asyncio.Event()
+
+        async def slow():
+            await gate.wait()
+            return result
+        e.tg.folders = slow
+        e._folders_task = None
+        return gate
+
+    async def test_late_unchanged_folders_emit_nothing(self):
+        e = self.engine
+        await e.tg_folders()
+        gate = await self._slow_folders(list(e._folders_seen))
+        real = asyncio.wait_for
+        asyncio.wait_for = lambda aw, timeout: real(aw, 0.05)
+        try:
+            await e.tg_folders()
+        finally:
+            asyncio.wait_for = real
+        self.drain()
+        gate.set()
+        await asyncio.sleep(0.1)
+        self.assertEqual([x for x in self.drain() if x["type"] == "chats_changed"], [])
+
+    async def test_two_timed_out_calls_one_event(self):
+        e = self.engine
+        gate = await self._slow_folders([{"id": 9, "title": "Поздняя"}])
+        real = asyncio.wait_for
+        asyncio.wait_for = lambda aw, timeout: real(aw, 0.05)
+        try:
+            await e.tg_folders()
+            await e.tg_folders()
+        finally:
+            asyncio.wait_for = real
+        self.drain()
+        gate.set()
+        await asyncio.sleep(0.1)
+        self.assertEqual(len([x for x in self.drain() if x["type"] == "chats_changed"]), 1)
+
 
 class ChatRoutes(T.EngineCase):
     PORT = 8798

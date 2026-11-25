@@ -237,6 +237,8 @@ class Engine:
         self._own_delete: dict[str, float] = {}  # чат -> до какого момента удаление наше, а не чужое
         self._folders_task: asyncio.Task | None = None
         self._folders_seen: list[dict] = []
+        self._folders_waiting = 0  # сколько запросов сейчас ждут папки
+        self._folders_failed = False
         # Своя копия переписки — чтобы видеть удалённые и изменённые сообщения
         self.archive = Archive()
         self.promises = Promises()  # обещания и напоминания
@@ -3254,21 +3256,41 @@ class Engine:
             self._log("info", cid, said, "через Yukogram", trigger="chat", do=do)
         return {"chat": {"id": cid, **self.tg.chat_flags(cid)}, "gone": gone}
 
+    async def _fetch_folders(self) -> list[dict] | None:
+        """Папки из Telegram; не вышло — None (ожидаемая беда Telegram не должна ронять список чатов)."""
+        try:
+            got = await self.tg.folders()
+        except Exception as e:
+            if not self._folders_failed:  # одна строка на серию неудач, без стека
+                log.info("Папки Telegram недоступны: %s", e if isinstance(e, UserError) else type(e).__name__)
+            self._folders_failed = True
+            return None
+        self._folders_failed = False
+        return got
+
+    def _folders_arrived(self, t: asyncio.Task) -> None:
+        got = None if t.cancelled() else t.result()
+        if got is None or got == self._folders_seen:
+            return
+        self._folders_seen = got
+        if not self._folders_waiting:  # кто ждал — получил ответ сам; остальным скажем событием
+            self.bus.emit("chats_changed")
+
     async def tg_folders(self) -> list[dict]:
         """Папки Telegram для списка чатов. Список не ждёт: нет ответа за 1,5 с — отдаём что помним,
-        а когда папки придут, окну уходит chats_changed."""
+        а когда папки придут (и окажутся другими), окну уходит chats_changed. Ошибка папок список не ломает."""
         if self._folders_task is None or self._folders_task.done():
-            self._folders_task = self._spawn(self.tg.folders())
-        task = self._folders_task
-
-        def arrived(t: asyncio.Task) -> None:
-            if not t.cancelled() and t.exception() is None:
-                self._folders_seen = t.result()
-                self.bus.emit("chats_changed")
+            self._folders_task = self._spawn(self._fetch_folders())
+            self._folders_task.add_done_callback(self._folders_arrived)
+        self._folders_waiting += 1
         try:
-            self._folders_seen = await asyncio.wait_for(asyncio.shield(task), 1.5)
+            got = await asyncio.wait_for(asyncio.shield(self._folders_task), 1.5)
+            if got is not None:
+                self._folders_seen = got
         except asyncio.TimeoutError:
-            task.add_done_callback(arrived)
+            pass
+        finally:
+            self._folders_waiting -= 1
         return self._folders_seen
 
     def _on_tg_flags(self, cid, flags) -> None:
