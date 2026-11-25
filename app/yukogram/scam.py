@@ -29,14 +29,13 @@ _B = r"(?<![а-яa-z0-9])"
 _E = r"(?![а-яa-z0-9])"
 _CODE = r"(?:код(?:а|ы|ом|у)?|цифр\w*|digits?|code)" + _E
 _PATTERNS = {
+    # «код» без признаков входа — это чаще исходники: такие просьбы считаются только вместе с _CODE_CTX
     "code": (
-        (r"(?:скин|кин|продикт|назов|пришл|отправ|дай|сообщ|перешл|напиш|вышл|подел|скаж|сфот|сними)\w*"
-         r"\s+(?:\w+\s+){0,2}?" + _CODE),
         r"приш(?:ел|ла|ло)\s+(?:\w+\s+)?" + _CODE,
-        _CODE + r"\s+(?:из|от)\s+(?:смс|sms|телеграм|telegram|сообщени|приложени)",
+        _CODE + r"\s+(?:из|от)\s+(?:смс|sms|телеграм|telegram|тг|сообщени|приложени|почт)",
         r"код\w*\s+(?:подтвержден|авторизац|входа|верификац)",
-        r"(?:send|give|tell|read|share|forward|text|dm)\s+(?:me\s+)?(?:\w+\s+){0,2}?" + _CODE,
         r"(?:verification|login|log-in|sms|confirmation|security|auth\w*)\s+code" + _E,
+        r"(?:send|give|tell|read|share|forward|text|dm)\s+(?:me\s+)?(?:\w+\s+){0,2}?digits" + _E,
     ),
     "vote": (
         r"(?:проголосу|голосу)\w*",
@@ -100,6 +99,13 @@ _PATTERNS = {
         r"(?:need|borrow)\s+(?:some\s+)?(?:money|cash)",
     ),
 }
+# Просьба «скинь код / цифры» — только если рядом есть признак входа или подтверждения
+_CODE_ASK = re.compile(
+    _B + r"(?:скин|кин|продикт|назов|отправ|дай|сообщ|перешл|напиш|вышл|подел|скаж|сфот|сними)\w*"
+    r"\s+(?:\w+\s+){0,2}?" + _CODE + r"|" + _B + r"(?:send|give|tell|read|share|forward|text|dm)\s+(?:me\s+)?(?:\w+\s+){0,2}?" + _CODE)
+_CODE_CTX = re.compile(
+    _B + r"(?:смс|sms|подтвержд\w*|вход(?:а|у|е|ом)?|войти|войди|зайти|логин\w*|login|log\s*in|telegram|телеграм\w*|тг|"
+    r"продикт\w*|цифр\w*|digits?|verif\w*)" + _E)
 _COMPILED = {k: [re.compile(_B + p) for p in v] for k, v in _PATTERNS.items()}
 _WHY = {
     "code": "просят код из Telegram или СМС — так захватывают аккаунт",
@@ -127,6 +133,8 @@ def rules(text: str, links: list[dict], ctx: dict) -> dict:
     ctx = ctx or {}
     low = _norm(text)
     found = [k for k in _ORDER if any(p.search(low) for p in _COMPILED[k])]
+    if "code" not in found and _CODE_ASK.search(low) and _CODE_CTX.search(low):
+        found.append("code")
     has_link = bool(links)
     danger = [x for x in (links or []) if ((x or {}).get("verdict") or {}).get("level") == "danger"]
     levels = {}
