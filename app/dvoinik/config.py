@@ -185,6 +185,14 @@ DEFAULTS: dict = {
     "ui_seconds": False,        # время сообщений с секундами
     "ui_rail": True,            # папки слева
     "ui_enter": "suggest",      # Enter в поле: suggest — Двойник сформулирует | send — отправить как есть
+    # Как Premium, только локально
+    "ghost": False,             # режим призрака
+    "ghost_read": True,         #   …не отмечать прочитанным
+    "ghost_typing": True,       #   …не показывать «печатает…»
+    "ghost_offline": True,      #   …не появляться в сети
+    "streamer": False,          # режим стримера: имена и тексты размыты, пока не наведёшь
+    "filters": "",              # фильтры: слово или /регулярка/ — с новой строки
+    "filters_skip": True,       # на скрытые фильтром сообщения Двойник не отвечает
 }
 
 SECRET_KEYS = ("anthropic_key", "openai_key", "tg_api_hash")
@@ -210,7 +218,7 @@ LIMITS = {
 }
 
 # Предельная длина текстовых настроек
-TEXT_LIMITS = {"escalate_topics": 2000, "escalate_words": 2000, "backup_dir": 500}
+TEXT_LIMITS = {"escalate_topics": 2000, "escalate_words": 2000, "backup_dir": 500, "filters": 2000}
 
 CHOICES = {
     "llm_provider": ("claude_code", "anthropic", "openai"),

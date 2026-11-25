@@ -571,6 +571,23 @@ class TG:
                 return info["entity"]
             raise UserError("Не нашёл этот чат в Telegram")
 
+    async def go_offline(self) -> None:
+        """Режим призрака: Двойник не держит тебя «в сети»."""
+        from telethon import functions
+        if not self.ready():
+            return
+        await self._guard(self.client(functions.account.UpdateStatusRequest(offline=True)))
+
+    async def mark_read(self, chat_id: str) -> None:
+        """Отметить чат прочитанным (в режиме призрака — только по кнопке)."""
+        self._require()
+        peer = await self._peer(chat_id)
+        await self._guard(self.client.send_read_acknowledge(peer))
+
+    async def message_text(self, chat_id: str, msg_id: int) -> str:
+        _, m = await self._message(chat_id, msg_id)
+        return (getattr(m, "raw_text", "") or "") if m is not None else ""
+
     async def avatar_bytes(self, chat_id: str) -> bytes | None:
         """Маленькое фото профиля чата (или None, если его нет)."""
         self._require()

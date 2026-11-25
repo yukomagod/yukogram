@@ -26,6 +26,7 @@ const S = {
   person: null, people: null, restore: null,
   arch: null, archKind: 'all', archQ: '', openEdits: new Set(),
   drawer: false, typing: {}, skipLogin: false, wallV: 0,
+  tr: {}, sum: {}, unfiltered: new Set(), msgHits: null,
   // Панель «Собеседник»: на широком экране помним, открыта ли она; на узком открываем только по кнопке
   personOpen: store.get('dv-person') !== '0', personTemp: false,
 };
@@ -53,6 +54,11 @@ const ICON = {
   send: '<svg viewBox="0 0 24 24"><path d="M4 11.6L20 4.5l-5.8 15.5-2.9-6.3z"/><path d="M11.3 13.7L20 4.5"/></svg>',
   search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
   moon: '<svg viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></svg>',
+  ghost: '<svg viewBox="0 0 24 24"><path d="M5.5 20.5V11a6.5 6.5 0 0 1 13 0v9.5l-2.2-1.6-2.1 1.6-2.2-1.6-2.2 1.6-2.1-1.6z"/><path d="M9.5 11h.01M14.5 11h.01"/></svg>',
+  eye: '<svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+  streamer: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M7.5 9.5l3 2-3 2"/></svg>',
+  readall: '<svg viewBox="0 0 24 24"><path d="M2.5 12.5l4 4 8-9"/><path d="M11.5 16.5l1 1 9-10"/></svg>',
+  brief: '<svg viewBox="0 0 24 24"><path d="M5 6h14M5 10h14M5 14h9M5 18h6"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M14.5 3.5l6 6-3 1.5-3.5 3.5.5 4-2 1-3.5-3.5L5 20.5 3.5 19l4.5-4L4.5 11.5l1-2 4 .5L13 6.5z"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/><path d="M10 11v5.5M14 11v5.5"/></svg>',
   swords: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 17.5L3 6V3h3l11.5 11.5"/><path d="M13 19l6-6M16 16l4 4M19 21l2-2"/><path d="M14.5 6.5L18 3h3v3l-3.5 3.5M5 14l4 4M7 17l-3 3M3 19l2 2"/></svg>',
@@ -289,6 +295,7 @@ function applyTheme() {
   st.setProperty('--wall-color', s.ui_wall_color || '#c8d7c2');
   st.setProperty('--wall-img', s.ui_wall === 'image' ? `url("/api/ui/wall?token=${enc(TOKEN || '')}&v=${S.wallV}")` : 'none');
   root.classList.toggle('compact', !!s.ui_compact);
+  root.classList.toggle('streamer', !!s.streamer);
   $('#app')?.classList.toggle('with-rail', s.ui_rail !== false);
 }
 const darkNow = () => {
@@ -369,7 +376,8 @@ function renderTop() {
     const bad = statusPills().filter((p) => p[0] !== 'ok');
     const paused = S.state.settings.paused;
     el.innerHTML = bad.map((p) => `<a class="cstatus ${p[0]}" href="${p[2]}"><i></i>${esc(p[1])}</a>`).join('')
-      + (paused ? `<button class="cstatus warn" data-act="toggle-pause"><i></i>Авто-ответы на паузе — включить</button>` : '');
+      + (paused ? `<button class="cstatus warn" data-act="toggle-pause"><i></i>Авто-ответы на паузе — включить</button>` : '')
+      + (S.state.settings.ghost ? `<a class="cstatus ghostline" href="#settings/premium">${ICON.ghost}Призрак: ${esc(ghostText())}</a>` : '');
   }
   if (S.drawer) renderDrawer();
 }
@@ -392,6 +400,9 @@ function renderDrawer() {
       <div class="dr-pills">${statusPills().map((p) => `<a class="pill ${p[0]}" href="${p[2]}"><i></i>${esc(p[1])}</a>`).join('')}</div>
       <button class="dr-item" data-act="toggle-pause">${ICON.spark}<span>Авто-ответы</span><span class="mini-sw ${paused ? '' : 'on'}"></span></button>
       <button class="dr-item" data-act="night">${ICON.moon}<span>Ночной режим</span><span class="mini-sw ${darkNow() ? 'on' : ''}"></span></button>
+      <button class="dr-item" data-act="toggle-set" data-k="ghost">${ICON.ghost}<span>Режим призрака</span><span class="mini-sw ${st.settings.ghost ? 'on' : ''}"></span></button>
+      <button class="dr-item" data-act="toggle-set" data-k="streamer">${ICON.streamer}<span>Режим стримера</span><span class="mini-sw ${st.settings.streamer ? 'on' : ''}"></span></button>
+      <button class="dr-item" data-act="read-all">${ICON.readall}<span>Прочитать все чаты</span></button>
       <nav class="dr-menu">${items.map(([id, n, ic]) => `<a class="dr-item" href="#${id}" data-act="drawer-go">${ic}<span>${n}</span>${id === 'help' && fresh ? '<b class="nbadge new">новое</b>' : ''}</a>`).join('')}</nav>
       <div class="dr-foot">Двойник ${esc(st.version)}${st.ai.provider === 'claude_code' ? ' · по подписке Claude' : ' · ' + money(st.usage.today) + ' сегодня'}</div>
     </aside>`;
@@ -492,7 +503,9 @@ function renderChatList() {
   if (!S.chatsLoaded && !S.chats.length) { el.innerHTML = '<div class="empty-list"><span class="spin"></span> Загружаю чаты…</div>'; return; }
   const q = S.q.trim().toLowerCase();
   const items = S.chats.filter((c) => (!q || c.name.toLowerCase().includes(q)) && inFolder(c, S.filter));
-  if (!items.length) {
+  if (q.length >= 3) searchMessages(q);
+  else S.msgHits = null;
+  if (!items.length && !(q.length >= 3)) {
     const empty = { on: 'Двойник пока не включён ни в одном чате. Открой чат и выбери «Подсказки» или «Авто».',
       needs: 'Сейчас Двойник никого к тебе не зовёт.' };
     el.innerHTML = `<div class="empty-list">${!q && empty[S.filter] ? empty[S.filter] : 'Ничего не нашлось.'}</div>`;
@@ -508,8 +521,41 @@ function renderChatList() {
       <div class="cbody"><div class="cline"><span class="cname">${c.kind === 'group' ? `<span class="gicon">${ICON.group}</span>` : ''}${esc(c.name)}</span><span class="ctime">${listTime(c.t)}</span></div>
       <div class="cline"><span class="clast">${last}</span><span class="cflags">${flag}${unread}</span></div></div>
     </div>`;
-  }).join('');
+  }).join('') + (q.length >= 3 ? `<div class="hits" id="msg-hits">${hitsHtml()}</div>` : '');
 }
+
+// Поиск по всем сообщениям, которые сохранил Двойник (и удалённым тоже)
+let hitsTimer = 0, hitsQ = '';
+function searchMessages(q) {
+  if (q === hitsQ) return;
+  hitsQ = q;
+  S.msgHits = null;
+  clearTimeout(hitsTimer);
+  hitsTimer = setTimeout(async () => {
+    try { S.msgHits = (await api(`/api/archive/search?q=${enc(q)}`)).items; } catch (e) { S.msgHits = []; }
+    if (hitsQ !== q) return;
+    const el = $('#msg-hits');
+    if (el) el.innerHTML = hitsHtml();
+  }, 250);
+}
+function hitsHtml() {
+  if (!S.state.settings.archive_on) return '';
+  if (S.msgHits === null) return '<div class="hits-title">Сообщения <span class="spin"></span></div>';
+  if (!S.msgHits.length) return '<div class="hits-title">Сообщения</div><div class="empty-list">В сохранённых сообщениях не нашлось.</div>';
+  return '<div class="hits-title">Сообщения</div>' + S.msgHits.slice(0, 60).map((m) => `<div class="citem hit" data-act="open-chat" data-id="${esc(m.chat)}" role="button" tabindex="0">
+      ${avatar(m.chat_name, m.chat)}
+      <div class="cbody"><div class="cline"><span class="cname">${esc(m.chat_name || 'чат')}</span><span class="ctime">${listTime(m.t)}</span></div>
+      <div class="cline"><span class="clast">${m.deleted ? '<span class="tag del">удалено</span> ' : ''}${m.out ? '<span class="you">Ты: </span>' : (m.who && m.who !== m.chat_name ? `<span class="you">${esc(m.who)}: </span>` : '')}${esc(m.text)}</span></div></div>
+    </div>`).join('');
+}
+
+const ghostText = () => {
+  const s = S.state.settings, on = [];
+  if (s.ghost_read) on.push('не читаю');
+  if (s.ghost_typing) on.push('не печатаю');
+  if (s.ghost_offline) on.push('не в сети');
+  return on.join(', ') || 'ничего не скрывает';
+};
 
 async function openChat(id) {
   S.cur = id;
@@ -667,6 +713,8 @@ function renderChatHead() {
       <span class="spacer"></span>
       <div class="seg seg-sm" role="group" aria-label="Что делает Двойник в этом чате" title="${esc(modeHint(c.mode, c.tone))}">${MODES.map((m) => `<button data-act="set-mode" data-v="${m.id}" aria-pressed="${c.mode === m.id}" class="${c.mode === m.id ? 'on ' + m.id : ''}">${m.name}</button>`).join('')}</div>
       <select class="inp tone-sel" id="tone-sel" aria-label="Режим ответа в этом чате">${S.state.tones.map((t) => `<option value="${esc(t.id)}" ${t.id === c.tone ? 'selected' : ''}>${esc(t.emoji)} ${esc(t.name)}</option>`).join('')}</select>
+      <button class="iconbtn" data-act="summary" title="Что я пропустил: Claude коротко перескажет последние сообщения" aria-label="Кратко">${ICON.brief}</button>
+      ${S.state.settings.ghost ? `<button class="iconbtn" data-act="mark-read" title="Отметить прочитанным (в режиме призрака Двойник сам не отмечает)" aria-label="Прочитать">${ICON.eye}</button>` : ''}
       <button class="iconbtn pbtn" id="pbtn" data-act="person-toggle" aria-controls="person" aria-expanded="false"
           title="Собеседник: какой это человек, его портрет и то, как он пишет">${ICON.person}</button>
     </div>`;
@@ -694,7 +742,17 @@ function onTyping(ev) {
 // Фото из сообщения — прямо в окне чата (Двойник скачивает его из Telegram по запросу)
 const photoUrl = (cid, id) => `/api/media/${enc(cid)}/${enc(id)}?token=${enc(window.DV_TOKEN || '')}`;
 
+// В сообщении есть текст не на русском — можно перевести
+const FOREIGN = /[A-Za-z\u00C0-\u024F\u0370-\u03FF\u0590-\u05FF\u0600-\u06FF\u0900-\u097F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]{3,}/;
+const canTranslate = (m) => !m.out && m.text && FOREIGN.test(m.text) && !/[а-яё]{4,}/i.test(m.text);
+
 function msgHtml(m, fresh) {
+  if (m.filtered && !S.unfiltered.has(String(m.id))) {
+    const day = dayLabel(m.t);
+    let pre = '';
+    if (day !== S.lastDay) { pre = `<div class="day">${day}</div>`; S.lastDay = day; }
+    return pre + `<div class="b in filtered" data-mid="${esc(m.id)}">Скрыто фильтром <button class="linkbtn" data-act="unfilter" data-id="${esc(m.id)}">показать</button><span class="t">${tfmt(m.t)}</span></div>`;
+  }
   let out = '';
   const day = dayLabel(m.t);
   if (day !== S.lastDay) { out += `<div class="day">${day}</div>`; S.lastDay = day; }
@@ -702,7 +760,12 @@ function msgHtml(m, fresh) {
   const media = m.media ? `<span class="media">${esc(mediaLabel(m.media, m.emoji))}</span>${m.text ? ' ' : ''}` : '';
   const heard = m.heard ? `<span class="heard" title="Расшифровка Telegram — её же видит ИИ">«${esc(m.heard)}»</span>` : '';
   const who = !m.out && S.view?.chat.kind === 'group' && m.who ? `<span class="who" style="color:${nameColor(m.sid || m.who)}">${esc(m.who)}</span>` : '';
-  return out + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}" data-mid="${esc(m.id)}">${who}${photo}${media}${esc(m.text)}${heard}${editsHtml(m)}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span></div>`;
+  const trKey = S.cur + ':' + m.id;
+  const tr = S.tr[trKey];
+  const trHtml = tr === true ? '<span class="trans muted"><span class="spin"></span> перевожу…</span>'
+    : tr ? `<span class="trans" title="Перевод Claude">${esc(tr)}</span>`
+    : canTranslate(m) ? `<button class="trbtn" data-act="translate" data-id="${esc(m.id)}">Перевести</button>` : '';
+  return out + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}" data-mid="${esc(m.id)}">${who}${photo}${media}${esc(m.text)}${heard}${trHtml}${editsHtml(m)}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span></div>`;
 }
 
 // Как было до правки — под сообщением, по кнопке «изменено»
@@ -773,6 +836,11 @@ function renderDouble() {
   const box = $('#msgs');
   const near = box && box.scrollHeight - box.scrollTop - box.clientHeight < 200;
   let h = '';
+  const sm = S.sum[S.cur];
+  if (sm) {
+    h += sm === true ? '<div class="dnote sum"><span class="spin"></span> Claude читает переписку…</div>'
+      : `<div class="dnote sum">${ICON.brief}<div><b>Кратко</b><div class="sumtext">${esc(sm)}</div></div><button class="iconbtn" data-act="summary-close" aria-label="Закрыть">${ICON.close}</button></div>`;
+  }
   if (lv.error && !lv.busy) h += `<div class="dnote err"><span>${esc(lv.error)}</span><button class="btn small" data-act="suggest">Ещё раз</button></div>`;
   if (lv.paused_until && S.view.chat.mode === 'auto') {
     h += `<div class="dnote"><span>Ты писал сам — авто-ответы в этом чате молчат до ${hhmm(lv.paused_until)}.</span><button class="btn small" data-act="unpause-chat">Включить сейчас</button></div>`;
@@ -1691,6 +1759,18 @@ function renderSettings() {
       ${field('send_delay_min', 'Когда отправляю сам — отправлять через', `<div class="pair">${num('send_delay_min', 0, 3600)}<span>до</span>${num('send_delay_max', 0, 3600, 'сек')}</div>`, '0 и 0 — сразу. Иначе, как в авто-ответе, идёт отсчёт: его можно отменить, поправить текст или отправить сейчас.')}
     </section>
 
+    <section class="sec" id="sec-premium"><h2>Как Premium — только локально</h2>
+      <p class="hint">То, что в Telegram за Premium или есть только в модах вроде AyuGram, — здесь, на этом компьютере. Голосовые Двойник уже расшифровывает сам, удалённые сообщения — ниже.</p>
+      ${field('ghost', 'Режим призрака', sw('ghost'), 'Двойник не выдаёт, что ты здесь. Включается и в меню ☰. Касается того, что делает Двойник; Telegram на телефоне живёт своей жизнью.')}
+      ${field('ghost_read', '…не отмечать прочитанным', sw('ghost_read'), 'Даже когда Двойник отвечает. Отметить вручную — кнопка с глазом в заголовке чата или «Прочитать все чаты» в меню.')}
+      ${field('ghost_typing', '…не показывать «печатает…»', sw('ghost_typing'))}
+      ${field('ghost_offline', '…не появляться в сети', sw('ghost_offline'), 'Двойник сам говорит Telegram, что ты не в сети, — и после каждой отправки.')}
+      ${field('streamer', 'Режим стримера', sw('streamer'), 'Имена, фото и тексты размыты, пока не наведёшь мышь, — чтобы показывать экран без лишнего.')}
+      ${field('filters', 'Фильтры', area('filters', 4), 'Сообщения с этими словами Двойник скрывает в чате (их можно раскрыть). Каждое правило — с новой строки: слово или /регулярное выражение/. Проверяется и имя отправителя.')}
+      ${field('filters_skip', 'Не отвечать на скрытое', sw('filters_skip'), 'На сообщения, скрытые фильтром, Двойник не отвечает и не предлагает вариантов.')}
+      <div class="row"><label>Ещё</label><div class="help" style="margin:0">Перевод: кнопка «Перевести» на сообщении не на русском. «Что я пропустил»: кнопка со строчками в заголовке чата. Поиск по всем сообщениям, и удалённым тоже: в поиске над чатами, от трёх букв.</div></div>
+    </section>
+
     <section class="sec" id="sec-archive"><h2>Удалённые и изменённые</h2>
       <p class="hint">Двойник хранит у себя копию переписки — поэтому видно, что удалили и как было до правки. Только то, что пришло, пока Двойник работал. Всё лежит на этом компьютере.</p>
       ${field('archive_on', 'Сохранять сообщения', sw('archive_on'), 'Удалённые сообщения остаются в чате с пометкой «удалено», у изменённых — кнопка «изменено» с прошлым текстом. Все сразу — в разделе «Удалённые».')}
@@ -1981,6 +2061,42 @@ const ACT = {
   'drawer-go': (a) => { S.drawer = false; renderDrawer(); const h = a.getAttribute('href'); if (location.hash === h) renderMain(); else location.hash = h; },
   'wall-upload': () => $('#wall-file')?.click(),
   'set-ui': (a) => saveSetting(a.dataset.k, a.dataset.v, true),
+  'toggle-set': (a) => saveSetting(a.dataset.k, !S.state.settings[a.dataset.k]).then(() => {
+    renderDrawer();
+    if (S.page === 'chats' && S.view) renderChatHead();
+    if (S.page === 'settings') renderSettings();
+  }),
+  'read-all': () => run(async () => {
+    const r = await api('/api/read_all', {});
+    S.chats.forEach((c) => { c.unread = 0; });
+    renderChatList(); renderNav();
+    toast(r.chats ? `Прочитано чатов: ${r.chats}` : 'Непрочитанных нет');
+  }),
+  'mark-read': () => run(async () => {
+    await api(`/api/chats/${enc(S.cur)}/read`, {});
+    const c = S.chats.find((x) => x.id === S.cur); if (c) c.unread = 0;
+    renderChatList(); renderNav();
+  }, 'Отмечено прочитанным'),
+  translate: (a) => {
+    const id = a.dataset.id, key = S.cur + ':' + id, cid = S.cur;
+    S.tr[key] = true;
+    renderMsgs();
+    api(`/api/chats/${enc(cid)}/translate`, { id: Number(id) })
+      .then((r) => { S.tr[key] = r.text; })
+      .catch((e) => { delete S.tr[key]; toast(e.message, 'err'); })
+      .finally(() => { if (S.cur === cid) renderMsgs(); });
+  },
+  unfilter: (a) => { S.unfiltered.add(a.dataset.id); renderMsgs(); },
+  summary: () => {
+    const cid = S.cur;
+    S.sum[cid] = true;
+    renderDouble();
+    api(`/api/chats/${enc(cid)}/summary`, {})
+      .then((r) => { S.sum[cid] = r.text; })
+      .catch((e) => { delete S.sum[cid]; toast(e.message, 'err'); })
+      .finally(() => { if (S.cur === cid) renderDouble(); });
+  },
+  'summary-close': () => { delete S.sum[S.cur]; renderDouble(); },
   'open-chat': (a) => openChat(a.dataset.id),
   'close-chat': () => { S.cur = null; S.view = null; renderChatList(); renderChat(); },
   'set-mode': (a) => setChatField('mode', a.dataset.v),

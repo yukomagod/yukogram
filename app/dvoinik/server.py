@@ -339,6 +339,23 @@ def create_app(engine: Engine, port: int) -> Starlette:
     async def sandbox(request, body):
         return await engine.sandbox(body)
 
+    async def chat_read(request, body):
+        await engine.mark_read(cid(request))
+        return {"ok": True}
+
+    async def read_all(request, body):
+        return {"chats": await engine.read_all()}
+
+    async def chat_translate(request, body):
+        try:
+            mid = int(body.get("id"))
+        except (TypeError, ValueError):
+            raise UserError("Не понял, какое сообщение перевести")
+        return {"text": await engine.translate(cid(request), mid)}
+
+    async def chat_summary(request, body):
+        return {"text": await engine.summary(cid(request))}
+
     async def archive_list(request, body):
         q = request.query_params
         return engine.archive_list(q.get("kind") or "all", q.get("q") or "", q.get("chat") or "")
@@ -430,6 +447,10 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/chats/{cid}/suggest", chat_suggest, P),
         r("/api/chats/{cid}/send", chat_send, P),
         r("/api/chats/{cid}/dismiss", chat_dismiss, P),
+        r("/api/chats/{cid}/read", chat_read, P),
+        r("/api/chats/{cid}/translate", chat_translate, P),
+        r("/api/chats/{cid}/summary", chat_summary, P),
+        r("/api/read_all", read_all, P),
         r("/api/jobs/{jid}/{action}", job_action, P),
         r("/api/style", style_get),
         r("/api/style/upload", style_upload, P),

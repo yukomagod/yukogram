@@ -150,7 +150,8 @@ class DemoTG:
         self.error = ""
         self.me = None
         self._chats = _seed()
-        self._next = 5000
+        # номера новых сообщений — всегда новые, как в Telegram (своя копия переписки помнит прошлые запуски)
+        self._next = max(5000, int(time.time() * 10) % 10 ** 9)
         for cid, c in self._chats.items():  # что «сказали» в демо-голосовых
             for m in c["msgs"]:
                 if m.get("media") == "voice" and cid in _VOICE_SEED:
@@ -303,6 +304,16 @@ class DemoTG:
         await self.on_message({"chat_id": str(cid), "name": c["name"], "kind": c["kind"], "mentioned": True,
                                "reply_to_me": False}, dict(m))
 
+    async def go_offline(self) -> None:
+        self.offline_calls = getattr(self, "offline_calls", 0) + 1
+
+    async def mark_read(self, cid: str) -> None:
+        self.read_marks = getattr(self, "read_marks", []) + [str(cid)]
+
+    async def message_text(self, cid: str, msg_id: int) -> str:
+        m = next((x for x in self._chats[str(cid)]["msgs"] if x["id"] == int(msg_id)), None)
+        return (m or {}).get("text") or ""
+
     async def simulate_edit(self, cid: str, msg_id: int, text: str) -> None:
         """Демо: собеседник изменил сообщение."""
         c = self._chats[str(cid)]
@@ -385,6 +396,12 @@ async def fake_llm(system: str, user: str, purpose: str, images: list | None = N
         return card, {}, "demo"
     if purpose == "profile":
         return _PROFILE, {}, "demo"
+    if "Ты переводчик" in system:
+        text = user.split("<text>")[-1].split("</text>")[0].strip()
+        return f"(демо-перевод) {text}", {}, "demo"
+    if "что он пропустил" in system:
+        return ("— Обсуждали, во сколько собираться и кто будет.\n— Собеседник спрашивал, зайдёшь ли ты в игру.\n"
+                "Ждут от тебя: ответа, заходишь или нет."), {}, "demo"
     m = re.search(r"предложи (\d)", user)
     n = int(m.group(1)) if m else 1
     chat = user.split("<chat>")[-1].split("</chat>")[0] if "<chat>" in user else ""

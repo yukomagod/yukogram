@@ -731,3 +731,31 @@ input[type="color"] { width: 44px; height: 30px; border: 1px solid var(--line); 
 :root[data-bubble="solid"] { --bub-out: var(--double) !important; }
 .chead-top .spacer { display: none; }
 .ctitle-wrap { flex: 1 1 0; }
+
+/* 1.17 — как Premium, только локально */
+.cstatus.ghostline { background: var(--double-soft); color: var(--double); }
+.cstatus.ghostline svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.trbtn { display: none; margin-top: 4px; background: none; border: 0; padding: 0; font: inherit; font-size: 12.5px; color: var(--double); cursor: pointer; }
+.b:hover .trbtn, .trbtn:focus-visible { display: block; }
+.b .trans { display: block; margin-top: 5px; padding-top: 5px; border-top: 1px solid color-mix(in srgb, var(--muted) 30%, transparent); color: var(--ink-2); font-size: calc(var(--fs) - 1px); }
+.b.filtered { color: var(--muted); font-style: italic; background: color-mix(in srgb, var(--bub-in) 70%, transparent); box-shadow: none; }
+.b.filtered .linkbtn { margin: 0 0 0 4px; font-style: normal; font-size: inherit; }
+.dnote.sum { align-items: flex-start; flex-wrap: nowrap; background: var(--panel); }
+.dnote.sum > svg { width: 18px; height: 18px; flex: none; fill: none; stroke: var(--double); stroke-width: 1.8; stroke-linecap: round; margin-top: 2px; }
+.dnote.sum > div { flex: 1; min-width: 0; }
+.dnote.sum b { color: var(--double); }
+.sumtext { white-space: pre-wrap; color: var(--ink); margin-top: 2px; font-size: 14px; }
+.dnote.sum .iconbtn { width: 30px; height: 30px; }
+.hits-title { padding: 12px 16px 6px; font-size: 13px; font-weight: 600; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+.hits .citem.hit .clast { white-space: nowrap; }
+
+/* режим стримера: имена, фото и тексты размыты, пока не наведёшь */
+:root.streamer .cname, :root.streamer .clast, :root.streamer .ava img, :root.streamer .ctitle, :root.streamer .dr-head b,
+:root.streamer .dr-head span, :root.streamer .msgs .b, :root.streamer .pinbar .note, :root.streamer .person-body,
+:root.streamer .arow .atext, :root.streamer .arow .chat-name, :root.streamer .jtext { filter: blur(6px); transition: filter .15s; }
+:root.streamer .citem:hover .cname, :root.streamer .citem:hover .clast, :root.streamer .citem:hover .ava img,
+:root.streamer .msgs .b:hover, :root.streamer .ctitle:hover, :root.streamer .pinbar:hover .note, :root.streamer .person-body:hover,
+:root.streamer .arow:hover .atext, :root.streamer .arow:hover .chat-name, :root.streamer .jtext:hover,
+:root.streamer .dr-head:hover b, :root.streamer .dr-head:hover span { filter: none; }
+.ctitle-wrap { min-width: 110px; }
+@media (max-width: 1250px) { .chead .tone-sel { width: 112px; } .chead-top .seg.seg-sm button { padding: 4px 8px; } }

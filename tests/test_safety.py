@@ -246,6 +246,69 @@ class AutoReplySafety(EngineCase):
         self.assertEqual(self.engine.live[cid]["job"]["chat_id"], cid)
 
 
+class LocalPremium(EngineCase):
+    """Режим призрака, фильтры, перевод, «что я пропустил»."""
+
+    def spy_send(self) -> list[dict]:
+        calls: list[dict] = []
+        real = self.engine.tg.send
+
+        async def send(cid, messages, **kw):
+            calls.append(kw)
+            return await real(cid, messages, **kw)
+
+        self.engine.tg.send = send
+        return calls
+
+    async def test_ghost_auto_reply_does_not_read_type_or_go_online(self) -> None:
+        calls = self.spy_send()
+        self.engine.settings.update({"ghost": True, "auto_typing": True, "auto_mark_read": True})
+        self.set_chat(mode="auto")
+        await self.incoming("го в доту?")
+        self.assertTrue(await until(lambda: len(self.outs()) == 1))
+        self.assertEqual((calls[0]["mark_read"], calls[0]["typing"]), (False, False))
+        self.assertTrue(await until(lambda: getattr(self.engine.tg, "offline_calls", 0) >= 1))
+
+    async def test_without_ghost_reads_as_before(self) -> None:
+        calls = self.spy_send()
+        self.engine.settings.update({"auto_mark_read": True})
+        self.set_chat(mode="auto")
+        await self.incoming("го в доту?")
+        self.assertTrue(await until(lambda: len(self.outs()) == 1))
+        self.assertTrue(calls[0]["mark_read"])
+
+    async def test_filtered_message_is_hidden_and_not_answered(self) -> None:
+        self.engine.settings.update({"filters": "казино\n/выигр\\w+ приз/\n/[(/"})  # битая регулярка не ломает
+        self.set_chat(mode="auto")
+        await self.incoming("Вы выиграли приз!!! заберите")
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.fake.calls, 0)
+        view = await self.engine.chat_view(self.CHAT)
+        self.assertTrue(view["messages"][-1].get("filtered"))
+        await self.incoming("го в доту?")
+        self.assertTrue(await until(lambda: self.fake.calls == 1))
+
+    async def test_translate_is_cached(self) -> None:
+        await self.incoming("see you tomorrow bro")
+        mid = self.engine.tg._next
+        a = await self.engine.translate(self.CHAT, mid)
+        b = await self.engine.translate(self.CHAT, mid)
+        self.assertEqual(a, b)
+        self.assertEqual(self.fake.calls, 1)
+        self.assertIn("see you tomorrow bro", self.fake.users[0])
+
+    async def test_summary_sees_the_chat(self) -> None:
+        await self.incoming("короче завтра в 8 у меня")
+        await self.engine.summary(self.CHAT)
+        self.assertIn("короче завтра в 8 у меня", self.fake.users[-1])
+
+    async def test_read_all_marks_unread_chats(self) -> None:
+        await self.incoming("эй")
+        n = await self.engine.read_all()
+        self.assertGreaterEqual(n, 1)
+        self.assertIn(self.CHAT, self.engine.tg.read_marks)
+
+
 class LookAndFeel(EngineCase):
     """Окно как в Telegram: оформление, свой фон, «печатает…»."""
 
