@@ -68,6 +68,20 @@ def atomic_write_bytes(p: Path, data: bytes) -> None:
     atomic_write(p, lambda f: f.write(data), binary=True)
 
 
+# Одиночный суррогат (половинка эмодзи из битого текста, странная ссылка, ответ ИИ) нельзя записать в UTF-8:
+# в ответах окну, событиях и файлах он заменяется на «�», а не роняет запрос или запись
+_LONE_SURROGATE = re.compile("[" + chr(0xD800) + "-" + chr(0xDFFF) + "]")
+
+
+def no_surrogates(text: str) -> str:
+    return _LONE_SURROGATE.sub("\N{REPLACEMENT CHARACTER}", text)
+
+
+def safe_json(obj, **kw) -> str:
+    """json.dumps (ensure_ascii=False), который всегда можно записать в UTF-8."""
+    return no_surrogates(json.dumps(obj, ensure_ascii=False, **kw))
+
+
 def load_json(p: Path, default):
     try:
         with open(p, encoding="utf-8") as f:
@@ -199,6 +213,13 @@ DEFAULTS: dict = {
     "vt_key": "",               # ключ VirusTotal (по желанию): туда уходит только хэш файла
     "learn_feeds": True,        # раз в сутки брать свежие базы вирусов abuse.ch (нужен ключ)
     "abuse_key": "",            # личный ключ abuse.ch (auth.abuse.ch): только скачивание списков, файлы никуда не уходят
+    # Защита: ссылки, вход в аккаунт, разводы в переписке
+    "protect_links": True,      # проверять ссылки в сообщениях (на этом компьютере, без сети)
+    "protect_account": True,    # следить за входами в аккаунт Telegram
+    "protect_scam": True,       # антимошенник: правила в личках и группах
+    "protect_scam_ai": True,    # подозрительное по правилам дочитывает Claude
+    "protect_ai_daily": 30,     # не больше стольких проверок Claude в день (группам — половина)
+    "service_chat_purged": False,  # служебный чат 777000 (коды входа) стёрт из своей копии переписки (один раз)
     "ui_enter": "suggest",      # Enter в поле: suggest — Yukogram сформулирует | send — отправить как есть
     # Как Premium, только локально
     "ghost": False,             # режим призрака
@@ -248,6 +269,7 @@ LIMITS = {
     "ui_radius": (4, 24),
     "ui_scale": (80, 160),
     "filecheck_max_mb": (1, 200),
+    "protect_ai_daily": (1, 200),
 }
 
 # Предельная длина текстовых настроек

@@ -1375,6 +1375,173 @@ body.fc-dragging::after { content: "Отпусти — проверю файл �
 .arch-li:hover { background: color-mix(in srgb, var(--double) 6%, transparent); }
 .arch-row.off { opacity: .55; }
 
+/* ---------------------------------------------------------------- защита (2.3): ссылки, кнопки, плашки, устройства */
+.b a.mlink { color: var(--double); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; overflow-wrap: anywhere; border-radius: 4px; }
+.b a.mlink:hover { text-decoration-thickness: 2px; }
+.b.out a.mlink { color: inherit; }
+.b a.mlink.info { text-decoration-style: dotted; }
+.b a.mlink.warn { color: var(--amber); text-decoration-style: wavy; text-decoration-color: color-mix(in srgb, var(--amber) 70%, transparent); }
+.b a.mlink.danger { color: var(--red); text-decoration-style: wavy; text-decoration-color: color-mix(in srgb, var(--red) 75%, transparent);
+  background: color-mix(in srgb, var(--red) 9%, transparent); padding: 0 2px; }
+.mlink-warn { display: inline-block; font-style: normal; margin-right: 3px; }
+.b .mlink-host { margin-left: .35em; font-size: .8em; color: var(--muted); white-space: nowrap; }
+.b .mlink-host::before { content: "→ "; }
+.b .mlink-host.danger { color: var(--red); font-weight: 600; }
+.b .mlink-host.warn { color: var(--amber); }
+
+/* кнопки под сообщением — рядами, как в Telegram */
+.b .kbd { clear: both; display: grid; gap: 4px; margin: 8px -4px -1px; white-space: normal; }
+.kbd-row { display: flex; gap: 4px; }
+.kbtn { flex: 1 1 0; min-width: 0; display: block; padding: 7px 10px; border: 0; border-radius: 10px; font: inherit; font-size: 13.5px; font-weight: 500;
+  line-height: 1.25; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; text-decoration: none;
+  background: color-mix(in srgb, var(--double) 12%, transparent); color: var(--double); transition: background-color .18s, transform .2s var(--spring); }
+a.kbtn:hover { text-decoration: none; background: color-mix(in srgb, var(--double) 20%, transparent); }
+a.kbtn:active { transform: scale(.97); }
+.kbtn.url::after { content: " ↗"; font-size: 11px; opacity: .65; }
+.kbtn.cmd { color: var(--muted); background: color-mix(in srgb, var(--muted) 11%, transparent); cursor: not-allowed; }
+.kbtn.warn { color: var(--amber); background: var(--amber-soft); }
+.kbtn.danger { color: var(--red); background: var(--red-soft); }
+.b.out .kbtn:not(.warn):not(.danger) { color: inherit; }
+
+/* плашка развода над сообщением */
+.msgs .scam { align-self: flex-start; max-width: min(560px, 78%); margin: 8px 0 3px; white-space: normal; font-size: 13.5px; line-height: 1.4; }
+.scam.warn { padding: 9px 12px 10px; border-radius: 14px; background: var(--red-soft); color: var(--ink); box-shadow: var(--shadow);
+  border: 1px solid color-mix(in srgb, var(--red) 32%, transparent); border-left: 4px solid var(--red); }
+.scam p { margin: 0; }
+.scam.warn p b { color: var(--red); font-weight: 700; }
+.scam-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.scam-chip { display: inline-flex; align-items: center; gap: 5px; font: inherit; font-size: 12.5px; font-weight: 500; padding: 3px 10px 3px 6px; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--amber) 38%, transparent); background: color-mix(in srgb, var(--panel) 88%, transparent); color: var(--amber); cursor: pointer; }
+.scam-chip:hover { background: var(--amber-soft); }
+.scam-chip .shd { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.scam.quiet.open { padding: 8px 12px 10px; border-radius: 14px; background: var(--panel); box-shadow: var(--shadow); }
+.scam.quiet.open p { margin-top: 6px; color: var(--ink-2); }
+.scam.fresh { animation: scamin .55s var(--spring); transform-origin: 0 100%; }
+@keyframes scamin { from { opacity: 0; transform: translateY(8px) scale(.95); } }
+:root.streamer .msgs .scam p { filter: blur(6px); transition: filter .15s; }
+:root.streamer .msgs .scam:hover p { filter: none; }
+/* режим стримера: код входа, где устройства, журнал «Защиты», плашка входа и адрес в предупреждении — размыты */
+:root.streamer .pc-code span, :root.streamer .dv-main > span, :root.streamer .dv-place, :root.streamer .pa-text,
+:root.streamer .lb-text, :root.streamer .lw-where, :root.streamer #ask-title.names-host { filter: blur(6px); transition: filter .15s; }
+:root.streamer .pc-code:hover span, :root.streamer .dv:hover .dv-main > span, :root.streamer .dv-place:hover,
+:root.streamer .pa:hover .pa-text, :root.streamer .loginbar:hover .lb-text, :root.streamer .lw-where:hover,
+:root.streamer #ask-title.names-host:hover { filter: none; }
+
+.btn.danger-solid { background: var(--red); color: #fff; border-color: transparent; }
+.btn.danger-solid:hover:not(:disabled) { background: var(--red); filter: brightness(1.08); box-shadow: 0 6px 18px color-mix(in srgb, var(--red) 35%, transparent); }
+
+/* окно-вопрос: «Всё равно открыть?», «Выкинуть устройство?», «Заблокировать?» */
+.askmodal { z-index: 45; }
+.ask-panel { --st: var(--double); width: min(440px, calc(100vw - 32px)); height: auto; max-height: min(calc(100vh / var(--zoom, 1) - 48px), 640px); }
+.ask-panel.danger { --st: #ff3b5c; } .ask-panel.warn { --st: #f0a020; } .ask-panel.info { --st: var(--muted); }
+.ask-body { padding: 22px 22px 6px; display: grid; gap: 10px; justify-items: start; overflow-y: auto; }
+.ask-body > b { font-size: 17px; font-weight: 600; line-height: 1.35; }
+.ask-body p { margin: 0; font-size: 14px; }
+.ask-ico .shd { width: 48px; height: 48px; fill: color-mix(in srgb, var(--st) 18%, transparent); stroke: var(--st); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+  filter: drop-shadow(0 5px 12px color-mix(in srgb, var(--st) 40%, transparent)); animation: shieldin .6s var(--spring) both; }
+.ask-foot { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 14px 18px 18px; }
+.ask-warn { padding: 8px 12px; border-radius: 10px; background: var(--amber-soft); color: var(--amber); font-weight: 600; }
+.ask-list { margin: 0; padding-left: 18px; display: grid; gap: 3px; font-size: 14px; }
+.lw-where { display: grid; gap: 3px; width: 100%; padding: 10px 12px; border-radius: 12px; background: var(--panel-2); }
+.lw-where b { font-size: 16px; color: var(--st); overflow-wrap: anywhere; }
+.lw-where code { padding: 0; border: 0; background: none; color: var(--muted); font-size: 12px; white-space: normal; overflow-wrap: anywhere; max-height: 4.4em; overflow: hidden; }
+
+/* плашка нового входа — полосой над окном; окно сдвигается вниз на её высоту (--lb-h ставит app.js) */
+body.has-loginbar .app { margin-top: var(--lb-h, 0px); height: calc(100vh / var(--zoom, 1) - var(--lb-h, 0px)); }
+.loginbar { position: fixed; z-index: 30; top: 0; left: 0; right: 0; display: flex; justify-content: center; padding: 8px 12px; color: var(--ink);
+  background: color-mix(in srgb, var(--amber) 16%, var(--panel)); border-bottom: 1px solid color-mix(in srgb, var(--amber) 45%, transparent);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, .12); }
+.loginbar.urgent { background: color-mix(in srgb, var(--red) 15%, var(--panel)); border-bottom-color: color-mix(in srgb, var(--red) 55%, transparent); }
+.lb-in { width: min(920px, 100%); display: flex; align-items: center; gap: 12px; }
+.loginbar.fresh { animation: lbin .55s var(--ease-out); }
+@keyframes lbin { from { transform: translateY(-100%); } }
+.lb-ico { display: grid; place-items: center; flex: none; }
+.lb-ico .shd { width: 30px; height: 30px; fill: color-mix(in srgb, var(--amber) 18%, transparent); stroke: var(--amber); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.loginbar.urgent .lb-ico .shd { fill: color-mix(in srgb, var(--red) 18%, transparent); stroke: var(--red); }
+.loginbar.urgent .lb-ico { animation: shake 2.2s ease-in-out infinite; }
+.lb-text { flex: 1; min-width: 0; display: grid; gap: 1px; font-size: 13.5px; line-height: 1.35; }
+.lb-text b { color: var(--red); font-size: 14px; }
+.lb-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.lb-acts .linkbtn { margin: 0; font-size: 13px; }
+.loginbar .lb-x { width: 30px; height: 30px; }
+.loginbar .lb-x > svg { width: 18px; height: 18px; }
+@media (max-width: 760px) {
+  .msgs .scam { max-width: 92%; }
+  .lb-in { flex-wrap: wrap; gap: 6px 10px; }
+  .lb-text { flex: 1 1 calc(100% - 90px); }
+  .loginbar .lb-x { order: 1; }
+  .lb-acts { order: 2; width: 100%; }
+}
+
+/* окно «Защита» */
+.protmodal { z-index: 41; }
+.prot-panel { width: min(640px, calc(100vw - 32px)); }
+/* обзор перерисовался после кнопки («Это я», «Выкинуть») — карточки не «влетают» заново */
+.prot-panel.still .fc-hero, .prot-panel.still .fc-big .shd, .prot-panel.still .ltile, .prot-panel.still .ltile::after,
+.prot-panel.still .pp, .prot-panel.still .fc-sec, .prot-panel.still .dv { animation: none; }
+.prot-panel.still .fc-big .shd path + path { animation: none; stroke-dashoffset: 0; }
+.prot-panel .small { font-size: 12.5px; }
+.prot-panel .fc-sec .muted.small { margin: 0; }
+.ltile.warnt { background: color-mix(in srgb, var(--amber) 10%, transparent); border-color: color-mix(in srgb, var(--amber) 28%, transparent); }
+.pp { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border-radius: 14px; background: var(--panel-2); font-size: 13.5px; animation: cardin .5s var(--ease-out) both; }
+.pp > svg { width: 24px; height: 24px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.pp.muted, .pp.ok { align-items: center; }
+.pp.ok { background: var(--green-soft); color: var(--green); font-weight: 500; }
+.pp.warn { background: var(--amber-soft); border-left: 4px solid var(--amber); }
+.pp.warn > svg, .pp.warn b { color: var(--amber); }
+.pp p { margin: 4px 0 0; }
+.pp-path { font-weight: 600; color: var(--ink); }
+.dv-list { display: grid; gap: 6px; }
+.dv { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 14px; background: var(--panel-2); border: 1px solid transparent; animation: cardin .5s var(--ease-out) both; }
+.dv:nth-child(2) { animation-delay: .05s; } .dv:nth-child(3) { animation-delay: .1s; } .dv:nth-child(n+4) { animation-delay: .15s; }
+.dv.me { border-color: color-mix(in srgb, var(--double) 35%, transparent); }
+.dv.ok { border-color: color-mix(in srgb, var(--green) 30%, transparent); }
+.dv.danger { background: var(--red-soft); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
+.dv-ico { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 12px; background: var(--panel); color: var(--ink-2); }
+.dv-ico svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.dv.me .dv-ico { color: var(--double); }
+.dv.danger .dv-ico { color: var(--red); animation: shake 2.2s ease-in-out infinite; }
+.dv-main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.dv-main b { font-weight: 600; overflow-wrap: anywhere; }
+.dv-main > span { font-size: 12.5px; }
+.dv-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.dv-tag { font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--ink-2); }
+.dv-tag.me { background: var(--double-soft); color: var(--double); }
+.dv-tag.ok { background: var(--green-soft); color: var(--green); }
+.dv-tag.warn { background: var(--amber-soft); color: var(--amber); }
+.dv-tag.danger { background: var(--red); color: #fff; }
+.dv-acts { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.dv-acts .linkbtn { margin: 0; font-size: 13px; }
+.dv-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
+.pc { padding: 12px 14px; border-radius: 14px; background: var(--panel-2); }
+.pc-warn { display: flex; gap: 8px; align-items: flex-start; margin: 0; font-size: 13.5px; }
+.pc-warn svg { width: 18px; height: 18px; flex: none; margin-top: 1px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.pc-warn.danger { color: var(--red); font-weight: 600; }
+.pc-code { display: flex; justify-content: center; gap: 8px; padding: 8px 0 4px; perspective: 400px; }
+.pc-code span { min-width: 1.15ch; padding: 6px 10px; border-radius: 12px; background: var(--panel); box-shadow: var(--shadow); text-align: center;
+  font: 600 40px/1.1 var(--display); font-variant-numeric: tabular-nums; animation: digitin .55s var(--spring) both; animation-delay: calc(var(--i, 0) * 70ms); }
+@keyframes digitin { from { opacity: 0; transform: translateY(12px) rotateX(70deg); } }
+.pc-timer { height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--ink) 9%, transparent); overflow: hidden; }
+.pc-timer i { display: block; height: 100%; width: calc(var(--w, 1) * 100%); border-radius: inherit; background: linear-gradient(90deg, #ff6b7d, #ffc24a); transition: width .25s linear; }
+.pc .linkbtn { margin: 0; font-size: inherit; }
+.pa-list { display: grid; gap: 4px; }
+.pa { display: grid; grid-template-columns: 84px 122px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 7px 10px; border-radius: 10px; background: var(--panel-2); font-size: 13px; }
+.pa time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.pa-kind { justify-self: start; font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 6px; background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--ink-2); }
+.pa.warn .pa-kind { background: var(--amber-soft); color: var(--amber); }
+.pa.danger .pa-kind { background: var(--red-soft); color: var(--red); }
+.pa-text { overflow-wrap: anywhere; }
+.pa-text .linkbtn { margin: 0; font-size: 12.5px; }
+.dr-item .nbadge.warn { background: var(--amber); }
+.dr-item .nbadge.danger { background: var(--red); }
+@media (max-width: 560px) {
+  .pa { grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; }
+  .pa-text { grid-column: 1 / -1; }
+  .dv { flex-wrap: wrap; }
+  .dv-acts { width: 100%; justify-content: flex-start; padding-left: 52px; }
+  .pc-code span { font-size: 32px; padding: 5px 8px; }
+}
+
 /* ---------------------------------------------------------------- отправка фото, видео и файлов */
 body.send-dragging::after { content: "Отпусти — отправлю в этот чат"; position: fixed; inset: 14px; z-index: 90; pointer-events: none; display: grid; place-items: center;
   border: 3px dashed var(--double); border-radius: 24px; background: color-mix(in srgb, var(--panel) 72%, transparent); backdrop-filter: blur(4px);
@@ -1468,14 +1635,14 @@ body.send-dragging::after { content: "Отпусти — отправлю в э�
 .ctx-sub { padding-left: 12px; }
 .ctx-sub .ctx-item { padding: 6px 12px; }
 .ctx-load, .ctx-empty { padding: 12px; color: var(--muted); font-size: 13.5px; text-align: center; }
-.askmodal { z-index: 62; }
-.ask-panel { width: min(440px, calc(100vw - 32px)); height: auto; max-height: calc(100vh / var(--zoom, 1) - 48px); }
-.ask-text { margin: 0; line-height: 1.5; }
+.dgrmodal { z-index: 62; }
+.dgr-panel { width: min(440px, calc(100vw - 32px)); height: auto; max-height: calc(100vh / var(--zoom, 1) - 48px); }
+.dgr-text { margin: 0; line-height: 1.5; }
 .btn.danger-fill { background: var(--red); color: #fff; border-color: transparent; }
 .btn.danger-fill:hover { background: var(--red); filter: brightness(1.08); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .btn.danger-fill { color: #10121a; } }
 :root[data-theme="dark"] .btn.danger-fill, :root[data-theme="night"] .btn.danger-fill { color: #10121a; }
-@media (max-width: 600px) { .ask-panel { width: min(440px, calc(100vw - 32px)); height: auto; border-radius: 14px; } }
+@media (max-width: 600px) { .dgr-panel { width: min(440px, calc(100vw - 32px)); height: auto; border-radius: 14px; } }
 
 /* ---- новая группа и канал ---- */
 .new-panel { width: min(480px, calc(100vw - 32px)); height: auto; max-height: min(calc(100vh / var(--zoom, 1) - 48px), 720px); }

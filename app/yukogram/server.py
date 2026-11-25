@@ -17,12 +17,13 @@ from pathlib import Path
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
+from starlette.responses import HTMLResponse, PlainTextResponse, Response, StreamingResponse
+from starlette.responses import JSONResponse as _StarletteJSON
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import __version__
-from .config import UserError
+from .config import UserError, safe_json
 from . import parent
 from .engine import Engine
 
@@ -33,6 +34,15 @@ log = logging.getLogger("yukogram")
 CONTROL = os.environ.get("YUKOGRAM_CONTROL") or os.environ.get("DVOINIK_CONTROL", "")
 # Версия команд для значка в трее (/api/control/…): state, pause, quit. Новые команды — только добавляются.
 CONTROL_API = 1
+
+
+class JSONResponse(_StarletteJSON):
+    """Ответ окну в JSON, который всегда кодируется в UTF-8: одиночный суррогат (битый текст, странная ссылка)
+    уходит как «�», а не роняет запрос."""
+
+    def render(self, content) -> bytes:
+        return safe_json(content, allow_nan=False, indent=None, separators=(",", ":")).encode("utf-8")
+
 
 # Windows иногда хранит в реестре неверные типы файлов (.js как text/plain) — задаём явно
 for _ext, _type in ((".js", "text/javascript"), (".css", "text/css"), (".woff", "font/woff"),
@@ -48,6 +58,18 @@ class Static(StaticFiles):
         resp = super().file_response(*args, **kwargs)
         resp.headers["Cache-Control"] = "no-cache"
         return resp
+
+
+def msg_ref(body: dict) -> tuple[str, int]:
+    """Какое сообщение: {cid, mid} из запроса → (чат, номер). Нет чата или номер не число — понятная ошибка."""
+    cid = str(body.get("cid") or "").strip()
+    try:
+        mid = int(body.get("mid"))
+    except (TypeError, ValueError):
+        mid = None
+    if not cid or mid is None:
+        raise UserError("Не понял, какое сообщение")
+    return cid, mid
 
 
 def asset_version() -> str:
@@ -119,14 +141,14 @@ def create_app(engine: Engine, port: int) -> Starlette:
         async def stream():
             try:
                 yield "retry: 2000\n\n"
-                yield "data: " + json.dumps({"type": "state", "state": engine.state()}, ensure_ascii=False) + "\n\n"
+                yield "data: " + safe_json({"type": "state", "state": engine.state()}) + "\n\n"
                 while True:
                     try:
                         event = await asyncio.wait_for(queue.get(), timeout=15)
                     except asyncio.TimeoutError:
                         yield ": ping\n\n"
                         continue
-                    yield "data: " + json.dumps(event, ensure_ascii=False, default=str) + "\n\n"
+                    yield "data: " + safe_json(event, default=str) + "\n\n"  # в UTF-8 — всегда, без падений
             finally:
                 engine.bus.unsubscribe(queue)
 
@@ -267,6 +289,8 @@ def create_app(engine: Engine, port: int) -> Starlette:
             return Response(status_code=403)
         try:
             data = await engine.media_voice(request.path_params["cid"], int(request.path_params["mid"]))
+        except (ValueError, UserError):  # служебный чат Telegram, неверный номер — просто «нет»
+            return Response(status_code=404)
         except Exception:
             log.exception("Не получилось достать голосовое")
             return Response(status_code=404)
@@ -615,6 +639,30 @@ def create_app(engine: Engine, port: int) -> Starlette:
     async def fc_mark(request, body):
         return await engine.file_check_mark(str(body.get("key", "")), str(body.get("mark", "")))
 
+    async def protect_dismiss(request, body):
+        return engine.scam_dismiss(*msg_ref(body))
+
+    async def protect_block(request, body):
+        return await engine.scam_block(*msg_ref(body))
+
+    async def protect_link(request, body):
+        return engine.link_check(str(body.get("url") or ""), str(body.get("shown") or ""))
+
+    async def protect_get(request, body):
+        return await engine.protect_overview()
+
+    async def protect_kick(request, body):
+        return await engine.device_kick(body.get("hash"))
+
+    async def protect_kick_others(request, body):
+        return await engine.device_kick_others(body.get("hashes"))  # ровно то, что ты подтвердил в окне
+
+    async def protect_trust(request, body):
+        return engine.device_trust(body.get("hash"), bool(body.get("yes")))
+
+    async def protect_code(request, body):
+        return await engine.login_code()
+
     async def rep_set(request, body):
         try:
             value = int(body.get("value", 0))
@@ -791,6 +839,14 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/filecheck/history", fc_history),
         r("/api/filecheck/explain", fc_explain, P),
         r("/api/filecheck/mark", fc_mark, P),
+        r("/api/protect", protect_get),
+        r("/api/protect/kick", protect_kick, P),
+        r("/api/protect/kick-others", protect_kick_others, P),
+        r("/api/protect/trust", protect_trust, P),
+        r("/api/protect/code", protect_code, P),
+        r("/api/protect/dismiss", protect_dismiss, P),
+        r("/api/protect/block", protect_block, P),
+        r("/api/protect/link", protect_link, P),
         r("/api/rep", rep_set, P),
         r("/api/learn", learn_get),
         r("/api/learn/sync", learn_sync, P),
