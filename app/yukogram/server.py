@@ -369,6 +369,29 @@ def create_app(engine: Engine, port: int) -> Starlette:
     async def me_privacy_set(request, body):
         return await engine.tg_privacy_set(body.get("key"), body.get("value"))
 
+    async def msg_edit(request, body):
+        return await engine.msg_edit(cid(request), body.get("mid"), str(body.get("text") or ""))
+
+    async def msg_delete(request, body):
+        return await engine.msg_delete(cid(request), body.get("ids"), body.get("revoke") is True)
+
+    async def msg_forward(request, body):
+        return await engine.msg_forward(cid(request), body.get("ids"), body.get("to"), body.get("drop_author") is True,
+                                        str(body.get("comment") or ""))
+
+    async def msg_pin(request, body):
+        return await engine.msg_pin(cid(request), body.get("mid"), body.get("notify") is True,
+                                    body.get("both") is not False)
+
+    async def msg_unpin(request, body):
+        return await engine.msg_unpin(cid(request), body.get("mid"))
+
+    async def msg_react(request, body):
+        return await engine.msg_react(cid(request), body.get("mid"), str(body.get("emoji") or ""))
+
+    async def chat_pins(request, body):
+        return await engine.chat_pins(cid(request))
+
     async def chat_dismiss(request, body):
         engine.dismiss(cid(request))
         return {"ok": True}
@@ -817,6 +840,13 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/chats/{cid}/send_voice", chat_send_voice, P),
         r("/api/chats/{cid}/send_cancel", chat_send_cancel, P),
         r("/api/chats/{cid}/send_doc", chat_send_doc, P),
+        r("/api/chats/{cid}/msgs/edit", msg_edit, P),
+        r("/api/chats/{cid}/msgs/delete", msg_delete, P),
+        r("/api/chats/{cid}/msgs/forward", msg_forward, P),
+        r("/api/chats/{cid}/msgs/pin", msg_pin, P),
+        r("/api/chats/{cid}/msgs/unpin", msg_unpin, P),
+        r("/api/chats/{cid}/msgs/react", msg_react, P),
+        r("/api/chats/{cid}/pins", chat_pins),
         r("/api/stickers", stickers_get),
         r("/api/stickers/{sid}", sticker_set_get),
         r("/api/gifs", gifs_get),

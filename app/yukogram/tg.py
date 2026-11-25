@@ -2567,12 +2567,17 @@ class TG:
 
     async def set_reaction(self, chat_id: str, mid: int, emoji: str) -> tuple[list[dict], str] | None:
         """Поставить свою реакцию ("" — снять). Реакции сообщения после этого (reaction_list) — или None, если
-        Telegram их не прислал."""
-        from telethon import functions, types
+        Telegram их не прислал или ничего не поменялось (такая реакция уже стоит)."""
+        from telethon import errors, functions, types
         peer = await self._chat_peer(chat_id)
-        r = await self._ask(functions.messages.SendReactionRequest(
-            peer=peer, msg_id=int(mid), reaction=[types.ReactionEmoji(emoticon=emoji)] if emoji else []),
-            "поставил реакцию", MSG_ERRORS)
+        try:
+            r = await self._ask(functions.messages.SendReactionRequest(
+                peer=peer, msg_id=int(mid), reaction=[types.ReactionEmoji(emoticon=emoji)] if emoji else []),
+                "поставил реакцию", MSG_ERRORS)
+        except UserError as e:
+            if isinstance(e.__cause__, errors.MessageNotModifiedError):  # такая уже стоит — ничего не поменялось
+                return None
+            raise
         for u in getattr(r, "updates", None) or []:
             if isinstance(u, types.UpdateMessageReactions) and u.msg_id == int(mid):
                 return reaction_list(u.reactions)
@@ -2786,6 +2791,7 @@ MSG_ERRORS = {
     "MESSAGE_EDIT_TIME_EXPIRED": "Это сообщение уже не изменить: Telegram даёт менять сообщения 48 часов",
     "MESSAGE_AUTHOR_REQUIRED": "Изменить можно только своё сообщение",
     "MESSAGE_ID_INVALID": "Telegram не нашёл это сообщение — может, его уже удалили",
+    "MSG_ID_INVALID": "Telegram не нашёл это сообщение — может, его уже удалили",
     "MESSAGE_IDS_EMPTY": "Telegram не нашёл эти сообщения — может, их уже удалили",
     "MESSAGE_EMPTY": "Пустым сообщение быть не может — если оно не нужно, удали его",
     "MESSAGE_TOO_LONG": "Сообщение — не длиннее 4096 знаков",

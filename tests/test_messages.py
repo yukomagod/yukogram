@@ -5,7 +5,13 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
+import shutil
+import sqlite3
+import tempfile
+import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 import test_safety as T  # noqa: F401 — пути к app/ и временная папка данных, до импорта yukogram
@@ -13,6 +19,7 @@ from test_chats import TgCase  # noqa: E402 — настоящий tg.TG с по
 from test_protect import FakeMsg  # noqa: E402 — только то, что читает tg.msg_dict
 
 from yukogram import demo, tg  # noqa: E402
+from yukogram.archive import Archive  # noqa: E402
 from yukogram.config import UserError  # noqa: E402
 
 NOW = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
@@ -249,6 +256,15 @@ class TgMessages(TgCase):
             await t.set_reaction("-4", 5, "🤡")
         self.assertEqual(str(cm.exception), "В этом чате такую реакцию поставить нельзя")
 
+    async def test_same_reaction_and_unknown_message_number(self):
+        from telethon import errors, functions
+        t, _ = await self._tg({functions.messages.SendReactionRequest: errors.MessageNotModifiedError(request=None),
+                               functions.messages.EditMessageRequest: errors.MsgIdInvalidError(request=None)})
+        self.assertIsNone(await t.set_reaction("101", 5, "👍"))              # такая уже стоит — ничего не поменялось
+        with self.assertRaises(UserError) as cm:
+            await t.edit_message("101", 999, "x")
+        self.assertEqual(str(cm.exception), "Telegram не нашёл это сообщение — может, его уже удалили")
+
     async def test_reactions_and_pins_from_the_phone(self):
         from telethon import types
         t, _ = await self._tg()
@@ -347,3 +363,429 @@ class DemoMessages(T.EngineCase):
         self.assertEqual(seen, [("r", "102", mid, [{"e": "👍", "n": 1, "my": False}], "", False),
                                 ("p", "102", [mid], True)])
         self.assertTrue((await t.messages("102", [mid]))[0]["pinned"])
+
+
+class ArchiveColumns(unittest.TestCase):
+    OLD = """CREATE TABLE msgs (chat TEXT NOT NULL, id INTEGER NOT NULL, t INTEGER NOT NULL,
+        out INTEGER NOT NULL DEFAULT 0, who TEXT NOT NULL DEFAULT '', sid TEXT NOT NULL DEFAULT '',
+        text TEXT NOT NULL DEFAULT '', media TEXT NOT NULL DEFAULT '', emoji TEXT NOT NULL DEFAULT '',
+        fwd INTEGER NOT NULL DEFAULT 0, dur INTEGER NOT NULL DEFAULT 0, ttl INTEGER NOT NULL DEFAULT 0,
+        deleted INTEGER NOT NULL DEFAULT 0, edits TEXT NOT NULL DEFAULT '', edited INTEGER NOT NULL DEFAULT 0,
+        photo TEXT NOT NULL DEFAULT '', chat_name TEXT NOT NULL DEFAULT '', PRIMARY KEY (chat, id))"""
+
+    def test_old_archive_gets_new_columns(self):
+        d = Path(tempfile.mkdtemp(prefix="yukogram-arch-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        db = sqlite3.connect(str(d / "archive.db"))
+        db.execute(self.OLD)
+        db.execute("INSERT INTO msgs (chat, id, t, text) VALUES ('555', 1, 1, 'старая запись')")
+        db.commit()
+        db.close()
+        a = Archive(d / "archive.db", d / "media")
+        old = a.get("555", 1)
+        self.assertEqual((old["text"], old["reply_to"], old["fwd_name"]), ("старая запись", 0, ""))
+        a.add("555", [{"id": 2, "t": 2, "text": "ответ", "reply_to": 1, "fwd": True, "fwd_name": "Аня"}])
+        a.close()
+        b = Archive(d / "archive.db", d / "media")                           # второй запуск — колонки уже есть
+        self.addCleanup(b.close)
+        row = b.delete(None, [2])[0]
+        self.assertEqual((row["reply_to"], row["fwd_name"]), (1, "Аня"))
+        from yukogram.engine import _archived_msg
+        m = _archived_msg(row)
+        self.assertEqual((m["reply_to"], m["fwd_name"], m["fwd"]), (1, "Аня", True))
+
+
+class EngineMessages(T.EngineCase):
+    def mid(self, cid, text):
+        return next(m["id"] for m in self.engine.tg._chats[cid]["msgs"] if m["text"] == text)
+
+    async def test_view_has_quotes_and_rights(self):
+        e = self.engine
+        view = await e.chat_view("-1005")
+        msgs = {m["text"]: m for m in view["messages"]}
+        self.assertEqual(msgs["аня не грусти, я буду точно"]["reply"], {
+            "id": self.mid("-1005", "я немного расстроилась, если честно, я же всё подготовила"), "who": "Аня",
+            "out": False, "text": "я немного расстроилась, если честно, я же всё подготовила", "media": "", "emoji": "",
+            "deleted": False})
+        self.assertEqual(view["chat"]["rights"], {"type": "basic", "delete_any": True, "pin": True, "noforwards": False})
+        self.assertEqual((await e.chat_view("101"))["chat"]["rights"]["type"], "private")
+        self.assertEqual((await e.chat_pins("-1005"))["pins"][0]["text"],
+                         "только давайте в этот раз никто не сольётся в последний момент, пожалуйста")
+
+    async def test_quotes_come_from_page_archive_then_one_request(self):
+        e = self.engine
+        asked, real = [], e.tg.messages
+
+        async def counting(cid, ids):
+            asked.append(list(ids))
+            return await real(cid, ids)
+        e.tg.messages = counting
+        e.archive.add(self.CHAT, [{"id": 3, "t": 1, "text": "во сколько", "out": True}])   # своя копия его знает
+        e.archive.delete(None, [3])                                                        # … и его потом удалили
+        page = [{"id": 900, "t": 2, "text": "в 12", "reply_to": 3}, {"id": 901, "t": 3, "text": "го", "reply_to": 4},
+                {"id": 902, "t": 4, "text": "ок", "reply_to": 5}, {"id": 903, "t": 5, "text": "да", "reply_to": 900}]
+        await e._attach_quotes(self.CHAT, page)
+        self.assertEqual((page[0]["reply"]["text"], page[0]["reply"]["deleted"]), ("во сколько", True))
+        self.assertEqual(page[3]["reply"]["text"], "в 12")                                 # с той же страницы
+        self.assertEqual(asked, [[4, 5]])                                                  # остальное — одним запросом
+        self.assertEqual((page[1]["reply"]["text"], page[2]["reply"]["text"]), ("в 12", "ок"))
+
+    async def test_live_reply_gets_quote_from_own_copy(self):
+        e = self.engine
+        await e.chat_view(self.CHAT)                                       # переписку открывали — своя копия её знает
+        q = self.mid(self.CHAT, "ну что, заходишь?")
+        self.drain()
+        await e._on_message({"chat_id": self.CHAT, "name": "Макс", "kind": "private", "mentioned": False,
+                             "reply_to_me": False, "contact": True, "tg_scam": False},
+                            {"id": 990010, "out": False, "t": int(time.time()), "who": "Макс", "text": "ну?",
+                             "media": "", "emoji": "", "fwd": False, "sid": "102", "reply_to": q})
+        msg = next(x for x in self.drain() if x["type"] == "message")["msg"]
+        self.assertEqual(msg["reply"]["text"], "ну что, заходишь?")
+
+    async def test_edit_own_message(self):
+        e = self.engine
+        sent = await e.tg.send(self.CHAT, ["приду в 7"])
+        mid = sent[0]["id"]
+        e.archive.add(self.CHAT, sent)                                     # как после открытия чата
+        self.drain()
+        r = await e.msg_edit(self.CHAT, mid, "  приду в 8  ")
+        self.assertEqual((r["changed"], r["msg"]["text"]), (True, "приду в 8"))
+        self.assertEqual(e.tg.msg_calls[-1], ("edit", self.CHAT, mid, "приду в 8"))
+        evs = [x for x in self.drain() if x["type"] in ("edited", "msg_patch")]
+        self.assertEqual([x["type"] for x in evs], ["edited", "msg_patch"])
+        self.assertEqual(evs[1]["patch"]["edits"][0]["text"], "приду в 7")    # «изменено» и как было
+        self.assertEqual(await e.msg_edit(self.CHAT, mid, "приду в 8"), {"changed": False, "msg": None})
+        self.assertEqual(len([c for c in e.tg.msg_calls if c[0] == "edit"]), 1)
+        self.assertTrue(e._is_ours(self.CHAT, "приду в 8"))                  # авто-режим не примет за «ответил сам»
+
+    async def test_edit_refusals_before_any_request(self):
+        e = self.engine
+        mine = (await e.tg.send(self.CHAT, ["текст"]))[0]["id"]
+        photo = e.tg._own_msg(self.CHAT, "photo", "подпись")["id"]
+        voice = e.tg._own_msg(self.CHAT, "voice", "")["id"]
+        fwd = (await e.tg.forward_messages("101", [1], self.CHAT, False))[0]["id"]
+        e.tg.msg_calls.clear()
+        for mid, text, why in ((self.mid(self.CHAT, "ну что, заходишь?"), "x", "Изменить можно только своё сообщение"),
+                               (self.mid(self.CHAT, "го"), "x",
+                                "Это сообщение уже не изменить: Telegram даёт менять сообщения 48 часов"),
+                               (fwd, "x", "Пересланное сообщение изменить нельзя"),
+                               (voice, "x", "Такое сообщение изменить нельзя"),
+                               (mine, "   ", "Пустым сообщение быть не может — если оно не нужно, удали его"),
+                               (mine, "я" * 4097, "Сообщение — не длиннее 4096 знаков"),
+                               (photo, "я" * 1025, "Подпись — не длиннее 1024 знаков (с Telegram Premium — до 2048)"),
+                               (999999, "x", "Сообщение не нашлось — может, его уже удалили"),
+                               ("abc", "x", "Не понял, какое сообщение")):
+            with self.assertRaises(UserError, msg=why) as cm:
+                await e.msg_edit(self.CHAT, mid, text)
+            self.assertEqual(str(cm.exception), why)
+        with self.assertRaises(UserError):
+            await e.msg_edit("777000", 1, "x")
+        self.assertEqual(e.tg.msg_calls, [])                               # ни одного запроса к Telegram
+        e.tg.me["premium"] = True
+        with self.assertRaises(UserError) as cm:
+            await e.msg_edit(self.CHAT, photo, "я" * 2049)
+        self.assertEqual(str(cm.exception), "Подпись — не длиннее 2048 знаков")
+        self.assertTrue((await e.msg_edit(self.CHAT, photo, ""))["changed"])  # подпись можно и убрать
+
+    async def test_edit_takes_the_message_telegram_returned(self):
+        e = self.engine
+        sent = (await e.tg.send(self.CHAT, ["глянь https://example.com"]))[0]
+        sent["links"] = [{"url": "https://example.com", "text": "https://example.com", "via": "url"}]
+        answers = [{"id": sent["id"], "out": True, "t": sent["t"], "who": "", "text": "глянь", "media": "",
+                    "emoji": "", "fwd": False, "edit_t": 1700000000}, None]
+
+        async def edit(cid, mid, text):                                    # что ответил «Telegram»
+            return answers.pop(0)
+        e.tg.edit_message = edit
+        r = await e.msg_edit(self.CHAT, sent["id"], "глянь")
+        self.assertEqual((r["msg"]["links"], r["msg"]["edit_t"]), ([], 1700000000))  # прежняя ссылка не остаётся
+        r = await e.msg_edit(self.CHAT, sent["id"], "глянь сюда")        # сообщение не вернул — собираем сами
+        self.assertEqual(r["msg"]["text"], "глянь сюда")
+        self.assertAlmostEqual(r["msg"]["edit_t"], time.time(), delta=5)
+
+    async def test_own_delete_leaves_no_deleted_copy(self):
+        e = self.engine
+        e.settings.update({"notify_deleted": True})
+        await self.incoming("удалю это")
+        mid = e.tg._next
+        self.assertIsNotNone(e.archive.get(self.CHAT, mid))
+        self.drain()
+        self.assertEqual(await e.msg_delete(self.CHAT, [mid], revoke=True), {"ids": [mid]})
+        self.assertEqual(e.tg.msg_calls[-1], ("delete", self.CHAT, [mid], True))
+        await e._on_deleted(None, [mid])                                    # отклик Telegram: в личке без чата
+        self.assertEqual([x["type"] for x in self.drain() if x["type"] in ("deleted", "notify", "removed")],
+                         ["removed"])
+        self.assertIsNone(e.archive.get(self.CHAT, mid))
+        self.assertEqual(e.archive_list("deleted")["items"], [])
+        await self.incoming("а это удалит Макс")
+        self.drain()
+        await e.tg.simulate_delete(self.CHAT, [e.tg._next])                  # чужое удаление — как раньше
+        kinds = [x["type"] for x in self.drain()]
+        self.assertIn("deleted", kinds)
+        self.assertIn("notify", kinds)
+
+    async def test_echo_during_the_request_is_ours_too(self):
+        e = self.engine
+        await self.incoming("секрет")
+        mid = e.tg._next
+        real = e.tg.delete_messages
+
+        async def with_echo(cid, ids, revoke):
+            await e._on_deleted(None, list(ids))                             # «удалено» пришло, пока запрос идёт
+            return await real(cid, ids, revoke)
+        e.tg.delete_messages = with_echo
+        self.drain()
+        await e.msg_delete(self.CHAT, [mid])
+        self.assertFalse([x for x in self.drain() if x["type"] in ("deleted", "notify")])
+        self.assertIsNone(e.archive.get(self.CHAT, mid))
+        e._own_del[(self.CHAT, 12345)] = time.monotonic() - 1                # срок вышел — уже не наше
+        self.assertEqual(e._own_deleted(None, [12345]), set())
+
+    async def test_own_delete_marks_by_chat_kind(self):
+        e = self.engine
+        far = time.monotonic() + 60
+        e._own_del.update({("-1004", 7): far, ("101", 8): far, ("-1001000000002", 9): far})
+        self.assertEqual(e._own_deleted(None, [7, 8, 9]), {7, 8})            # без чата — лички и обычные группы
+        self.assertEqual(e._own_deleted("-1001000000002", [7, 8, 9]), {9})   # супергруппа — только её номера
+        self.assertEqual(e._own_deleted("-1001000000001", [9]), set())
+
+    async def test_failed_delete_is_not_remembered_as_ours(self):
+        e = self.engine
+        await self.incoming("не удалится")
+        mid = e.tg._next
+        demo.CHAOS["flood_wait"] = 30
+        before = e._flood_until
+        with self.assertRaises(UserError) as cm:
+            await e.msg_delete(self.CHAT, [mid])
+        self.assertEqual(str(cm.exception), "Telegram просит подождать 30 сек — попробуй позже")
+        self.assertEqual((e._own_del, e._flood_until), ({}, before))          # удаление — не отправка: авто не встаёт
+        self.assertIsNotNone(e.archive.get(self.CHAT, mid))
+        self.drain()
+        await e.tg.simulate_delete(self.CHAT, [mid])                          # потом удалил Макс — это видно
+        self.assertIn("deleted", [x["type"] for x in self.drain()])
+
+    async def test_delete_only_this_chats_messages_and_rights(self):
+        e = self.engine
+        anya = self.mid("101", "привет! как выходные?")
+        maxs = (await e.tg.send(self.CHAT, ["моё"]))[0]["id"]
+        with self.assertRaises(UserError) as cm:
+            await e.msg_delete("101", [maxs])                                # номер из лички с Максом
+        self.assertEqual(str(cm.exception), "Этих сообщений уже нет в Telegram")
+        self.assertEqual(await e.msg_delete("101", [anya, maxs]), {"ids": [anya]})
+        self.assertEqual(len(await e.tg.messages(self.CHAT, [maxs])), 1)    # у Макса всё на месте
+        news = self.mid("-1001000000001", "Листай переписку вверх — старые сообщения подгружаются сами")
+        with self.assertRaises(UserError) as cm:
+            await e.msg_delete("-1001000000001", [news])
+        self.assertEqual(str(cm.exception), "Чужие сообщения здесь удаляют только админы")
+        work = self.mid("-1004", "принято")
+        with self.assertRaises(UserError) as cm:
+            await e.msg_delete("-1004", [work], revoke=True)
+        self.assertEqual(str(cm.exception), "Удалить чужое сообщение у всех может только админ группы")
+        await e.msg_delete("-1004", [work], revoke=False)                    # у себя — можно
+        friends = self.mid("-1005", "красава")
+        await e.msg_delete("-1005", [friends], revoke=True)                  # «Друзья»: ты админ
+        for bad, why in (([], "Не понял, какие сообщения"), ("1", "Не понял, какие сообщения"),
+                         ([0], "Не понял, какие сообщения"), ([True], "Не понял, какие сообщения"),
+                         (list(range(1, 102)), "За раз — не больше 100 сообщений")):
+            with self.assertRaises(UserError, msg=bad) as cm:
+                await e.msg_delete(self.CHAT, bad)
+            self.assertEqual(str(cm.exception), why)
+        self.assertEqual([c[1:] for c in e.tg.msg_calls],
+                         [("101", [anya], False), ("-1004", [work], False), ("-1005", [friends], True)])
+
+    async def test_forward_to_several_chats(self):
+        e = self.engine
+        src = self.mid("-1005", "мне сегодня наконец ответили с новой работы, взяли!!")
+        sends, real = [], e.tg.send
+
+        async def spy(cid, msgs, **kw):
+            sends.append((cid, msgs, kw.get("mark_read")))
+            return await real(cid, msgs, **kw)
+        e.tg.send = spy
+        self.drain()
+        r = await e.msg_forward("-1005", [src], ["102", "103", "-1001000000001"], drop_author=False, comment=" смотри ")
+        self.assertEqual(r["sent"], ["Макс", "Мама"])
+        self.assertEqual(r["failed"], [{"id": "-1001000000001", "name": "Новости Yukogram", "error": "В этот чат нельзя писать"}])
+        mx = e.tg._chats["102"]["msgs"]
+        self.assertEqual([(m["text"], m["fwd"]) for m in mx[-2:]],
+                         [("смотри", False), ("мне сегодня наконец ответили с новой работы, взяли!!", True)])  # комментарий — первым
+        self.assertEqual(mx[-1]["fwd_name"], "Аня")
+        self.assertEqual(sends, [("102", ["смотри"], False), ("103", ["смотри"], False)])   # прочитанным не отмечаем
+        self.assertEqual([x["chat_id"] for x in self.drain() if x["type"] == "message"], ["102", "102", "103", "103"])
+        self.assertTrue(e._is_ours("103", "мне сегодня наконец ответили с новой работы, взяли!!"))
+        last = self.journal()[-2:]
+        self.assertEqual([x["kind"] for x in last], ["you_sent", "you_sent"])
+        self.assertNotIn("наконец ответили", json.dumps(last, ensure_ascii=False))          # чужой текст — не в журнал
+
+    async def test_forward_refusals(self):
+        e = self.engine
+        src = self.mid("101", "привет! как выходные?")
+        for to, why in (([], "Выбери, куда переслать"),
+                        ([str(100 + i) for i in range(11)], "Переслать можно сразу не больше чем в 10 чатов"),
+                        (["777000"], "Служебный чат Telegram Yukogram не открывает: туда приходят коды входа")):
+            with self.assertRaises(UserError) as cm:
+                await e.msg_forward("101", [src], to)
+            self.assertEqual(str(cm.exception), why)
+        with self.assertRaises(UserError) as cm:
+            await e.msg_forward("-1004", [self.mid("-1004", "принято")], ["102"])
+        self.assertEqual(str(cm.exception), "В этом чате запрещено пересылать сообщения — так решили его админы")
+        with self.assertRaises(UserError) as cm:
+            await e.msg_forward("101", [src], ["102"], comment="я" * 4097)
+        self.assertEqual(str(cm.exception), "Комментарий — не длиннее 4096 знаков")
+        self.assertEqual(e.tg.msg_calls, [])
+        demo.CHAOS["flood_wait"] = 40
+        r = await e.msg_forward("101", [src], ["102", "103"])
+        self.assertEqual([f["id"] for f in r["failed"]], ["102", "103"])     # «подожди» — дальше не пробуем
+        self.assertGreater(e._flood_until, time.time())                       # пересылка — как отправка: авто ждёт
+
+    async def test_comment_went_but_forward_failed(self):
+        e = self.engine
+        src = self.mid("101", "привет! как выходные?")
+
+        async def refuse(src_cid, ids, to, drop_author=False):              # Telegram отказал уже после комментария
+            raise UserError("Это вложение переслать нельзя")
+        e.tg.forward_messages = refuse
+        r = await e.msg_forward("101", [src], ["102"], comment="глянь")
+        self.assertEqual((r["sent"], r["failed"]),
+                         ([], [{"id": "102", "name": "Макс", "error": "Это вложение переслать нельзя"}]))
+        self.assertEqual(e.tg._chats["102"]["msgs"][-1]["text"], "глянь")
+        last = self.journal()[-1]                                            # ушедший комментарий — в журнале
+        self.assertEqual((last["kind"], last["chat_id"], last["text"], last["note"]),
+                         ("you_sent", "102", "глянь", "через Yukogram"))
+
+    async def test_pin_unpin_and_reactions(self):
+        e = self.engine
+        mid = self.mid("101", "в 7 вроде")
+        self.drain()
+        self.assertEqual(await e.msg_pin("101", mid, notify=False, both=True), {"ok": True})
+        self.assertEqual(e.tg.msg_calls[-1], ("pin", "101", mid, False, True))
+        self.assertEqual([(x["ids"], x["pinned"]) for x in self.drain() if x["type"] == "pins"], [([mid], True)])
+        self.assertEqual([p["id"] for p in (await e.chat_pins("101"))["pins"]], [mid])
+        await e.msg_unpin("101", None)                                       # все сразу
+        self.assertEqual((e.tg.msg_calls[-1], (await e.chat_pins("101"))["pins"]), (("unpin", "101", None), []))
+        with self.assertRaises(UserError) as cm:
+            await e.msg_pin("-1004", self.mid("-1004", "принято"))
+        self.assertEqual(str(cm.exception), "Закреплять сообщения здесь могут только админы")
+        r = await e.msg_react("101", mid, "❤️")                               # с «вариантным» знаком — Telegram без него
+        self.assertEqual(r, {"reactions": [{"e": "❤", "n": 1, "my": True}], "my_reaction": "❤"})
+        patch = [x for x in self.drain() if x["type"] == "msg_patch"][-1]
+        self.assertEqual((patch["id"], patch["patch"]["my_reaction"]), (mid, "❤"))
+        self.assertEqual((await e.msg_react("101", mid, ""))["reactions"], [])   # снять
+        for bad in ("🖕", "кот", "😂"):
+            with self.assertRaises(UserError, msg=bad) as cm:
+                await e.msg_react("101", mid, bad)
+            self.assertEqual(str(cm.exception), "Такой реакции нет в Telegram")
+        demo.CHAOS["flood_wait"] = 25
+        before = e._flood_until
+        with self.assertRaises(UserError) as cm:
+            await e.msg_react("101", mid, "👍")
+        self.assertEqual(str(cm.exception), "Telegram просит подождать 25 сек — попробуй позже")
+        self.assertEqual(e._flood_until, before)                              # реакция — не отправка: авто не встаёт
+
+    async def test_reaction_answer_without_counts_reads_the_message(self):
+        e = self.engine
+        mid = self.mid("101", "ездили на озеро, было классно")              # там твоя 😍
+
+        async def silent(cid, mid, emoji):                                    # Telegram не прислал счётчики
+            return None
+        e.tg.set_reaction = silent
+        self.drain()
+        r = await e.msg_react("101", mid, "😍")
+        self.assertEqual(r, {"reactions": [{"e": "😍", "n": 1, "my": True}], "my_reaction": "😍"})
+        self.assertEqual([x["patch"] for x in self.drain() if x["type"] == "msg_patch"], [r])
+        self.assertEqual(await e.msg_react("101", 999999, "👍"), {"reactions": [], "my_reaction": ""})
+
+    async def test_phone_changes_reach_the_open_chat(self):
+        e = self.engine
+        mid = self.mid(self.CHAT, "го в доту вечером")
+        self.drain()
+        await e.tg.simulate_reaction(self.CHAT, mid, "👍")
+        await e.tg.simulate_pin(self.CHAT, mid, True)
+        await e.tg.simulate_edit(self.CHAT, mid, "го в доту в 10")
+        evs = [(x["type"], x.get("patch"), x.get("ids")) for x in self.drain() if x["type"] in ("msg_patch", "pins")]
+        self.assertEqual(evs[0], ("msg_patch", {"reactions": [{"e": "👍", "n": 1, "my": False}], "my_reaction": ""}, None))
+        self.assertEqual(evs[1], ("pins", None, [mid]))
+        self.assertEqual((evs[2][0], evs[2][1]["text"], evs[2][1]["pinned"]), ("msg_patch", "го в доту в 10", True))
+        e.chat_config(self.CHAT, {"keep_deleted": "off"})                     # копию чата не храним — окно всё равно видит
+        await e.tg.simulate_edit(self.CHAT, mid, "го в 11")
+        self.assertEqual([x["type"] for x in self.drain() if x["type"] in ("edited", "msg_patch")], ["msg_patch"])
+
+    async def test_demo_scenario_phone_reaction_and_pin(self):
+        e = self.engine
+        with self.assertRaises(UserError):
+            await e.demo_scenario("reactions", "")
+        mine = (await e.tg.send(self.CHAT, ["моё последнее"]))[0]["id"]
+        self.drain()
+        r = await e.demo_scenario("reactions", self.CHAT)
+        self.assertEqual(r["message"], "Через секунду собеседник поставит 👍 на твоё последнее сообщение, ещё через "
+                                       "две — закрепит его с телефона. Плашка реакции и полоса закреплённого появятся "
+                                       "сами.")
+        seen = []
+        self.assertTrue(await T.until(lambda: seen.extend(self.drain()) or any(x["type"] == "pins" for x in seen),
+                                      timeout=6))
+        patch = next(x for x in seen if x["type"] == "msg_patch")
+        pins = next(x for x in seen if x["type"] == "pins")
+        self.assertEqual((patch["id"], patch["patch"]["reactions"], pins["ids"], pins["pinned"]),
+                         (mine, [{"e": "👍", "n": 1, "my": False}], [mine], True))
+
+
+class MsgRoutes(T.EngineCase):
+    PORT = 8796
+
+    # тот же разбор запросов к серверу, что в tests/test_contacts.py::ContactRoutes
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        import re
+        from yukogram import server
+        self.app = server.create_app(self.engine, self.PORT)
+        self.token = ""
+        _, html = await self.call("GET", "/")
+        self.token = re.search(r'DV_TOKEN = "([^"]+)"', html.decode("utf-8")).group(1)
+
+    async def call(self, method, path, headers=None, body=b""):
+        heads = {"host": f"127.0.0.1:{self.PORT}", "x-token": self.token, **(headers or {})}
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
+                 "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+                 "headers": [(k.encode(), str(v).encode()) for k, v in heads.items()],
+                 "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", self.PORT)}
+        inbox = [{"type": "http.request", "body": body, "more_body": False}]
+
+        async def receive():
+            return inbox.pop(0) if inbox else {"type": "http.disconnect"}
+
+        out = []
+
+        async def send(m):
+            out.append(m)
+
+        await self.app(scope, receive, send)
+        status = next(m["status"] for m in out if m["type"] == "http.response.start")
+        return status, b"".join(m.get("body", b"") for m in out if m["type"] == "http.response.body")
+
+    async def test_message_routes(self):
+        js = {"content-type": "application/json"}
+
+        async def post(path, body):
+            return await self.call("POST", path, js, json.dumps(body).encode())
+        mine = (await self.engine.tg.send("101", ["опечатка"]))[0]["id"]
+        st, body = await post("/api/chats/101/msgs/edit", {"mid": mine, "text": "без опечатки"})
+        self.assertEqual((st, json.loads(body)["changed"]), (200, True))
+        st, body = await post("/api/chats/101/msgs/react", {"mid": mine, "emoji": "👍"})
+        self.assertEqual(json.loads(body)["my_reaction"], "👍")
+        st, _ = await post("/api/chats/101/msgs/pin", {"mid": mine, "notify": False, "both": True})
+        self.assertEqual(st, 200)
+        st, body = await self.call("GET", "/api/chats/101/pins")
+        self.assertEqual(json.loads(body)["pins"][0]["id"], mine)
+        st, _ = await post("/api/chats/101/msgs/unpin", {"mid": None})
+        self.assertEqual(st, 200)
+        st, body = await post("/api/chats/101/msgs/forward", {"ids": [mine], "to": ["102"], "drop_author": True,
+                                                               "comment": ""})
+        self.assertEqual(json.loads(body)["sent"], ["Макс"])
+        st, body = await post("/api/chats/101/msgs/delete", {"ids": [mine], "revoke": True})
+        self.assertEqual((st, json.loads(body)["ids"]), (200, [mine]))
+        st, body = await post("/api/chats/101/msgs/delete", {"ids": "все"})
+        self.assertEqual((st, json.loads(body)["error"]), (400, "Не понял, какие сообщения"))
+        st, body = await post("/api/chats/777000/msgs/react", {"mid": 1, "emoji": "👍"})
+        self.assertEqual((st, json.loads(body)["error"]),
+                         (400, "Служебный чат Telegram Yukogram не открывает: туда приходят коды входа"))
+        self.assertEqual([c[0] for c in self.engine.tg.msg_calls], ["edit", "react", "pin", "unpin", "forward", "delete"])

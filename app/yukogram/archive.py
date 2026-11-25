@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS msgs (
     dur INTEGER NOT NULL DEFAULT 0, ttl INTEGER NOT NULL DEFAULT 0,
     deleted INTEGER NOT NULL DEFAULT 0, edits TEXT NOT NULL DEFAULT '', edited INTEGER NOT NULL DEFAULT 0,
     photo TEXT NOT NULL DEFAULT '', chat_name TEXT NOT NULL DEFAULT '',
+    reply_to INTEGER NOT NULL DEFAULT 0, fwd_name TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (chat, id)
 );
 CREATE INDEX IF NOT EXISTS msgs_id ON msgs(id);
@@ -55,6 +56,19 @@ class Archive:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Своя копия от прошлой версии: недостающие колонки добавляем (старые записи — с пустыми значениями)."""
+        have = {r[1] for r in self.db.execute("PRAGMA table_info(msgs)").fetchall()}
+        for name, decl in (("reply_to", "INTEGER NOT NULL DEFAULT 0"), ("fwd_name", "TEXT NOT NULL DEFAULT ''")):
+            if name in have:
+                continue
+            try:
+                self.db.execute(f"ALTER TABLE msgs ADD COLUMN {name} {decl}")
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e).lower():  # второй Yukogram успел добавить её первым — это не беда
+                    raise
 
     def close(self) -> None:
         with self._lock:
@@ -66,7 +80,8 @@ class Archive:
     def _row(chat: str, m: dict, chat_name: str) -> tuple:
         return (str(chat), int(m["id"]), int(m.get("t") or time.time()), int(bool(m.get("out"))), m.get("who") or "",
                 str(m.get("sid") or ""), m.get("text") or "", m.get("media") or "", m.get("emoji") or "",
-                int(bool(m.get("fwd"))), int(m.get("dur") or 0), int(m.get("ttl") or 0))
+                int(bool(m.get("fwd"))), int(m.get("dur") or 0), int(m.get("ttl") or 0), int(m.get("reply_to") or 0),
+                str(m.get("fwd_name") or ""))
 
     def add(self, chat: str, msgs: list[dict], chat_name: str = "") -> dict[int, dict]:
         """Сохраняет сообщения. Если сохранённое раньше отличается текстом — это правка (могла случиться, пока
@@ -89,7 +104,8 @@ class Archive:
                     if old is None:
                         self.db.execute(
                             "INSERT OR IGNORE INTO msgs (chat, id, t, out, who, sid, text, media, emoji, fwd, dur, ttl, "
-                            "chat_name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (*self._row(chat, m, chat_name), chat_name))
+                            "reply_to, fwd_name, chat_name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (*self._row(chat, m, chat_name), chat_name))
                         continue
                     text = m.get("text") or ""
                     if text != old[0] and (text or not m.get("media")):

@@ -165,7 +165,19 @@ def _archived_msg(r: dict) -> dict:
         m["dur"] = r["dur"]
     if r.get("ttl"):
         m["ttl"] = r["ttl"]
+    if r.get("reply_to"):
+        m["reply_to"] = int(r["reply_to"])
+    if r.get("fwd_name"):
+        m["fwd_name"] = r["fwd_name"]
     return m
+
+
+def quote_of(m: dict) -> dict:
+    """Цитата сообщения (для ответа на него и полосы закреплённого): кто, текст в одну строку до 100 знаков, вид
+    вложения; удалено ли. Годится и для сообщения из Telegram, и для строки своей копии."""
+    return {"id": int(m.get("id") or 0), "who": "" if m.get("out") else str(m.get("who") or ""),
+            "out": bool(m.get("out")), "text": " ".join(str(m.get("text") or "").split())[:100],
+            "media": str(m.get("media") or ""), "emoji": str(m.get("emoji") or ""), "deleted": bool(m.get("deleted"))}
 
 
 def escalation_hit(text: str, setting: str) -> str:
@@ -341,6 +353,9 @@ class Engine:
         self._devices_lock = asyncio.Lock()  # сверки устройств идут по одной
         self._login_check_t = -1e9  # когда последний раз «пришёл вход» запустил сверку (monotonic)
         self.tg.on_flags = self._on_tg_flags
+        self._own_del: dict[tuple[str, int], float] = {}  # (чат, номер) → до какого момента «удалено» — своё удаление
+        self.tg.on_reactions = self._on_reactions
+        self.tg.on_pins = self._on_pins
         self._own_delete: dict[str, float] = {}  # чат -> до какого момента удаление наше, а не чужое
         self._folders_task: asyncio.Task | None = None
         self._folders_seen: list[dict] = []
@@ -1603,18 +1618,22 @@ class Engine:
 
     async def _on_edited(self, info: dict, msg: dict) -> None:
         cid = info["chat_id"]
-        if not self._keeps(cid, "deleted"):
-            return
-        try:
-            change = self.archive.edit(cid, msg, info["name"])
-        except Exception:
-            log.exception("Не получилось сохранить правку сообщения")
-            return
-        if change:
-            self.bus.emit("edited", chat_id=cid, **change)
+        if self._keeps(cid, "deleted"):
+            change = None
+            try:
+                change = self.archive.edit(cid, msg, info["name"])
+            except Exception:
+                log.exception("Не получилось сохранить правку сообщения")
+            if change:
+                self.bus.emit("edited", chat_id=cid, **change)
+        await self._msg_patch(cid, msg)  # новый текст окно видит, даже если своя копия этот чат не хранит
 
     async def _on_deleted(self, chat: str | None, ids: list[int]) -> None:
         if not self.settings["archive_on"]:
+            return
+        own = self._own_deleted(chat, ids)  # удалили мы сами из окна — это не «удалено»
+        ids = [i for i in ids if int(i) not in own]
+        if not ids:
             return
         try:
             rows = self.archive.delete(chat, ids)
@@ -2782,6 +2801,7 @@ class Engine:
             return  # служебный чат Telegram: ни архива, ни уведомлений, ни ответов (tg его и так не присылает)
         if self.filtered(msg):
             msg["filtered"] = True
+        self._quotes_local(cid, [msg])  # цитата ответа — из своей копии, без запросов (окно доберёт из переписки)
         self._archive(cid, [msg], info["name"])
         try:
             self._protect_message(info, msg)  # ссылки — во всех чатах, разводы — в личках и группах
@@ -3272,6 +3292,7 @@ class Engine:
         for m in msgs:
             if self.filtered(m):
                 m["filtered"] = True
+        await self._attach_quotes(cid, msgs)
         self.fc_badges(cid, msgs)
         await self._protect_marks(cid, msgs)
         return {"messages": msgs, "more": len(msgs) >= HISTORY_PAGE}
@@ -3282,6 +3303,7 @@ class Engine:
         msgs = await self.tg.history(cid, HISTORY_PAGE, offset_id=int(mid) + 1, add_offset=-(HISTORY_PAGE // 2))
         self.media.attach_known(cid, msgs)
         self._archive(cid, msgs)
+        await self._attach_quotes(cid, msgs)
         self.fc_badges(cid, msgs)
         await self._protect_marks(cid, msgs)
         return {"messages": msgs}
@@ -4302,6 +4324,328 @@ class Engine:
         rule = await self._ask_tg(self.tg.set_privacy(key, value))
         return {"rule": self._privacy_rule(key, rule)}
 
+    # ---- действия с сообщениями
+
+    OWN_DELETE_TTL = 60  # сек: столько «удалено» от Telegram про своё удаление из окна — не чужое удаление
+    PIN_LIST = 20  # закреплённых для полосы над перепиской — самые новые
+    FORWARD_TO_MAX = 10  # переслать — сразу не больше чем в столько чатов
+    PICK_MAX = 100  # выбрать, удалить, переслать — за раз не больше (столько Telegram и берёт)
+    EDIT_WINDOW = 172800  # сек: 48 часов — столько Telegram даёт менять сообщения (в канале — без срока)
+    EDITABLE_MEDIA = ("", "photo", "video", "gif", "audio", "file")  # у них есть текст или подпись
+
+    @staticmethod
+    def _mid(v) -> int:
+        """Номер сообщения из запроса окна: число или строка из цифр, больше 0 (Telegram хранит его в 32 битах)."""
+        if isinstance(v, str) and re.fullmatch(r"[0-9]{1,10}", v):
+            v = int(v)
+        if isinstance(v, bool) or not isinstance(v, int) or not 0 < v < 2 ** 31:
+            raise UserError("Не понял, какое сообщение")
+        return v
+
+    @staticmethod
+    def _ids(v, limit: int = PICK_MAX) -> list[int]:
+        """Номера сообщений из запроса окна: непустой список, повторы убраны, порядок тот же."""
+        if not isinstance(v, list) or not v:
+            raise UserError("Не понял, какие сообщения")
+        out: dict[int, None] = {}
+        for x in v:
+            try:
+                out[Engine._mid(x)] = None
+            except UserError:
+                raise UserError("Не понял, какие сообщения") from None
+        if len(out) > limit:
+            raise UserError(f"За раз — не больше {limit} сообщений")
+        return list(out)
+
+    @staticmethod
+    def _targets(v) -> list[str]:
+        """Куда переслать: номера чатов строками, без повторов, от 1 до FORWARD_TO_MAX; служебного чата нет."""
+        out: list[str] = []
+        for x in v if isinstance(v, list) else []:
+            s = str(x).strip() if isinstance(x, (str, int)) and not isinstance(x, bool) else ""
+            if not re.fullmatch(r"-?[0-9]{1,20}", s):
+                raise UserError("Выбери, куда переслать")
+            if s not in out:
+                out.append(s)
+            if len(out) > Engine.FORWARD_TO_MAX:
+                raise UserError(f"Переслать можно сразу не больше чем в {Engine.FORWARD_TO_MAX} чатов")
+        if not out:
+            raise UserError("Выбери, куда переслать")
+        for t in out:
+            Engine._closed(t)
+        return out
+
+    @staticmethod
+    def _edit_problem(m: dict | None, text: str, premium: bool, kind: str) -> str:
+        """Почему так не изменить ("" — можно): то, на что Telegram отказал бы, — ещё до запроса."""
+        if m is None:
+            return "Сообщение не нашлось — может, его уже удалили"
+        if not m.get("out"):
+            return "Изменить можно только своё сообщение"
+        if m.get("fwd"):
+            return "Пересланное сообщение изменить нельзя"
+        media = m.get("media") or ""
+        if media not in Engine.EDITABLE_MEDIA:
+            return "Такое сообщение изменить нельзя"
+        if kind != "channel" and time.time() - int(m.get("t") or 0) > Engine.EDIT_WINDOW:
+            return "Это сообщение уже не изменить: Telegram даёт менять сообщения 48 часов"
+        if not text and not media:
+            return "Пустым сообщение быть не может — если оно не нужно, удали его"
+        if media and Engine._u16(text) > (2048 if premium else 1024):
+            return "Подпись — не длиннее 2048 знаков" if premium else \
+                "Подпись — не длиннее 1024 знаков (с Telegram Premium — до 2048)"
+        if not media and Engine._u16(text) > 4096:
+            return "Сообщение — не длиннее 4096 знаков"
+        return ""
+
+    def _own_deleted(self, chat: str | None, ids: list[int]) -> set[int]:
+        """Какие из удалённых номеров удалили мы сами из окна (пометки живут OWN_DELETE_TTL). Номера в личках и
+        обычных группах общие на весь аккаунт, и Telegram там чат не называет; у супергрупп и каналов — свои."""
+        def channel(c) -> bool:  # супергруппа или канал: номер не больше −10¹², как у Telegram (не «начало -100»)
+            try:
+                return int(c) <= -10 ** 12
+            except (TypeError, ValueError):
+                return False
+
+        now = time.monotonic()
+        for key in [k for k, until in self._own_del.items() if until <= now]:
+            del self._own_del[key]
+        want = {int(i) for i in ids}
+        if chat is not None and channel(chat):  # только номера этого чата
+            return {mid for (c, mid) in self._own_del if c == str(chat) and mid in want}
+        return {mid for (c, mid) in self._own_del if not channel(c) and mid in want}  # лички и обычные группы
+
+    def _quotes_local(self, cid: str, msgs: list[dict]) -> list[int]:
+        """Цитаты ответов без запросов: исходное — с той же страницы, потом из своей копии. Возвращает номера,
+        которых не нашли (по порядку)."""
+        page = {m["id"]: m for m in msgs if m.get("id")}
+        missing: set[int] = set()
+        for m in msgs:
+            rt = m.get("reply_to")
+            if not rt or "reply" in m:
+                continue
+            src = page.get(rt)
+            if src is None:
+                try:
+                    src = self.archive.get(cid, rt)
+                except Exception:
+                    src = None
+            if src is None:
+                missing.add(int(rt))
+            else:
+                m["reply"] = quote_of(src)
+        return sorted(missing)
+
+    async def _attach_quotes(self, cid: str, msgs: list[dict]) -> None:
+        """Цитаты ответов страницы: та же страница → своя копия → один запрос к Telegram на остальное."""
+        rest = self._quotes_local(cid, msgs)
+        if not rest or not self.tg.ready():
+            return
+        try:
+            got = await self.tg.messages(cid, rest[:self.PICK_MAX])
+        except Exception as e:
+            log.info("Цитаты ответов не подгрузились: %s", type(e).__name__)
+            return
+        found = {m["id"]: quote_of(m) for m in got if m.get("id")}
+        for m in msgs:
+            if m.get("reply_to") and "reply" not in m and m["reply_to"] in found:
+                m["reply"] = found[m["reply_to"]]
+
+    async def _msg_patch(self, cid: str, msg: dict, extra: dict | None = None) -> dict:
+        """Сообщение в окне поменялось (правка, своя или с телефона): окно получает новое, не перечитывая переписку."""
+        try:
+            await self._protect_marks(cid, [msg])  # вердикты ссылок нового текста
+        except Exception:
+            log.exception("Не получилось проверить ссылки изменённого сообщения")
+        patch = {"text": msg.get("text") or "", "edit_t": int(msg.get("edit_t") or 0), "links": msg.get("links") or [],
+                 "buttons": msg.get("buttons") or [], "reactions": msg.get("reactions") or [],
+                 "my_reaction": msg.get("my_reaction") or "", "pinned": bool(msg.get("pinned"))}
+        if msg.get("scam"):
+            patch["scam"] = msg["scam"]
+        patch.update(extra or {})
+        self.bus.emit("msg_patch", chat_id=cid, id=int(msg["id"]), patch=patch)
+        return patch
+
+    def _on_reactions(self, cid: str, mid: int, reactions: list, my: str, min_: bool) -> None:
+        """Реакции поменялись у собеседника или с телефона. min — Telegram не сказал, какая твоя."""
+        if str(cid) == SERVICE_CHAT:
+            return
+        self.bus.emit("msg_patch", chat_id=cid, id=int(mid), patch={"reactions": reactions, "my_reaction": my},
+                      min=bool(min_))
+
+    def _on_pins(self, cid: str, ids: list[int], pinned: bool) -> None:
+        """Сообщения закрепили или открепили — собеседник или ты с телефона."""
+        if str(cid) == SERVICE_CHAT:
+            return
+        self.bus.emit("pins", chat_id=cid, ids=list(ids), pinned=bool(pinned))
+
+    async def msg_edit(self, cid, mid, text) -> dict:
+        """Изменить своё сообщение обычным текстом. Текст тот же — без запроса к Telegram."""
+        cid = str(cid)
+        self._closed(cid)
+        mid = self._mid(mid)
+        text = str(text or "").strip()
+        m = next(iter(await self._ask_tg(self.tg.messages(cid, [mid]))), None)
+        problem = self._edit_problem(m, text, bool((self.tg.me or {}).get("premium")), self.tg.chat_info(cid)["kind"])
+        if problem:
+            raise UserError(problem)
+        if text == (m.get("text") or ""):
+            return {"changed": False, "msg": None}
+        self._remember_ours(cid, [text])
+        new = await self._ask_tg(self.tg.edit_message(cid, mid, text))
+        # новое берём из ответа Telegram (ссылки и кнопки нового текста); не вернул — собираем из прежнего
+        full = {**(new or m), "text": text, "edit_t": int((new or {}).get("edit_t") or 0) or int(time.time())}
+        change = None
+        if self._keeps(cid, "deleted"):
+            try:
+                change = self.archive.edit(cid, full, self.tg.chat_info(cid)["name"])
+            except Exception:
+                log.exception("Не получилось сохранить правку сообщения")
+            if change:
+                self.bus.emit("edited", chat_id=cid, **change)
+        patch = await self._msg_patch(cid, full, {"edits": change["edits"]} if change else None)
+        self._log("info", cid, "Сообщение изменено", "через Yukogram", trigger="msg", do="edit")
+        return {"changed": True, "msg": {"id": mid, **patch}}
+
+    async def msg_delete(self, cid, ids, revoke=False) -> dict:
+        """Удалить сообщения этого чата (у себя или у всех). Удалённое не становится красной «удалено»-копией."""
+        cid = str(cid)
+        self._closed(cid)
+        ids = self._ids(ids)
+        kind = chat_type(cid, self.tg.chat_info(cid)["kind"])
+        rights = self.tg.rights(cid)
+        msgs = await self._ask_tg(self.tg.messages(cid, ids))  # номера других чатов Telegram здесь не отдаст
+        if not msgs:
+            raise UserError("Этих сообщений уже нет в Telegram")
+        if not rights["delete_any"] and any(not m.get("out") for m in msgs):
+            if kind in ("super", "channel"):
+                raise UserError("Чужие сообщения здесь удаляют только админы")
+            if kind == "basic" and revoke:
+                raise UserError("Удалить чужое сообщение у всех может только админ группы")
+        revoke = bool(revoke) if kind in ("private", "basic") else True
+        ids = [int(m["id"]) for m in msgs]
+        until = time.monotonic() + self.OWN_DELETE_TTL
+        for i in ids:  # до запроса: «удалено» от Telegram может прийти, пока он идёт
+            self._own_del[(cid, i)] = until
+        try:
+            await self._ask_tg(self.tg.delete_messages(cid, ids, revoke))
+        except Exception:
+            for i in ids:
+                self._own_del.pop((cid, i), None)
+            raise
+        for i in ids:
+            try:
+                self.archive.forget(cid, i)
+            except Exception:
+                log.exception("Не получилось убрать удалённое сообщение из своей копии")
+        self.bus.emit("removed", chat_id=cid, ids=ids)
+        self._log("info", cid, f"Удалено сообщений: {len(ids)}", "через Yukogram", trigger="msg", do="delete")
+        return {"ids": ids}
+
+    async def msg_forward(self, cid, ids, to, drop_author=False, comment="") -> dict:
+        """Переслать сообщения в несколько чатов (комментарий — первым). Пересылка — это отправка: «подожди» от
+        Telegram ставит авто-ответы на паузу. Где не вышло — в failed, остальные чаты всё равно получают."""
+        from .tg import MSG_ERRORS
+        cid = str(cid)
+        self._closed(cid)
+        ids = self._ids(ids)
+        targets = self._targets(to)
+        if self.tg.rights(cid)["noforwards"]:
+            raise UserError(MSG_ERRORS["CHAT_FORWARDS_RESTRICTED"])
+        comment = str(comment or "").strip()
+        if self._u16(comment) > 4096:
+            raise UserError("Комментарий — не длиннее 4096 знаков")
+        try:
+            msgs = await self.tg.messages(cid, ids)
+        except FloodWait as e:
+            self._flood(e)
+            raise
+        if not msgs:
+            raise UserError("Этих сообщений уже нет в Telegram")
+        if any(m.get("ttl") for m in msgs):
+            raise UserError("Исчезающие фото и видео переслать нельзя")
+        nums = [int(m["id"]) for m in msgs]
+        sent: list[str] = []
+        failed: list[dict] = []
+        went = False
+        for k, t in enumerate(targets):
+            name = self.tg.chat_info(t)["name"]
+            commented = False
+            try:
+                self._check_can_post(t)
+                self._remember_ours(t, ([comment] if comment else []) + [m.get("text") or "" for m in msgs])
+                if comment:
+                    for m in await self.tg.send(t, [comment], mark_read=False):
+                        commented = went = True
+                        self.bus.emit("message", chat_id=t, name=name, msg=m)
+                got = await self.tg.forward_messages(cid, nums, t, drop_author)
+            except UserError as e:
+                if commented:  # комментарий ушёл, а пересылка — нет
+                    self._log("you_sent", t, comment, "через Yukogram")
+                if isinstance(e, FloodWait):  # «подожди» — дальше не пробуем: этот и остальные чаты не получили
+                    self._flood(e)
+                    failed += [{"id": x, "name": self.tg.chat_info(x)["name"], "error": str(e)} for x in targets[k:]]
+                    break
+                failed.append({"id": t, "name": name, "error": str(e)})
+                continue
+            went = True
+            if not drop_author and len(got) == len(msgs):  # Telegram в ответе источник не называет — берём у исходного
+                for g, src in zip(got, msgs):
+                    if g.get("fwd") and not g.get("fwd_name"):
+                        author = (self.tg.me or {}).get("name") if src.get("out") else src.get("who")
+                        g["fwd_name"] = src.get("fwd_name") or author or ""
+            for m in got:
+                self.bus.emit("message", chat_id=t, name=name, msg=m)
+            self._log("you_sent", t, comment, f"переслано {len(nums)} сообщ. через Yukogram")
+            sent.append(name)
+        if went:
+            self._after_send()
+        return {"sent": sent, "failed": failed}
+
+    async def msg_pin(self, cid, mid, notify=False, both=True) -> dict:
+        """Закрепить сообщение. notify — уведомить всех; both=False — только у себя (в личке)."""
+        cid = str(cid)
+        self._closed(cid)
+        mid = self._mid(mid)
+        if not self.tg.rights(cid)["pin"]:
+            raise UserError("Закреплять сообщения здесь могут только админы")
+        await self._ask_tg(self.tg.pin(cid, mid, bool(notify), bool(both)))
+        self.bus.emit("pins", chat_id=cid, ids=[mid], pinned=True)
+        return {"ok": True}
+
+    async def msg_unpin(self, cid, mid=None) -> dict:
+        """Открепить сообщение; mid=None — все закреплённые чата."""
+        cid = str(cid)
+        self._closed(cid)
+        mid = None if mid is None else self._mid(mid)
+        if not self.tg.rights(cid)["pin"]:
+            raise UserError("Закреплять сообщения здесь могут только админы")
+        await self._ask_tg(self.tg.unpin(cid, mid))
+        self.bus.emit("pins", chat_id=cid, ids=[] if mid is None else [mid], pinned=False)
+        return {"ok": True}
+
+    async def chat_pins(self, cid) -> dict:
+        """Закреплённые сообщения чата для полосы над перепиской: цитаты, новые сверху."""
+        cid = str(cid)
+        self._closed(cid)
+        return {"pins": [quote_of(m) for m in await self._ask_tg(self.tg.pinned(cid, self.PIN_LIST))]}
+
+    async def msg_react(self, cid, mid, emoji) -> dict:
+        """Поставить свою реакцию ("" — снять). Отдаёт реакции сообщения после этого."""
+        cid = str(cid)
+        self._closed(cid)
+        mid = self._mid(mid)
+        emoji = reacts.norm(str(emoji or ""))
+        if emoji and not reacts.reaction_ok(emoji):
+            raise UserError("Такой реакции нет в Telegram")
+        got = await self._ask_tg(self.tg.set_reaction(cid, mid, emoji))
+        if got is None:  # Telegram счётчики не прислал — читаем сообщение
+            m = next(iter(await self._ask_tg(self.tg.messages(cid, [mid]))), None)
+            got = (m.get("reactions") or [], m.get("my_reaction") or "") if m else ([], "")
+        reactions, mine = got
+        self.bus.emit("msg_patch", chat_id=cid, id=mid, patch={"reactions": reactions, "my_reaction": mine})
+        return {"reactions": reactions, "my_reaction": mine}
+
     def job_action(self, job_id: str, action: str) -> None:
         job = self._jobs.get(job_id)
         if not job or job["status"] != "waiting":
@@ -4377,6 +4721,7 @@ class Engine:
         history = await self.tg.history(cid, 50)
         self.media.attach_known(cid, history)  # что Yukogram уже расшифровал — видно и в окне чата
         history = self._with_archive(cid, history)
+        await self._attach_quotes(cid, history)
         for m in history:
             if self.filtered(m):
                 m["filtered"] = True
@@ -4384,7 +4729,8 @@ class Engine:
         await self._protect_marks(cid, history)
         cfg = self.chats.get(cid)
         info = self.tg.chat_info(cid)
-        return {"chat": {"id": cid, **info, **{k: cfg[k] for k in ("mode", "tone", "note", "star")}},
+        return {"chat": {"id": cid, **info, **{k: cfg[k] for k in ("mode", "tone", "note", "star")},
+                         "rights": {"type": chat_type(cid, info["kind"]), **self.tg.rights(cid)}},
                 "messages": history, "live": self.live_public(cid)}
 
     async def update_settings(self, changes: dict) -> dict:
@@ -4807,8 +5153,24 @@ class Engine:
             raise UserError("Только в демо-режиме")
         from . import demo
         cid = str(cid or "")
-        if name in ("flood", "injection", "style", "money", "photo", "voice", "video", "sticker") and not cid:
+        if name in ("flood", "injection", "style", "money", "photo", "voice", "video", "sticker",
+                    "reactions") and not cid:
             raise UserError("Открой чат, в котором проверить")
+        if name == "reactions":  # реакция и закреп с телефона: окно узнаёт о них само, без перезагрузки
+            msgs = [m for m in (self.tg._chats.get(cid) or {}).get("msgs") or [] if not m.get("service")]
+            if not msgs:
+                raise UserError("Открой чат, в котором проверить")
+            mid = ([m for m in msgs if m["out"]] or msgs)[-1]["id"]  # последнее своё, своих нет — последнее
+
+            async def phone() -> None:
+                await asyncio.sleep(1)
+                await self.tg.simulate_reaction(cid, mid, "👍")
+                await asyncio.sleep(2)
+                await self.tg.simulate_pin(cid, mid, True)
+
+            self._spawn(phone())
+            return {"message": "Через секунду собеседник поставит 👍 на твоё последнее сообщение, ещё через две — "
+                               "закрепит его с телефона. Плашка реакции и полоса закреплённого появятся сами."}
         if name == "deleted":
             if not cid:
                 raise UserError("Открой чат, в котором проверить")
