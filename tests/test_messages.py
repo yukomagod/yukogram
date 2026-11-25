@@ -63,6 +63,34 @@ class MsgDictFields(unittest.TestCase):
                                                                           reply_to_peer_id=types.PeerChannel(9))))
         self.assertNotIn("reply_to", with_header(types.MessageReplyStoryHeader(peer=types.PeerUser(5), story_id=3)))
 
+    def test_reply_header_from_the_send_request(self):
+        # своё сообщение, которое Telethon собрал из короткого ответа Telegram: «ответ на» у него — из запроса
+        # (InputReplyToMessage); ответ в другой чат и на историю — по-прежнему не цитата
+        from telethon import types
+
+        def with_header(header):
+            m = FakeMsg("в 7")
+            m.reply_to = header
+            return tg.msg_dict(m)
+        self.assertEqual(with_header(types.InputReplyToMessage(reply_to_msg_id=7))["reply_to"], 7)
+        self.assertNotIn("reply_to", with_header(types.InputReplyToMessage(
+            reply_to_msg_id=7, reply_to_peer_id=types.InputPeerUser(102, 1))))
+        self.assertNotIn("reply_to", with_header(types.InputReplyToStory(peer=types.InputPeerUser(5, 1), story_id=3)))
+
+    def test_min_reactions_are_marked(self):
+        from telethon import types
+        m = FakeMsg("пост")
+        m.reactions = types.MessageReactions(results=[
+            types.ReactionCount(reaction=types.ReactionEmoji("👍"), count=7)], min=True)
+        d = tg.msg_dict(m)
+        self.assertEqual((d["reactions"], d["reactions_min"]), ([{"e": "👍", "n": 7, "my": False}], True))
+        self.assertNotIn("my_reaction", d)                                   # какая твоя — Telegram не сказал
+        m.reactions = types.MessageReactions(results=[
+            types.ReactionCount(reaction=types.ReactionEmoji("👍"), count=7, chosen_order=0)])
+        d = tg.msg_dict(m)
+        self.assertEqual(d["my_reaction"], "👍")
+        self.assertNotIn("reactions_min", d)
+
     def test_styled_edit_hide_and_broken_parts(self):
         from telethon import types
         m = FakeMsg("жирно")
@@ -280,6 +308,42 @@ class TgMessages(TgCase):
         await t._on_reactions(types.UpdateMessageReactions(peer=types.PeerUser(777000), msg_id=1, reactions=min_rs))
         self.assertEqual(seen, [("r", "-1001000000002", 7, [{"e": "👍", "n": 4, "my": False}], "", True),
                                 ("p", "-1001000000002", [3, 4], True), ("p", "101", [5], False)])  # служебного нет
+
+    async def test_sent_text_reply_has_its_quote(self):
+        # в личке Telegram отвечает на отправку коротко (UpdateShortSentMessage), и сообщение Telethon собирает сам:
+        # «ответ на» у него — InputReplyToMessage из запроса. Отправляет настоящий send_message Telethon
+        from telethon import types
+        from telethon._updates import EntityCache
+        from telethon.client.buttons import ButtonMethods
+        from telethon.client.messageparse import MessageParseMethods
+        from telethon.client.messages import MessageMethods
+        from telethon.client.users import UserMethods
+        t, _ = await self._tg()
+        requests = []
+
+        class Telethon(MessageMethods, MessageParseMethods, ButtonMethods, UserMethods):
+            _self_id, _mb_entity_cache, _parse_mode = 1, EntityCache(), None
+
+            async def get_input_entity(self, peer):
+                return peer
+
+            async def __call__(self, request):                             # «Telegram» отвечает коротко
+                requests.append(request)
+                return types.UpdateShortSentMessage(id=900 + len(requests), pts=1, pts_count=1, date=NOW, out=True)
+        t.client.send_message = Telethon().send_message
+        got = await t.send("101", ["в 7", "у входа"], mark_read=False, reply_to=7, pace={"gap": 0})
+        self.assertEqual([type(r.reply_to).__name__ for r in requests], ["InputReplyToMessage", "NoneType"])
+        self.assertEqual([(m["id"], m["out"], m["text"], m.get("reply_to")) for m in got],
+                         [(901, True, "в 7", 7), (902, True, "у входа", None)])   # ответом — только первое
+
+    async def test_edit_refreshes_the_chat_list(self):
+        from telethon import functions, types
+        edited = self.msg(6, "новый текст", out=True, edit_date=NOW)
+        t, _ = await self._tg({functions.messages.EditMessageRequest: self.upd(
+            types.UpdateEditMessage(message=edited, pts=1, pts_count=1))})
+        self.assertGreater(t._dialogs_cache[0], 0)                            # список чатов только что загружен
+        await t.edit_message("101", 6, "новый текст")
+        self.assertEqual(t._dialogs_cache[0], 0.0)                            # под чатом — уже новый текст
 
 
 class DemoMessages(T.EngineCase):
@@ -747,6 +811,89 @@ class EngineMessages(T.EngineCase):
         pins = next(x for x in seen if x["type"] == "pins")
         self.assertEqual((patch["id"], patch["patch"]["reactions"], pins["ids"], pins["pinned"]),
                          (mine, [{"e": "👍", "n": 1, "my": False}], [mine], True))
+
+    async def test_edit_with_min_reactions_keeps_own_mark(self):
+        e = self.engine
+        mid = self.mid(self.CHAT, "го в доту вечером")
+        info = {"chat_id": self.CHAT, "name": "Макс", "kind": "private"}
+        base = {"id": mid, "out": False, "t": int(time.time()), "who": "Макс", "text": "го в доту в 10", "media": "",
+                "emoji": "", "fwd": False, "sid": "102", "edit_t": int(time.time())}
+        self.drain()
+        await e._on_edited(info, {**base, "reactions": [{"e": "👍", "n": 7, "my": False}], "reactions_min": True})
+        ev = next(x for x in self.drain() if x["type"] == "msg_patch")
+        self.assertTrue(ev["min"])                                           # какая твоя — Telegram не сказал
+        self.assertEqual(ev["patch"]["reactions"], [{"e": "👍", "n": 7, "my": False}])  # счётчики — свежие
+        self.assertNotIn("my_reaction", ev["patch"])                         # своя отметка в окне — прежняя
+        await e._on_edited(info, {**base, "reactions": [{"e": "👍", "n": 7, "my": True}], "my_reaction": "👍"})
+        ev = next(x for x in self.drain() if x["type"] == "msg_patch")
+        self.assertEqual((ev["min"], ev["patch"]["my_reaction"]), (False, "👍"))  # полные реакции — как есть
+        e._on_reactions(self.CHAT, mid, [{"e": "👍", "n": 8, "my": False}], "", True)  # реакции с телефона — так же
+        ev = next(x for x in self.drain() if x["type"] == "msg_patch")
+        self.assertEqual((ev["min"], ev["patch"]), (True, {"reactions": [{"e": "👍", "n": 8, "my": False}]}))
+
+    async def test_own_edit_with_min_reactions_leaves_the_mark(self):
+        e = self.engine
+        sent = (await e.tg.send(self.CHAT, ["приду в 7"]))[0]
+
+        async def edit(cid, mid, text):                                     # реакции — без отметки «твоя»
+            return {**sent, "text": text, "edit_t": 1700000000, "reactions": [{"e": "🔥", "n": 3, "my": False}],
+                    "reactions_min": True}
+        e.tg.edit_message = edit
+        self.drain()
+        r = await e.msg_edit(self.CHAT, sent["id"], "приду в 8")
+        self.assertEqual(r["msg"]["text"], "приду в 8")
+        for k in ("reactions", "my_reaction", "reactions_min"):
+            self.assertNotIn(k, r["msg"])                                    # ответ окну реакций не трогает
+        ev = next(x for x in self.drain() if x["type"] == "msg_patch")
+        self.assertEqual((ev["min"], ev["patch"]["reactions"]), (True, [{"e": "🔥", "n": 3, "my": False}]))
+        self.assertNotIn("my_reaction", ev["patch"])
+
+    async def test_edit_drops_the_styled_mark(self):
+        e = self.engine
+        sent = (await e.tg.send(self.CHAT, ["жирно"]))[0]
+        e.tg._find_msg(e.tg._chats[self.CHAT], sent["id"])["styled"] = True   # было оформление
+        self.drain()
+        r = await e.msg_edit(self.CHAT, sent["id"], "уже не жирно")
+        self.assertIs(r["msg"]["styled"], False)                             # правка — обычный текст
+        ev = next(x for x in self.drain() if x["type"] == "msg_patch")
+        self.assertIs(ev["patch"]["styled"], False)
+
+    async def test_service_chat_is_found_by_number(self):
+        from yukogram.engine import Engine
+        e = self.engine
+        why = "Служебный чат Telegram Yukogram не открывает: туда приходят коды входа"
+        for bad in ("777000", "0777000", " 0777000 ", 777000):
+            with self.assertRaises(UserError, msg=repr(bad)) as cm:
+                Engine._closed(bad)
+            self.assertEqual(str(cm.exception), why)
+        for ok in ("abc", "", None, "-777000", "7770000"):
+            Engine._closed(ok)                                               # не номер или другой чат — не служебный
+        for to in (["0777000"], ["102", "00777000"]):
+            with self.assertRaises(UserError, msg=repr(to)) as cm:
+                Engine._targets(to)
+            self.assertEqual(str(cm.exception), why)
+        self.assertEqual(Engine._targets(["0102", "102", 103, "-01005"]), ["102", "103", "-1005"])  # один чат — раз
+        sends, real = [], e.tg.send
+
+        async def spy(cid, msgs, **kw):
+            sends.append(cid)
+            return await real(cid, msgs, **kw)
+        e.tg.send = spy
+        src = self.mid("101", "привет! как выходные?")
+        for call in (e.msg_forward("101", [src], ["0777000"], comment="смотри"), e.send("0777000", ["какой код?"])):
+            with self.assertRaises(UserError) as cm:
+                await call
+            self.assertEqual(str(cm.exception), why)
+        self.assertEqual((sends, e.tg.msg_calls), ([], []))                  # ни комментария, ни пересылки
+
+    async def test_own_delete_marks_do_not_pile_up(self):
+        e = self.engine
+        e.settings.update({"archive_on": False})       # без своей копии «удалено» не разбирается — чистит само удаление
+        e._own_del[("101", 12345)] = time.monotonic() - 1                    # срок вышел
+        await self.incoming("удалю это")
+        mid = e.tg._next
+        await e.msg_delete(self.CHAT, [mid])
+        self.assertEqual(list(e._own_del), [(self.CHAT, mid)])
 
 
 class MsgRoutes(T.EngineCase):

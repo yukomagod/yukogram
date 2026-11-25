@@ -211,8 +211,8 @@ def msg_dict(m, who: str = "") -> dict:
     if kind == "file":
         d["file"] = file_brief(m)
     try:  # ответ на сообщение этого же чата; сообщение в теме форума, ответ из другого чата и на историю — не ответ
-        rt = getattr(m, "reply_to", None)
-        if type(rt).__name__ == "MessageReplyHeader" and getattr(rt, "reply_to_msg_id", None) \
+        rt = getattr(m, "reply_to", None)  # у своего, собранного Telethon из короткого ответа, — из запроса (Input…)
+        if type(rt).__name__ in ("MessageReplyHeader", "InputReplyToMessage") and getattr(rt, "reply_to_msg_id", None) \
                 and not getattr(rt, "reply_to_peer_id", None) \
                 and not (getattr(rt, "forum_topic", False) and not getattr(rt, "reply_to_top_id", None)):
             d["reply_to"] = int(rt.reply_to_msg_id)
@@ -226,11 +226,14 @@ def msg_dict(m, who: str = "") -> dict:
     except Exception:
         pass
     try:  # реакции со счётчиками и та, что поставил ты
-        reactions, mine = reaction_list(getattr(m, "reactions", None))
+        rs = getattr(m, "reactions", None)
+        reactions, mine = reaction_list(rs)
         if reactions:
             d["reactions"] = reactions
         if mine:
             d["my_reaction"] = mine
+        if getattr(rs, "min", False):  # счётчики без отметки «твоя» — своя отметка остаётся прежней
+            d["reactions_min"] = True
     except Exception:
         pass
     try:  # оформление, которое правка обычным текстом сотрёт
@@ -2503,6 +2506,7 @@ class TG:
         peer = await self._chat_peer(chat_id)
         r = await self._ask(functions.messages.EditMessageRequest(peer=peer, id=int(mid), message=text),
                             "изменил сообщение", MSG_ERRORS)
+        self._dialogs_cache = (0.0, self._dialogs_cache[1])  # изменили последнее — в списке чатов новый текст
         for u in getattr(r, "updates", None) or []:
             if isinstance(u, (types.UpdateEditMessage, types.UpdateEditChannelMessage)) \
                     and getattr(u.message, "id", None) == int(mid):

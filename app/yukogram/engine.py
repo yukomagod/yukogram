@@ -2208,8 +2208,13 @@ class Engine:
 
     @staticmethod
     def _closed(cid) -> None:
-        """Служебный чат Telegram (туда приходят коды входа): Yukogram его не открывает, не читает и не пишет туда."""
-        if str(cid) == SERVICE_CHAT:
+        """Служебный чат Telegram (туда приходят коды входа): Yukogram его не открывает, не читает и не пишет туда.
+        Сверяем номером: «0777000» — тот же чат; не номер — не служебный чат."""
+        try:
+            closed = int(cid) == int(SERVICE_CHAT)
+        except (TypeError, ValueError):
+            closed = False
+        if closed:
             raise UserError("Служебный чат Telegram Yukogram не открывает: туда приходят коды входа")
 
     def _scam_tune(self) -> set[str]:
@@ -4369,6 +4374,7 @@ class Engine:
             s = str(x).strip() if isinstance(x, (str, int)) and not isinstance(x, bool) else ""
             if not re.fullmatch(r"-?[0-9]{1,20}", s):
                 raise UserError("Выбери, куда переслать")
+            s = str(int(s))  # «0102» и «102» — один чат, «0777000» — служебный
             if s not in out:
                 out.append(s)
             if len(out) > Engine.FORWARD_TO_MAX:
@@ -4411,13 +4417,17 @@ class Engine:
             except (TypeError, ValueError):
                 return False
 
-        now = time.monotonic()
-        for key in [k for k, until in self._own_del.items() if until <= now]:
-            del self._own_del[key]
+        self._own_del_prune()
         want = {int(i) for i in ids}
         if chat is not None and channel(chat):  # только номера этого чата
             return {mid for (c, mid) in self._own_del if c == str(chat) and mid in want}
         return {mid for (c, mid) in self._own_del if not channel(c) and mid in want}  # лички и обычные группы
+
+    def _own_del_prune(self) -> None:
+        """Стереть пометки своего удаления, у которых срок вышел (и без своей копии, где «удалено» не разбирается)."""
+        now = time.monotonic()
+        for key in [k for k, until in self._own_del.items() if until <= now]:
+            del self._own_del[key]
 
     def _quotes_local(self, cid: str, msgs: list[dict]) -> list[int]:
         """Цитаты ответов без запросов: исходное — с той же страницы, потом из своей копии. Возвращает номера,
@@ -4463,19 +4473,23 @@ class Engine:
             log.exception("Не получилось проверить ссылки изменённого сообщения")
         patch = {"text": msg.get("text") or "", "edit_t": int(msg.get("edit_t") or 0), "links": msg.get("links") or [],
                  "buttons": msg.get("buttons") or [], "reactions": msg.get("reactions") or [],
-                 "my_reaction": msg.get("my_reaction") or "", "pinned": bool(msg.get("pinned"))}
+                 "my_reaction": msg.get("my_reaction") or "", "pinned": bool(msg.get("pinned")),
+                 "styled": bool(msg.get("styled"))}
+        min_ = bool(msg.get("reactions_min"))
+        if min_:  # счётчики без отметки «твоя» (min): своя отметка в окне остаётся прежней
+            del patch["my_reaction"]
         if msg.get("scam"):
             patch["scam"] = msg["scam"]
         patch.update(extra or {})
-        self.bus.emit("msg_patch", chat_id=cid, id=int(msg["id"]), patch=patch)
+        self.bus.emit("msg_patch", chat_id=cid, id=int(msg["id"]), patch=patch, min=min_)
         return patch
 
     def _on_reactions(self, cid: str, mid: int, reactions: list, my: str, min_: bool) -> None:
         """Реакции поменялись у собеседника или с телефона. min — Telegram не сказал, какая твоя."""
         if str(cid) == SERVICE_CHAT:
             return
-        self.bus.emit("msg_patch", chat_id=cid, id=int(mid), patch={"reactions": reactions, "my_reaction": my},
-                      min=bool(min_))
+        patch = {"reactions": reactions} if min_ else {"reactions": reactions, "my_reaction": my}  # min: своя — прежняя
+        self.bus.emit("msg_patch", chat_id=cid, id=int(mid), patch=patch, min=bool(min_))
 
     def _on_pins(self, cid: str, ids: list[int], pinned: bool) -> None:
         """Сообщения закрепили или открепили — собеседник или ты с телефона."""
@@ -4497,8 +4511,10 @@ class Engine:
             return {"changed": False, "msg": None}
         self._remember_ours(cid, [text])
         new = await self._ask_tg(self.tg.edit_message(cid, mid, text))
-        # новое берём из ответа Telegram (ссылки и кнопки нового текста); не вернул — собираем из прежнего
-        full = {**(new or m), "text": text, "edit_t": int((new or {}).get("edit_t") or 0) or int(time.time())}
+        # новое берём из ответа Telegram (ссылки и кнопки нового текста); не вернул — собираем из прежнего.
+        # Правка — обычный текст: оформления в сообщении больше нет
+        full = {**(new or m), "text": text, "edit_t": int((new or {}).get("edit_t") or 0) or int(time.time()),
+                "styled": False}
         change = None
         if self._keeps(cid, "deleted"):
             try:
@@ -4509,6 +4525,8 @@ class Engine:
                 self.bus.emit("edited", chat_id=cid, **change)
         patch = await self._msg_patch(cid, full, {"edits": change["edits"]} if change else None)
         self._log("info", cid, "Сообщение изменено", "через Yukogram", trigger="msg", do="edit")
+        if full.get("reactions_min"):  # без отметки «твоя»: счётчики окно уже получило событием (min) — здесь их нет
+            patch = {k: v for k, v in patch.items() if k != "reactions"}
         return {"changed": True, "msg": {"id": mid, **patch}}
 
     async def msg_delete(self, cid, ids, revoke=False) -> dict:
@@ -4528,6 +4546,7 @@ class Engine:
                 raise UserError("Удалить чужое сообщение у всех может только админ группы")
         revoke = bool(revoke) if kind in ("private", "basic") else True
         ids = [int(m["id"]) for m in msgs]
+        self._own_del_prune()  # без своей копии пометки иначе копились бы
         until = time.monotonic() + self.OWN_DELETE_TTL
         for i in ids:  # до запроса: «удалено» от Telegram может прийти, пока он идёт
             self._own_del[(cid, i)] = until
