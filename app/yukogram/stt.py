@@ -216,6 +216,7 @@ class Local:
 
     def _download(self, url: str, dest: Path, sha256: str = "") -> None:
         """Скачивание с докачкой: оборвалось — продолжит с того же байта. С проверкой SHA-256, если она есть."""
+        from .llm import _CTX  # корни Windows + certifi
         part = dest.with_name(dest.name + ".part")
         if dest.is_file():
             if not sha256 or _sha256(dest) == sha256:
@@ -225,7 +226,7 @@ class Local:
             have = part.stat().st_size if part.exists() else 0
             req = urllib.request.Request(url, headers={"User-Agent": "Yukogram", **({"Range": f"bytes={have}-"} if have else {})})
             try:
-                with urllib.request.urlopen(req, timeout=60) as r:
+                with urllib.request.urlopen(req, timeout=60, context=_CTX) as r:
                     if have and r.status != 206:  # сервер не умеет докачку — начинаем заново
                         have = 0
                     total = have + int(r.headers.get("Content-Length") or 0)

@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import ipaddress
 import json
 import math
 import os
@@ -520,16 +521,36 @@ def merge_iocs(a: dict | None, b: dict | None) -> dict:
 finding = _f  # признак для итога: уровень, текст, вес, что это за угроза
 
 
+def _public_ip(host: str) -> bool:
+    """Публичный IP-адрес (не 127.0.0.1, не домашняя сеть, не служебный)."""
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        return False
+
+
 def scan_strings(text: str) -> tuple[list[dict], list[str]]:
     """Признаки по строкам файла и адреса, которые в нём зашиты."""
     found = []
     matched_kinds = set()
+    dpapi = None
     for kind, w, label, pats, need in INDICATORS:
         hits = [p for p in pats if p in text]
         if len(hits) >= need:
             sample = ", ".join(sorted({h.strip("\\/ ") for h in hits})[:3])
+            if "cryptunprotectdata" in pats:
+                dpapi = _f("danger" if w >= 30 else "warn", f"{label} ({sample})", w, kind)
+                continue
             found.append(_f("danger" if w >= 30 else "warn", f"{label} ({sample})", w, kind))
             matched_kinds.add(kind)
+    if dpapi:
+        # DPAPI само по себе — не стиллер: так программы берегут и свои пароли (а имя функции есть в любой программе
+        # на Go); опасно — только вместе с паролями браузеров, входом Telegram, кошельками
+        if "stealer" in matched_kinds:
+            found.append(dpapi)
+        else:
+            found.append(_f("info", "пользуется шифрованием Windows (DPAPI) — так программы берегут и свои пароли; "
+                                    "само по себе не опасно", 2, rule="dpapi:alone"))
     if matched_kinds:
         for kind, names in FAMILIES:
             hits = [n for n in names if n in text]
@@ -542,7 +563,7 @@ def scan_strings(text: str) -> tuple[list[dict], list[str]]:
             urls.append(u)
         if len(urls) >= 30:
             break
-    shady = [u for u in urls if any(h in u for h in SHADY_HOSTS) or re.match(r"https?://\d+\.\d+\.\d+\.\d+", u)]
+    shady = [u for u in urls if any(h in u for h in SHADY_HOSTS) or _public_ip(host_of(u))]
     if shady and not any(f["text"].startswith(("отправляет данные",)) for f in found):
         found.append(_f("warn", "внутри адреса «одноразовых» серверов или голые IP: " + ", ".join(shady[:3]), 14, "trojan"))
     return found, urls
@@ -637,7 +658,10 @@ def pe_inspect(data: bytes) -> tuple[list[dict], dict]:
             if marker in low:
                 found.append(_f("warn", f"код запутан обфускатором ({name}), чтобы его нельзя было прочитать", 12, "trojan"))
                 break
-    vi = version_info(data)
+    # сведения о версии — только из ресурсов самой программы: внутри бывают чужие библиотеки со своими
+    # (у Yukogram.exe — WebView2Loader.dll от Microsoft)
+    rsrc = next(((rptr, rsize) for name, vsize, va, rsize, rptr in sections if name == b".rsrc"), None)
+    vi = version_info(data[rsrc[0]:rsrc[0] + rsrc[1]]) if rsrc else {}
     facts.update({k: v for k, v in vi.items() if v})
     return found, facts
 
