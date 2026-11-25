@@ -342,7 +342,26 @@ function route() {
   const [page, sub] = (location.hash || '#chats').slice(1).split('/');
   S.page = PAGES.some((p) => p[0] === page) ? page : 'chats';
   S.sub = sub || '';
+  S.fresh = true;  // перешли по ссылке — страница открывается сначала (или на нужном разделе)
   renderMain();
+}
+
+// Страницу перерисовали без перехода (нажал переключатель, тему, цвет, пришло событие) — остаёмся на том же месте
+function scrollBefore(name) {
+  const old = S.renderedPage === name && !S.fresh ? $('#main > .page') : null;
+  return old ? old.scrollTop : null;
+}
+function scrollAfter(name, top) {
+  const page = $('#main > .page');
+  const kept = top !== null && !!page;
+  if (kept) {
+    page.scrollTop = top;
+    // часть страницы может догрузиться чуть позже (и тогда браузер прижал прокрутку) — ставим место ещё раз
+    setTimeout(() => { if (page.isConnected && Math.abs(page.scrollTop - top) > 2) page.scrollTop = top; }, 250);
+  }
+  S.renderedPage = name;
+  S.fresh = false;
+  return kept;
 }
 window.addEventListener('hashchange', route);
 let lastWide = wideScreen();
@@ -1363,6 +1382,7 @@ function renderStyle() {
   if (!s) return;
   const st = s.stats || {};
   const focusId = document.activeElement?.id;
+  const top = scrollBefore('style');
   const portrait = $('#portrait');
   const draft = portrait && portrait.dataset.dirty === '1' ? portrait.value : null;
   $('#main').innerHTML = `<div class="page"><div class="page-in">
@@ -1400,7 +1420,8 @@ function renderStyle() {
   </div></div>`;
   if (draft !== null) $('#portrait').dataset.dirty = '1';
   renderLearn();
-  if (focusId) document.getElementById(focusId)?.focus();
+  scrollAfter('style', top);
+  if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
 }
 
 function transferHtml() {
@@ -1525,6 +1546,7 @@ async function uploadFiles(files) {
 // ------------------------------------------------------------------ режимы ответа
 
 function renderModes() {
+  const top = scrollBefore('modes');
   $('#main').innerHTML = `<div class="page"><div class="page-in">
     <h1 class="ptitle">Режимы ответа</h1>
     <p class="psub">Режим задаёт, как Двойник отвечает. Его выбирают для каждого чата отдельно, а в подсказках можно попросить ещё варианты в другом режиме. Тексты можно править — изменения сохраняются сами.</p>
@@ -1549,6 +1571,7 @@ function renderModes() {
     </section>
     <section class="sec"><button class="btn" data-act="tone-reset">${S.ask === 'tones-reset' ? 'Точно вернуть стандартные?' : 'Вернуть стандартные режимы'}</button></section>
   </div></div>`;
+  scrollAfter('modes', top);
 }
 
 async function saveToneRow(row) {
@@ -2083,6 +2106,7 @@ const area = (key, rows = 4) => `<textarea class="inp" id="f-${key}" data-set="$
 
 function renderSettings() {
   const st = S.state, s = st.settings, prov = s.llm_provider;
+  const top = scrollBefore('settings');
   $('#main').innerHTML = `<div class="page"><div class="page-in">
     <h1 class="ptitle">Настройки</h1>
     <p class="psub">Ключи, переписки и стиль хранятся только на этом компьютере, в папке с данными Двойника (она внизу страницы). Наружу переписка уходит только в выбранный ИИ — чтобы он написал ответ.</p>
@@ -2218,7 +2242,7 @@ function renderSettings() {
   </div></div>`;
   renderAiBlock();
   renderTgBlock();
-  if (S.sub) document.getElementById('sec-' + S.sub)?.scrollIntoView({ block: 'start' });
+  if (!scrollAfter('settings', top) && S.sub) document.getElementById('sec-' + S.sub)?.scrollIntoView({ block: 'start' });
 }
 
 function renderAiBlock() {
