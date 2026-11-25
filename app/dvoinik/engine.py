@@ -40,6 +40,7 @@ QUICK_WAIT = 3  # сек тишины после сообщения: не нач
 TYPING_FRESH = 6  # сек: столько Telegram показывает «печатает…» после последнего сигнала
 TYPING_WAIT_MAX = 120  # сек: дольше этого «печатает…» ответа не держит
 DAILY_BACKUP_EVERY = 6 * 3600
+HISTORY_PAGE = 50  # сколько сообщений подгружать за раз, когда листаешь переписку
 AVATAR_TTL = 3 * 86400  # сек: как часто обновлять фото профилей
 GHOST_EVERY = 45  # сек: в режиме призрака так часто напоминаем Telegram, что ты не в сети
 REMIND_EVERY = 30  # сек: как часто проверять, не пора ли напомнить об обещании и прислать сводку
@@ -898,9 +899,11 @@ class Engine:
         cid = info["chat_id"]
         cfg = self.chats.get(cid)
         text = msg_text(msg)
+        words = [w.strip().lower() for w in re.split(r"[,\n;]+", self.settings["notify_words"]) if w.strip()]
+        hit = next((w for w in words if w in text.lower()), "")
+        if info.get("kind") == "channel" and not (cfg.get("star") or hit):
+            return  # каналы — только ★ или ключевые слова, иначе посты засыпали бы уведомлениями
         if how == "smart":
-            words = [w.strip().lower() for w in re.split(r"[,\n;]+", self.settings["notify_words"]) if w.strip()]
-            hit = next((w for w in words if w in text.lower()), "")
             mention = info.get("kind") == "group" and (info.get("mentioned") or info.get("reply_to_me"))
             if not (cfg.get("star") or mention or hit):
                 return
@@ -1095,7 +1098,7 @@ class Engine:
         if d == dt.date.today() and self.tg.ready():
             try:
                 for c in await self.tg.dialogs():
-                    if c.get("unread") and not c.get("last_out"):
+                    if c.get("unread") and not c.get("last_out") and c.get("kind") != "channel":
                         waiting.append({"id": c["id"], "name": c["name"], "unread": c["unread"], "last": c.get("last", ""),
                                         "t": c.get("t")})
             except Exception as e:
@@ -1198,6 +1201,9 @@ class Engine:
                 log.exception("Уведомление о сообщении")
         if msg["out"] and msg.get("media") == "sticker" and msg.get("emoji") and msg.get("id"):
             self._stickers_live[reacts.norm(msg["emoji"])] = (cid, int(msg["id"]), int(msg.get("t") or 0))
+        if info.get("kind") == "channel":  # канал: показать и сохранить — и всё, Двойник тут не отвечает
+            self.bus.emit("message", chat_id=cid, name=info["name"], kind=info["kind"], msg=msg)
+            return
         if msg["out"] and self.settings["promises_on"]:
             try:
                 self._promise_from(cid, info["name"], msg)
@@ -1623,7 +1629,49 @@ class Engine:
             raise
         return got or saved
 
-    def _with_archive(self, cid: str, history: list[dict]) -> list[dict]:
+    # ------------------------------------------------------------------ каналы, глобальный поиск, профили, история
+
+    async def search_global(self, q: str) -> list[dict]:
+        if not self.tg.ready():
+            raise UserError("Telegram не подключён")
+        return await self.tg.search_global(q)
+
+    async def profile(self, pid: str) -> dict:
+        if not self.tg.ready():
+            raise UserError("Telegram не подключён")
+        return await self.tg.profile(str(pid))
+
+    async def join(self, cid: str) -> dict:
+        await self.tg.join(cid)
+        self._log("info", cid, "", "Подписка из Двойника")
+        return {"chat": self.tg.chat_info(cid)}
+
+    async def chat_older(self, cid: str, before: int) -> dict:
+        """Сообщения старше before — когда листаешь переписку вверх."""
+        msgs = await self.tg.history(cid, HISTORY_PAGE, offset_id=int(before))
+        self.media.attach_known(cid, msgs)
+        if msgs:
+            msgs = self._with_archive(cid, msgs, until=msgs[-1]["t"])
+        for m in msgs:
+            if self.filtered(m):
+                m["filtered"] = True
+        return {"messages": msgs, "more": len(msgs) >= HISTORY_PAGE}
+
+    async def chat_around(self, cid: str, mid: int) -> dict:
+        """Переписка вокруг сообщения — перейти к найденному."""
+        msgs = await self.tg.history(cid, HISTORY_PAGE, offset_id=int(mid) + 1, add_offset=-(HISTORY_PAGE // 2))
+        self.media.attach_known(cid, msgs)
+        self._archive(cid, msgs)
+        return {"messages": msgs}
+
+    async def chat_search(self, cid: str, q: str) -> dict:
+        q = (q or "").strip()
+        if len(q) < 2:
+            return {"items": []}
+        msgs = await self.tg.history(cid, 60, search=q)
+        return {"items": msgs[::-1]}
+
+    def _with_archive(self, cid: str, history: list[dict], until: int | None = None) -> list[dict]:
         """Переписка из Telegram + своя копия: удалённые сообщения на своих местах, у изменённых — что было."""
         edits = self._archive(cid, history)
         for m in history:
@@ -1639,7 +1687,7 @@ class Engine:
             log.exception("Не получилось достать удалённые сообщения")
             return history
         have = {m.get("id") for m in history}
-        gone = [m for m in gone if m["id"] not in have]
+        gone = [m for m in gone if m["id"] not in have and (until is None or (m.get("t") or 0) <= until)]
         if not gone:
             return history
         return sorted(history + gone, key=lambda m: (m.get("t") or 0, m.get("id") or 0))
@@ -1940,6 +1988,8 @@ class Engine:
     def chat_config(self, cid: str, changes: dict) -> dict:
         info = self.tg.chat_info(cid)
         before = self.chats.get(cid)
+        if changes.get("mode") not in (None, "off") and (info.get("kind") == "channel" or not info.get("joined", True)):
+            raise UserError("В каналах и в чатах, где ты не участвуешь, Двойник не отвечает — только показывает")
         cfg = self.chats.set(cid, mode=changes.get("mode"), tone=changes.get("tone"), note=changes.get("note"),
                              name=info["name"], star=changes.get("star"))
         argue = bool(self.tones.get(cfg["tone"]).get("argue"))

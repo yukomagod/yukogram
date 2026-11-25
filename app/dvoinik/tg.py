@@ -93,6 +93,34 @@ def image_mime(data: bytes) -> str:
 STICKER_MAX_BYTES = 1_000_000  # обычный стикер (webp) скачиваем целиком, если не больше этого
 
 
+def can_post(ent, kind: str) -> bool:
+    """Можно ли тебе писать в этот чат: в канал — только создателю и админам с правом публиковать."""
+    if kind != "channel":
+        return True
+    rights = getattr(ent, "admin_rights", None)
+    return bool(getattr(ent, "creator", False) or (rights and getattr(rights, "post_messages", False)))
+
+
+def _event_kind(event) -> str:
+    if event.is_private:
+        return "private"
+    return "channel" if event.is_channel and not event.is_group else "group"
+
+
+def status_text(status) -> str:
+    """«в сети», «был(а) 12.05 в 14:30», «был(а) недавно»… — как показывает Telegram."""
+    name = type(status).__name__ if status is not None else ""
+    if name == "UserStatusOnline":
+        return "в сети"
+    if name == "UserStatusOffline" and getattr(status, "was_online", None):
+        t = status.was_online.astimezone()
+        now = dt.datetime.now().astimezone()
+        when = f"сегодня в {t:%H:%M}" if t.date() == now.date() else f"{t:%d.%m} в {t:%H:%M}"
+        return f"был(а) {when}"
+    return {"UserStatusRecently": "был(а) недавно", "UserStatusLastWeek": "был(а) на этой неделе",
+            "UserStatusLastMonth": "был(а) в этом месяце"}.get(name, "")
+
+
 def _duration(m) -> int:
     try:
         return int(getattr(m.file, "duration", 0) or 0) if m.file else 0
@@ -304,7 +332,10 @@ class TG:
 
     def chat_info(self, chat_id: str) -> dict:
         info = self._chats.get(str(chat_id))
-        return {"name": info["name"], "kind": info["kind"]} if info else {"name": str(chat_id), "kind": "private"}
+        if not info:
+            return {"name": str(chat_id), "kind": "private"}
+        return {"name": info["name"], "kind": info["kind"], "can_post": info.get("can_post", True),
+                "joined": info.get("joined", True), "username": info.get("username", "")}
 
     # ---- запуск и вход ----
 
@@ -564,14 +595,12 @@ class TG:
 
     async def _load_dialogs(self) -> list[dict]:
         out = []
-        async for d in self.client.iter_dialogs(limit=200):
+        async for d in self.client.iter_dialogs(limit=300):
             ent = d.entity
-            if d.is_channel and not d.is_group:
-                continue
             if d.is_user and (getattr(ent, "bot", False) or getattr(ent, "is_self", False)
                               or getattr(ent, "deleted", False) or d.id == SERVICE_CHAT):
                 continue
-            kind = "private" if d.is_user else "group"
+            kind = "private" if d.is_user else "channel" if (d.is_channel and not d.is_group) else "group"
             m = d.message
             last = ""
             if m is not None:
@@ -581,9 +610,11 @@ class TG:
                     last = f"{media_label(mk, emoji)} {last}".strip()
             item = {"id": str(d.id), "name": d.name or "Без имени", "kind": kind, "unread": d.unread_count,
                     "last": " ".join(last.split())[:120], "last_out": bool(getattr(m, "out", False)),
-                    "t": int(d.date.timestamp()) if d.date else 0}
+                    "t": int(d.date.timestamp()) if d.date else 0, "can_post": can_post(ent, kind),
+                    "username": getattr(ent, "username", None) or "", "verified": bool(getattr(ent, "verified", False))}
             out.append(item)
-            self._chats[item["id"]] = {"name": item["name"], "kind": kind, "entity": d.input_entity}
+            self._chats[item["id"]] = {"name": item["name"], "kind": kind, "entity": d.input_entity,
+                                       "can_post": item["can_post"], "joined": True, "username": item["username"]}
         self._dialogs_cache = (time.time(), out)
         return out
 
@@ -624,11 +655,17 @@ class TG:
         data = await self._guard(self.client.download_profile_photo(peer, file=bytes, download_big=False))
         return bytes(data) if data else None
 
-    async def history(self, chat_id: str, limit: int = 30) -> list[dict]:
+    async def history(self, chat_id: str, limit: int = 30, offset_id: int = 0, add_offset: int = 0,
+                      search: str = "") -> list[dict]:
+        """Сообщения чата, старые сверху. offset_id — только старше этого сообщения (листать назад);
+        add_offset < 0 — захватить и столько новее (переписка вокруг сообщения); search — поиск по тексту."""
         self._require()
         peer = await self._peer(chat_id)
         info = self._chats.get(str(chat_id), {})
-        msgs = await self._guard(self.client.get_messages(peer, limit=limit))
+        kw = {"limit": limit, "offset_id": int(offset_id or 0), "add_offset": int(add_offset or 0)}
+        if search:
+            kw["search"] = search
+        msgs = await self._guard(self.client.get_messages(peer, **kw))
         out = []
         for m in reversed(list(msgs)):
             if getattr(m, "action", None) is not None:
@@ -636,6 +673,95 @@ class TG:
             who = "" if m.out else (_name(getattr(m, "sender", None)) or info.get("name", ""))
             out.append(msg_dict(m, who))
         return out
+
+    def _remember(self, ent) -> dict:
+        """Чат или человек из поиска: запоминаем, чтобы его можно было открыть и читать без подписки."""
+        from telethon import types, utils
+        pid = str(utils.get_peer_id(ent))
+        if isinstance(ent, types.User):
+            kind = "private"
+        elif isinstance(ent, types.Channel) and not getattr(ent, "megagroup", False):
+            kind = "channel"
+        else:
+            kind = "group"
+        known = self._chats.get(pid)
+        joined = bool(known and known.get("joined"))
+        name = _name(ent) or "Без имени"
+        if not known or not joined:
+            self._chats[pid] = {"name": name, "kind": kind, "entity": utils.get_input_peer(ent),
+                                "can_post": can_post(ent, kind) if joined else False, "joined": joined,
+                                "username": getattr(ent, "username", None) or ""}
+        return {"id": pid, "name": name, "kind": kind, "username": getattr(ent, "username", None) or "",
+                "joined": joined, "members": getattr(ent, "participants_count", None),
+                "verified": bool(getattr(ent, "verified", False)), "bot": bool(getattr(ent, "bot", False))}
+
+    async def search_global(self, q: str, limit: int = 20) -> list[dict]:
+        """Поиск по всему Telegram: открытые каналы и группы, люди по имени или @username."""
+        from telethon import functions, types
+        self._require()
+        q = q.strip().lstrip("@")
+        if len(q) < 2:
+            return []
+        res = await self._guard(self.client(functions.contacts.SearchRequest(q=q, limit=limit)))
+        users = {u.id: u for u in res.users}
+        chats = {c.id: c for c in res.chats}
+        out, seen = [], set()
+        for p in list(res.my_results) + list(res.results):
+            if isinstance(p, types.PeerUser):
+                ent = users.get(p.user_id)
+            elif isinstance(p, types.PeerChannel):
+                ent = chats.get(p.channel_id)
+            else:
+                ent = chats.get(getattr(p, "chat_id", None))
+            if ent is None or getattr(ent, "is_self", False):
+                continue
+            item = self._remember(ent)
+            if item["id"] not in seen:
+                seen.add(item["id"])
+                out.append(item)
+        return out
+
+    async def profile(self, peer_id: str) -> dict:
+        """Профиль человека, группы или канала: то, что Telegram показывает всем (или тебе — по настройкам человека)."""
+        from telethon import functions, types, utils
+        self._require()
+        peer = await self._peer(peer_id)
+        ent = await self._guard(self.client.get_entity(peer))
+        pid = str(utils.get_peer_id(ent))
+        out = {"id": pid, "name": _name(ent) or "Без имени", "username": getattr(ent, "username", None) or "",
+               "verified": bool(getattr(ent, "verified", False)), "joined": bool(self._chats.get(pid, {}).get("joined"))}
+        if isinstance(ent, types.User):
+            full = await self._guard(self.client(functions.users.GetFullUserRequest(ent)))
+            fu = full.full_user
+            out.update(kind="private", bio=fu.about or "", phone=f"+{ent.phone}" if ent.phone else "",
+                       status=status_text(ent.status), premium=bool(getattr(ent, "premium", False)),
+                       bot=bool(ent.bot), common=int(getattr(fu, "common_chats_count", 0) or 0),
+                       contact=bool(getattr(ent, "contact", False)))
+        elif isinstance(ent, types.Channel):
+            full = await self._guard(self.client(functions.channels.GetFullChannelRequest(ent)))
+            fc = full.full_chat
+            out.update(kind="group" if ent.megagroup else "channel", bio=fc.about or "",
+                       members=getattr(fc, "participants_count", None), online=getattr(fc, "online_count", None))
+        else:
+            full = await self._guard(self.client(functions.messages.GetFullChatRequest(ent.id)))
+            fc = full.full_chat
+            parts = getattr(getattr(fc, "participants", None), "participants", None) or []
+            out.update(kind="group", bio=getattr(fc, "about", "") or "", members=len(parts) or None)
+        return out
+
+    async def join(self, chat_id: str) -> None:
+        """Подписаться на открытый канал или вступить в открытую группу."""
+        from telethon import errors, functions
+        self._require()
+        peer = await self._peer(chat_id)
+        try:
+            await self._guard(self.client(functions.channels.JoinChannelRequest(peer)))
+        except errors.FloodWaitError as e:
+            raise _flood(e)
+        except errors.RPCError as e:
+            raise UserError(f"Telegram не дал подписаться: {e}")
+        self._dialogs_cache = (0.0, self._dialogs_cache[1])
+        await self.dialogs(force=True)
 
     async def send_scheduled(self, chat_id: str, text: str, when: float) -> dict:
         """Отложенное сообщение — его отправит сам Telegram в нужное время (даже если компьютер выключен)."""
@@ -910,8 +1036,6 @@ class TG:
 
     async def _event_msg(self, event) -> tuple[dict, dict] | None:
         """(сведения о чате, сообщение) из события Telegram — или None, если чат Двойнику не интересен."""
-        if event.is_channel and not event.is_group:
-            return None
         if event.chat_id == SERVICE_CHAT:
             return None
         m = event.message
@@ -923,7 +1047,7 @@ class TG:
             chat = await event.get_chat()
             if chat is None or getattr(chat, "bot", False) or getattr(chat, "is_self", False):
                 return None
-            info = {"name": _name(chat) or "Без имени", "kind": "private" if event.is_private else "group",
+            info = {"name": _name(chat) or "Без имени", "kind": _event_kind(event),
                     "entity": await event.get_input_chat()}
             self._chats[chat_id] = info
         who = ""
@@ -1114,8 +1238,6 @@ class TG:
 
     async def _on_new(self, event) -> None:
         try:
-            if event.is_channel and not event.is_group:
-                return
             if event.chat_id == SERVICE_CHAT:
                 return
             m = event.message
@@ -1127,7 +1249,7 @@ class TG:
                 chat = await event.get_chat()
                 if chat is None or getattr(chat, "bot", False) or getattr(chat, "is_self", False):
                     return
-                info = {"name": _name(chat) or "Без имени", "kind": "private" if event.is_private else "group",
+                info = {"name": _name(chat) or "Без имени", "kind": _event_kind(event),
                         "entity": await event.get_input_chat()}
                 self._chats[chat_id] = info
             who, mentioned, reply_to_me = "", False, False

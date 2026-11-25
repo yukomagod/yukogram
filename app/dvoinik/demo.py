@@ -138,6 +138,20 @@ def _seed() -> dict:
             (400, a, "мне сегодня наконец ответили с новой работы, взяли!!"), (395, mx, "красава"),
             (390, "я", "поздравляю!)"),
         ]),
+        "-1001000000001": {**_chat("Новости Двойника", "channel", [
+            (3 * D, "Новости Двойника", "Двойник 1.24: каналы, профили и глобальный поиск"),
+            (2 * D, "Новости Двойника", "Совет дня: нажми на фото человека в заголовке чата — откроется его профиль"),
+            (600, "Новости Двойника", "Листай переписку вверх — старые сообщения подгружаются сами"),
+        ]), "can_post": False},
+        # открытые чаты, на которые ты не подписан, — находятся только поиском
+        "-1001000000002": {**_chat("Открытая группа про доту", "group", [
+            (2 * D, "Гость", "кто играет сегодня?"), (2 * D - 5, "Ещё гость", "я, после 10"),
+            (300, "Гость", "го в лобби"),
+        ]), "hidden": True, "username": "dota_open"},
+        "-1001000000003": {**_chat("Публичный канал о кино", "channel", [
+            (4 * D, "Публичный канал о кино", "Топ-5 фильмов недели"), (D, "Публичный канал о кино", "Новый трейлер вышел"),
+        ]), "hidden": True, "username": "kino_public", "can_post": False},
+        "888": {**_chat("Кира Публичная", "private", []), "hidden": True, "username": "kira_public"},
     }
 
 
@@ -165,7 +179,41 @@ class DemoTG:
 
     def chat_info(self, cid: str) -> dict:
         c = self._chats.get(str(cid))
-        return {"name": c["name"], "kind": c["kind"]} if c else {"name": str(cid), "kind": "private"}
+        if not c:
+            return {"name": str(cid), "kind": "private"}
+        return {"name": c["name"], "kind": c["kind"], "can_post": c.get("can_post", True),
+                "joined": not c.get("hidden"), "username": c.get("username", "")}
+
+    async def search_global(self, q: str, limit: int = 20) -> list[dict]:
+        q = q.strip().lstrip("@").lower()
+        if len(q) < 2:
+            return []
+        out = []
+        for cid, c in self._chats.items():
+            if q in c["name"].lower() or q in c.get("username", "").lower():
+                out.append({"id": cid, "name": c["name"], "kind": c["kind"], "username": c.get("username", ""),
+                            "joined": not c.get("hidden"), "members": 1200 if c["kind"] != "private" else None,
+                            "verified": False, "bot": False})
+        return out[:limit]
+
+    async def profile(self, pid: str) -> dict:
+        c = self._chats.get(str(pid))
+        if not c:
+            from .config import UserError
+            raise UserError("Не нашёл такой профиль")
+        base = {"id": str(pid), "name": c["name"], "username": c.get("username", ""), "verified": False,
+                "joined": not c.get("hidden"), "kind": c["kind"]}
+        if c["kind"] == "private":
+            base.update(bio="Демо-профиль: тут было бы «о себе»", phone="", status="был(а) недавно",
+                        premium=False, bot=False, common=1, contact=not c.get("hidden"))
+        else:
+            base.update(bio="Демо: описание группы или канала", members=1200, online=37)
+        return base
+
+    async def join(self, cid: str) -> None:
+        c = self._chats.get(str(cid))
+        if c:
+            c["hidden"] = False
 
     async def start(self) -> None:
         self.state = "ready"
@@ -190,6 +238,8 @@ class DemoTG:
     async def dialogs(self, force: bool = False) -> list[dict]:
         out = []
         for cid, c in self._chats.items():
+            if c.get("hidden") or not c["msgs"]:
+                continue
             last = c["msgs"][-1]
             from .style import msg_text
             unread = 0
@@ -198,12 +248,21 @@ class DemoTG:
                     break
                 unread += 1
             out.append({"id": cid, "name": c["name"], "kind": c["kind"], "unread": unread,
-                        "last": msg_text(last), "last_out": last["out"], "t": last["t"]})
+                        "last": msg_text(last), "last_out": last["out"], "t": last["t"],
+                        "can_post": c.get("can_post", True), "username": c.get("username", "")})
         out.sort(key=lambda x: -x["t"])
         return out
 
-    async def history(self, cid: str, limit: int = 30) -> list[dict]:
-        return [dict(m) for m in self._chats[str(cid)]["msgs"][-limit:]]
+    async def history(self, cid: str, limit: int = 30, offset_id: int = 0, add_offset: int = 0,
+                      search: str = "") -> list[dict]:
+        msgs = sorted(self._chats[str(cid)]["msgs"], key=lambda m: m["id"])
+        if search:
+            msgs = [m for m in msgs if search.lower() in (m.get("text") or "").lower()]
+        if offset_id:  # как в Telegram: старше offset_id, а add_offset < 0 — ещё и столько новее
+            older = [m for m in msgs if m["id"] < offset_id]
+            newer = [m for m in msgs if m["id"] >= offset_id][:max(0, -add_offset)]
+            msgs = older[-max(0, limit - len(newer)):] + newer if limit > len(newer) else newer
+        return [dict(m) for m in msgs[-limit:]]
 
     async def kill_session(self) -> None:
         """Демо: Telegram «отозвал» вход — как настоящий TG при AuthKeyUnregistered."""

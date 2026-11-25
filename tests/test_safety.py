@@ -246,6 +246,66 @@ class AutoReplySafety(EngineCase):
         self.assertEqual(self.engine.live[cid]["job"]["chat_id"], cid)
 
 
+class ChannelsSearchProfiles(EngineCase):
+    """Каналы, глобальный поиск открытых чатов, профили, история и поиск внутри чата."""
+
+    CHANNEL = "-1001000000001"
+
+    async def test_channel_is_listed_read_only_and_never_answered(self) -> None:
+        chats = {c["id"]: c for c in await self.engine.chats_list()}
+        self.assertEqual(chats[self.CHANNEL]["kind"], "channel")
+        self.assertFalse(chats[self.CHANNEL]["can_post"])
+        self.assertNotIn("-1001000000002", chats)  # открытая группа, где тебя нет, — только в поиске
+        with self.assertRaises(config.UserError):
+            self.engine.chat_config(self.CHANNEL, {"mode": "auto"})
+        view = await self.engine.chat_view(self.CHANNEL)
+        self.assertEqual((view["chat"]["kind"], view["chat"]["can_post"]), ("channel", False))
+
+    async def test_channel_post_shows_but_does_not_trigger_dvoinik(self) -> None:
+        self.engine.settings.update({"msg_notify": "all"})
+        self.drain()
+        await self.engine._on_message({"chat_id": self.CHANNEL, "name": "Новости Двойника", "kind": "channel"},
+                                      {"id": 77, "out": False, "t": int(time.time()), "who": "Новости Двойника",
+                                       "text": "пост"})
+        events = self.drain()
+        self.assertTrue(any(e["type"] == "message" for e in events))
+        self.assertFalse([e for e in events if e["type"] == "notify"])  # каналы — только ★ или ключевые слова
+        self.assertEqual(self.fake.calls, 0)
+
+    async def test_global_search_open_read_and_join(self) -> None:
+        found = await self.engine.search_global("дот")
+        self.assertEqual([(x["id"], x["joined"]) for x in found], [("-1001000000002", False)])
+        view = await self.engine.chat_view("-1001000000002")  # читать можно и без вступления
+        self.assertFalse(view["chat"]["joined"])
+        self.assertEqual(len(view["messages"]), 3)
+        with self.assertRaises(config.UserError):
+            self.engine.chat_config("-1001000000002", {"mode": "suggest"})
+        await self.engine.join("-1001000000002")
+        self.assertIn("-1001000000002", [c["id"] for c in await self.engine.chats_list()])
+
+    async def test_profiles(self) -> None:
+        p = await self.engine.profile("888")
+        self.assertEqual((p["kind"], p["username"], p["id"]), ("private", "kira_public", "888"))
+        g = await self.engine.profile(self.CHANNEL)
+        self.assertEqual(g["kind"], "channel")
+        self.assertTrue(g["members"])
+
+    async def test_history_older_around_and_search(self) -> None:
+        view = await self.engine.chat_view(self.CHAT)
+        ids = [m["id"] for m in view["messages"]]
+        first = min(ids)
+        older = await self.engine.chat_older(self.CHAT, first)
+        self.assertEqual(older["messages"], [])  # раньше первого — ничего
+        self.assertFalse(older["more"])
+        mid = sorted(ids)[len(ids) // 2]
+        around = await self.engine.chat_around(self.CHAT, mid)
+        self.assertIn(mid, [m["id"] for m in around["messages"]])
+        found = await self.engine.chat_search(self.CHAT, "доту")
+        self.assertTrue(found["items"])
+        self.assertTrue(all("доту" in m["text"] for m in found["items"]))
+        self.assertEqual((await self.engine.chat_search(self.CHAT, "я"))["items"], [])  # одна буква — не ищем
+
+
 class KeepAwake(EngineCase):
     """Пока есть чаты с «Авто», компьютер не засыпает (просьба к Windows), без них — как обычно."""
 

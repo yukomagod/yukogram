@@ -382,6 +382,32 @@ def create_app(engine: Engine, port: int) -> Starlette:
     async def chat_summary(request, body):
         return {"text": await engine.summary(cid(request))}
 
+    async def tg_search(request, body):
+        return {"items": await engine.search_global(request.query_params.get("q") or "")}
+
+    async def profile_get(request, body):
+        return await engine.profile(request.path_params["pid"])
+
+    async def chat_join(request, body):
+        return await engine.join(cid(request))
+
+    async def chat_older(request, body):
+        try:
+            before = int(request.query_params.get("before") or 0)
+        except ValueError:
+            raise UserError("Неверный запрос")
+        return await engine.chat_older(cid(request), before)
+
+    async def chat_around(request, body):
+        try:
+            mid = int(request.query_params.get("id") or 0)
+        except ValueError:
+            raise UserError("Неверный запрос")
+        return await engine.chat_around(cid(request), mid)
+
+    async def chat_search(request, body):
+        return await engine.chat_search(cid(request), request.query_params.get("q") or "")
+
     async def chat_schedule(request, body):
         try:
             at = float(body.get("at"))
@@ -536,6 +562,12 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/chats/{cid}/remind", chat_remind, P),
         r("/api/promises", promises_list),
         r("/api/chats/{cid}/schedule", chat_schedule, P),
+        r("/api/tg/search", tg_search),
+        r("/api/profile/{pid}", profile_get),
+        r("/api/chats/{cid}/join", chat_join, P),
+        r("/api/chats/{cid}/older", chat_older),
+        r("/api/chats/{cid}/around", chat_around),
+        r("/api/chats/{cid}/search", chat_search),
         r("/api/chats/{cid}/scheduled", chat_scheduled),
         r("/api/chats/{cid}/scheduled/cancel", chat_scheduled_cancel, P),
         r("/api/stats", stats_list),
