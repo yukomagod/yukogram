@@ -4,12 +4,17 @@
 """
 from __future__ import annotations
 
+import os
+import shutil
 import struct
+import tempfile
 import unittest
+from pathlib import Path
 
 import test_safety as T  # noqa: F401 — пути к app/ и временная папка данных, до импорта yukogram
 
-from yukogram import voice  # noqa: E402
+from yukogram import outbox, voice  # noqa: E402
+from yukogram.config import UserError  # noqa: E402
 
 
 def _ebml(id_: int, payload: bytes, unknown: bool = False) -> bytes:
@@ -115,3 +120,68 @@ class VoiceRemux(unittest.TestCase):
         self.assertTrue(all(0 <= b <= 31 for b in w))
         self.assertEqual(voice.waveform([]), bytes(100))
         self.assertEqual(voice.waveform([0.2] * 3, n=100).count(31), 100)  # тихая запись — нормируется на свой максимум
+
+
+class Outbox(unittest.IsolatedAsyncioTestCase):
+    def test_safe_name(self):
+        self.assertEqual(outbox.safe_name("..\\..\\evil.exe"), "evil.exe")
+        self.assertEqual(outbox.safe_name("a/b/c.txt"), "c.txt")
+        self.assertEqual(outbox.safe_name(""), "файл")
+        self.assertEqual(outbox.safe_name("CON"), "CON_")
+        self.assertEqual(outbox.safe_name("x\x00y\n.pdf"), "xy.pdf")
+        long = outbox.safe_name("я" * 300 + ".pdf")
+        self.assertTrue(long.endswith(".pdf") and len(long) <= 200)
+
+    def test_kind_of(self):
+        k = outbox.kind_of
+        self.assertEqual(k("image/jpeg", "a.jpg", 1000, True), "photo")
+        self.assertEqual(k("image/jpeg", "a.jpg", 1000, False), "file")
+        self.assertEqual(k("image/png", "a.png", outbox.PHOTO_MAX + 1, True), "file")
+        self.assertEqual(k("image/gif", "a.gif", 1000, True), "file")
+        self.assertEqual(k("image/heic", "a.heic", 1000, True), "file")
+        self.assertEqual(k("video/mp4", "a.mp4", 10**8, True), "video")
+        self.assertEqual(k("video/mp4", "a.mp4", 10**8, False), "file")
+        self.assertEqual(k("audio/mpeg", "a.mp3", 10**6, False), "audio")
+        self.assertEqual(k("", "x.mp4", 10, True), "video")          # тип по расширению, если окно не сказало
+        self.assertEqual(k("application/pdf", "a.pdf", 10, True), "file")
+
+    def test_plan_groups(self):
+        items = [{"kind": x, "n": i} for i, x in enumerate("ppfvpaff")]
+        groups = outbox.plan_groups(items, True)
+        self.assertEqual([[x["n"] for x in g] for g in groups], [[0, 1, 3, 4], [2, 6, 7], [5]])
+        eleven = [{"kind": "photo", "n": i} for i in range(11)]
+        self.assertEqual([len(g) for g in outbox.plan_groups(eleven, True)], [10, 1])
+        self.assertEqual([len(g) for g in outbox.plan_groups(eleven[:10], True)], [10])
+        self.assertEqual(outbox.caption_limit(False), 1024)
+        self.assertEqual(outbox.caption_limit(True), 4096)
+
+    async def test_uploads_store(self):
+        d = tempfile.mkdtemp(prefix="yk-up-")
+        self.addCleanup(shutil.rmtree, d, True)
+        up = outbox.Uploads(Path(d))
+
+        async def chunks(*parts):
+            for p in parts:
+                yield p
+        r = await up.save(chunks(b"ab", b"cd"), "..\\x.txt", "text/plain", 100)
+        self.assertEqual((r["name"], r["size"]), ("x.txt", 4))
+        got = up.get(r["id"])
+        self.assertEqual(Path(got["path"]).read_bytes(), b"abcd")
+        self.assertEqual(Path(got["path"]).parent, up.folder)
+        with self.assertRaises(UserError):
+            await up.save(chunks(b"x" * 60, b"x" * 60), "big.bin", "", 100)
+        with self.assertRaises(UserError):
+            await up.save(chunks(), "empty.bin", "", 100)
+
+        async def broken():
+            yield b"half"
+            raise ConnectionError("окно закрыли")
+        with self.assertRaises(ConnectionError):
+            await up.save(broken(), "cut.bin", "", 100)
+        self.assertEqual(sorted(p.name for p in up.folder.iterdir() if p.suffix == ".bin"), [r["id"] + ".bin"])
+        up.drop(r["id"])
+        self.assertIsNone(up.get(r["id"]))
+        v = up.add_bytes(b"OggS...", "voice.ogg", "audio/ogg")
+        os.utime(up.get(v["id"])["path"], (1, 1))
+        self.assertEqual(up.sweep(), 1)
+        self.assertIsNone(up.get("../../etc"))
