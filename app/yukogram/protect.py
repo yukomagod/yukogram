@@ -48,6 +48,7 @@ class Protect:
         self._devices: dict = {str(k): v for k, v in part("devices", dict).items() if isinstance(v, dict)}
         ai = part("ai", dict)
         self._ai = {"day": str(ai.get("day", "")), "n": _int(ai.get("n")), "g": _int(ai.get("g"))}
+        self._baseline = raw.get("baseline") is True  # нынешние устройства уже запомнены (полная сверка прошла)
         self._dirty = False
         self._timer: threading.Timer | None = None
         self._lock = threading.RLock()  # данные
@@ -90,7 +91,7 @@ class Protect:
                         self._marks.pop(k, None)
                 del self._alerts[:-self.ALERTS]
                 text = json.dumps({"marks": self._marks, "alerts": self._alerts, "devices": self._devices,
-                                   "ai": self._ai}, ensure_ascii=False, indent=1)
+                                   "ai": self._ai, "baseline": self._baseline}, ensure_ascii=False, indent=1)
             except Exception as e:  # noqa: BLE001
                 self._dirty = True
                 log.warning("Защита: итоги проверок не собрались для записи (%s)", type(e).__name__)
@@ -167,6 +168,32 @@ class Protect:
                 self._devices[h]["info"] = dict(info)
                 self.save()
         return new
+
+    def baselined(self) -> bool:
+        with self._lock:
+            return self._baseline
+
+    def set_baseline(self) -> None:
+        with self._lock:
+            if not self._baseline:
+                self._baseline = True
+                self.save()
+
+    def flag_device(self, h, name: str) -> bool:
+        """Ставит отметку на устройстве (например, «о нём уже тревожили»). True — поставлена только что."""
+        with self._lock:
+            d = self._devices.get(str(h))
+            if d is None:
+                d = self._devices[str(h)] = {"first_seen": int(time.time()), "trusted": False, "info": {}}
+            if d.get(name):
+                return False
+            d[name] = True
+            self.save()
+            return True
+
+    def device_flag(self, h, name: str) -> bool:
+        with self._lock:
+            return bool((self._devices.get(str(h)) or {}).get(name))
 
     def trust(self, h, yes: bool = True) -> None:
         with self._lock:

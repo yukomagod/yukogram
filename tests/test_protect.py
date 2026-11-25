@@ -1292,6 +1292,10 @@ class ProtectInChats(T.EngineCase):
         self.assertEqual(self.fake.scam_users, [])
 
 
+def tg_fresh_text() -> str:
+    return "Telegram разрешит выкидывать устройства через сутки после входа Yukogram"
+
+
 class AccountProtection(T.EngineCase):
     """Защита аккаунта: новые входы, устройства, код входа (DemoTG: свой Windows, iPhone и «висящий» Android)."""
 
@@ -1505,7 +1509,8 @@ class AccountProtection(T.EngineCase):
             if f.is_file() and f.suffix in (".json", ".txt", ".log", ".jsonl"):
                 seen += 1
                 self.assertNotIn("12345", f.read_text(encoding="utf-8", errors="ignore"), f.name)
-        self.assertTrue((T.DATA / "protect.json").exists() or seen >= 0)
+        self.assertTrue((T.DATA / "protect.json").exists(), "итоги на диске есть — и кода в них нет")
+        self.assertGreater(seen, 0)
 
     async def test_login_code_empty(self) -> None:
         async def none():
@@ -1518,6 +1523,261 @@ class AccountProtection(T.EngineCase):
     async def test_overview(self) -> None:
         o = await self.engine.protect_overview()
         self.assertTrue(set(o) >= {"alerts", "devices", "password", "alone_if_kick_others", "ai_today"})
+
+    # ---- раунд исправлений 1 ----
+
+    def test_fresh_reset_is_not_a_dead_session(self) -> None:
+        from telethon import errors
+        self.assertFalse(tg.auth_dead(errors.FreshResetAuthorisationForbiddenError(None)))
+        self.assertFalse(tg.auth_dead(errors.FreshChangePhoneForbiddenError(None)))
+        self.assertFalse(tg.auth_dead(errors.PhonePasswordFloodError(None)))
+        self.assertTrue(tg.auth_dead(errors.AuthKeyDuplicatedError(request=None)))
+        self.assertTrue(tg.auth_dead(errors.AuthKeyUnregisteredError(request=None)))
+        self.assertTrue(tg.auth_dead(errors.AuthKeyNotFound()))
+
+    async def test_real_fresh_error_class_maps_to_text(self) -> None:
+        from telethon import errors
+
+        async def boom(h):
+            raise errors.FreshResetAuthorisationForbiddenError(None)
+        self.engine.tg.reset_authorization = boom
+        with self.assertRaises(T.config.UserError) as e:
+            await self.engine.device_kick("3")
+        self.assertEqual(str(e.exception),
+                         "Telegram разрешит выкидывать устройства через сутки после входа Yukogram")
+
+    async def test_on_auth_uses_details_from_list_and_no_ip(self) -> None:
+        await self.engine._check_devices()
+        self.drain()
+        self.add_device("6", device="Pixel 9", app="Telegram Android 11", country="Франция", region="Париж")
+        await self.engine.tg.on_auth({"hash": "6"})  # подтверждённый вход: в событии одни hash
+        a = self.kinds("device")
+        self.assertEqual(len(a), 1)
+        self.assertIn("Pixel 9, Telegram Android 11, Франция, Париж", a[0]["text"])
+        await self.engine._check_devices()
+        self.assertEqual(len(self.kinds("device")), 1)
+
+    async def test_on_auth_fallback_strips_ip(self) -> None:
+        await self.engine._check_devices()
+        self.drain()
+        await self.engine.tg.on_auth({"hash": "77", "unconfirmed": True, "date": int(time.time()),
+                                      "device": "Mac", "location": "USA, NY (IP=1.2.3.4)"})
+        a = self.kinds("device")
+        self.assertEqual(len(a), 1)
+        blob = json.dumps([a, self.notified()], ensure_ascii=False)
+        self.assertNotIn("1.2.3.4", blob)
+        self.assertNotIn("IP", blob)
+        self.assertIn("USA, NY", blob)
+
+    async def test_trust_before_first_check_keeps_baseline(self) -> None:
+        self.engine.device_trust("2", True)  # «Это я» до первой сверки
+        await self.engine._check_devices()
+        self.assertEqual(self.kinds("device"), [], "прежние сеансы — по-прежнему без тревог")
+        self.assertTrue(self.engine.protect.baselined())
+
+    async def test_failed_first_pass_does_not_set_baseline(self) -> None:
+        real = self.engine.tg.authorizations
+
+        async def down():
+            raise RuntimeError("сеть")
+        self.engine.tg.authorizations = down
+        await self.engine.tg.on_auth({"hash": "5", "unconfirmed": True, "date": int(time.time()),
+                                      "device": "Samsung", "location": "Берлин"})
+        self.assertFalse(self.engine.protect.baselined())
+        self.assertEqual(len(self.kinds("device")), 1, "по событию — тревога об этом входе")
+        self.engine.tg.authorizations = real
+        self.add_device("5", device="Samsung")
+        await self.engine._check_devices()
+        self.assertEqual(len(self.kinds("device")), 1, "прежние сеансы без тревог, этот — не дважды")
+        self.assertTrue(self.engine.protect.baselined())
+        self.engine.protect.flush()
+        self.assertTrue(protect.Protect(self.engine.protect.path).baselined())
+
+    async def test_urgent_notifies_survive_quiet_hours(self) -> None:
+        self.engine._quiet_now = lambda now=None: True
+        await self.engine._check_devices()  # висящий вход
+        self.add_device("8")
+        await self.engine._check_devices()
+        await self.engine.tg.on_service("code")
+        got = self.notified()
+        self.assertEqual(sorted(n["level"] for n in got), ["error", "warn", "warn"])
+        self.assertTrue(all(n.get("important") for n in got))
+
+    async def test_kick_others_fresh_reset_explains(self) -> None:
+        from telethon import errors
+
+        async def boom(h):
+            raise errors.FreshResetAuthorisationForbiddenError(None)
+        self.engine.tg.reset_authorization = boom
+        with self.assertRaises(T.config.UserError) as e:
+            await self.engine.device_kick_others()
+        self.assertEqual(str(e.exception), tg_fresh_text())
+        # часть выкинули, потом упёрлись в «свежий» вход — текст в reason
+        real = type(self.engine.tg).reset_authorization.__get__(self.engine.tg)
+        n = []
+
+        async def half(h):
+            n.append(h)
+            if len(n) == 2:
+                raise errors.FreshResetAuthorisationForbiddenError(None)
+            await real(h)
+        self.engine.tg.reset_authorization = half
+        self.add_device("4")
+        res = await self.engine.device_kick_others()
+        self.assertEqual((res["kicked"], res["failed"], res["alone"]), (1, 2, False))
+        self.assertEqual(res["reason"], tg_fresh_text())
+
+    async def test_list_errors_become_user_errors(self) -> None:
+        async def down():
+            raise RuntimeError("сеть")
+        self.engine.tg.authorizations = down
+        for call in (self.engine.device_kick_others, self.engine.devices):
+            with self.assertRaises(T.config.UserError):
+                await call()
+        o = await self.engine.protect_overview()
+        self.assertTrue(o["devices_error"])
+
+    async def test_kick_others_does_not_requery_after_kicks(self) -> None:
+        calls = []
+        real = self.engine.tg.authorizations
+
+        async def counting():
+            calls.append(1)
+            return await real()
+        self.engine.tg.authorizations = counting
+        await self.engine.device_kick_others()
+        self.assertEqual(len(calls), 1)
+
+    async def test_garbled_weak_answer_shows_no_plate(self) -> None:
+        self.fake.verdict = "мусор без json"  # type: ignore[assignment]
+        ctx = {"contact": False, "first": False, "trust": 0, "flagged": False, "tg_scam": False}
+        r = {"level": "weak", "kinds": [], "reasons": ["слабый признак"], "rules": ["scam:weak"]}
+        job = {"text": "привет", "links": [], "ctx": ctx, "r": r, "kind": "group", "name": "Группа", "who": "",
+               "filtered": False}
+        self.engine.settings.update({"protect_scam_ai": True})
+        mark = await self.engine._scam_ai(self.CHAT, 31, job)
+        self.assertTrue(mark.get("garbled"))
+        self.assertEqual((mark["ai"], mark["show"]), ("", ""), "Claude не ответил внятно — как будто не спрашивали")
+
+    async def test_pending_flag_lives_on_device_not_in_alert_log(self) -> None:
+        await self.engine._check_devices()
+        self.assertTrue(self.engine.protect.device_flag("3", "pending_alerted"))
+        self.engine.protect._alerts.clear()  # журнал ограничен и «забывает» — флаг на устройстве остаётся
+        self.drain()
+        await self.engine._check_devices()
+        self.assertEqual(self.engine.protect.alerts(10), [])
+        self.assertEqual(self.notified(), [])
+
+    async def test_password_check_failure_is_flagged(self) -> None:
+        d = await self.engine.devices()
+        self.assertFalse(d["password_error"])
+
+        async def broken():
+            raise RuntimeError("нет")
+        self.engine.tg.password_enabled = broken
+        d = await self.engine.devices()
+        self.assertTrue(d["password_error"])
+        self.assertFalse(d["password"])
+
+    async def test_hanging_device_list_is_bounded(self) -> None:
+        from yukogram import engine as eng
+
+        async def hang():
+            await asyncio.sleep(30)
+        self.engine.tg.authorizations = hang
+        old, eng.DEVICES_CALL_WAIT = eng.DEVICES_CALL_WAIT, 0.05
+        try:
+            await asyncio.wait_for(self.engine._devices_round(), 3)
+            self.assertFalse(self.engine._devices_lock.locked(), "замок сверки освобождён")
+            with self.assertRaises(T.config.UserError):
+                await self.engine.devices()
+        finally:
+            eng.DEVICES_CALL_WAIT = old
+
+    async def test_pending_device_that_gets_in_raises_urgent_alert(self) -> None:
+        await self.engine._check_devices()
+        self.drain()
+        a3 = next(a for a in self.engine.tg._auths if a["hash"] == "3")
+        a3.update(pending=False, unconfirmed=False)
+        await self.engine._check_devices()
+        await self.engine._check_devices()
+        got = self.kinds("intruder")
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["text"], "Чужое устройство вошло в аккаунт: Android, Нидерланды. "
+                                         "Выкинь его и смени облачный пароль")
+        n = self.notified()
+        self.assertEqual([(x["level"], bool(x.get("important"))) for x in n], [("error", True)])
+
+    async def test_trusted_pending_device_does_not_raise_intruder_alert(self) -> None:
+        await self.engine._check_devices()
+        self.engine.device_trust("3", True)
+        next(a for a in self.engine.tg._auths if a["hash"] == "3").update(pending=False)
+        await self.engine._check_devices()
+        self.assertEqual(self.kinds("intruder"), [])
+
+    async def test_nested_redirect_link_keeps_no_query(self) -> None:
+        found = [{"url": "https://evil.example/login",
+                  "verdict": {"level": "danger", "host": "evil.example",
+                              "why": "ведёт на https://evil.example/login?token=SECRET&next=https://bank.example/"
+                                     "home?x=1 — подделка. Это он?"}}]
+        self.engine._link_alerts(self.CHAT, 2, "Макс", found)
+        blob = json.dumps(self.kinds("link"), ensure_ascii=False)
+        for bad in ("SECRET", "token", "next=", "x=1", "bank.example"):
+            self.assertNotIn(bad, blob)
+        self.assertIn("Это он?", blob)
+
+    async def test_routes_smoke(self) -> None:
+        """Маршруты /api/protect/* через ASGI (TestClient без httpx не работает): токен и Host проверяются."""
+        from yukogram import server
+        app = server.create_app(self.engine, 8765)
+        host = {"host": "127.0.0.1:8765"}
+
+        async def call(method, path, body=None, headers=None, token=None):
+            hdr = {**host, **(headers or {})}
+            if token:
+                hdr["x-token"] = token
+            raw = json.dumps(body).encode() if body is not None else b""
+            if body is not None:
+                hdr["content-type"] = "application/json"
+            scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
+                     "path": path, "raw_path": path.encode(), "query_string": b"", "scheme": "http",
+                     "headers": [(k.encode(), v.encode()) for k, v in hdr.items()],
+                     "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 8765), "root_path": ""}
+            sent, out = [False], []
+
+            async def receive():
+                if not sent[0]:
+                    sent[0] = True
+                    return {"type": "http.request", "body": raw, "more_body": False}
+                await asyncio.sleep(30)
+
+            async def send(msg):
+                out.append(msg)
+            await app(scope, receive, send)
+            status = next(m["status"] for m in out if m["type"] == "http.response.start")
+            data = b"".join(m.get("body", b"") for m in out if m["type"] == "http.response.body")
+            return status, data
+        import re as _re
+        st, page = await call("GET", "/")
+        token = _re.search(rb'DV_TOKEN = "([^"]+)"', page).group(1).decode()
+        st, _ = await call("GET", "/api/protect")
+        self.assertEqual(st, 403, "без токена — нельзя")
+        st, data = await call("GET", "/api/protect", token=token)
+        self.assertEqual(st, 200)
+        got = json.loads(data)
+        self.assertEqual({d["hash"] for d in got["devices"]}, {"1", "2", "3"})
+        self.assertIn("alerts", got)
+        st, data = await call("POST", "/api/protect/trust", {"hash": "2", "yes": True}, token=token)
+        self.assertEqual(st, 200)
+        self.assertTrue(self.engine.protect.devices()["2"]["trusted"])
+        st, data = await call("POST", "/api/protect/code", {}, token=token)
+        self.assertEqual((st, json.loads(data)["code"]), (200, "12345"))
+        st, data = await call("POST", "/api/protect/kick", {"hash": "bad"}, token=token)
+        self.assertEqual(st, 400)
+        st, data = await call("POST", "/api/protect/kick", {"hash": "3"}, token=token)
+        self.assertEqual(st, 200)
+        st, data = await call("POST", "/api/protect/kick-others", {}, token=token)
+        self.assertEqual((st, json.loads(data)), (200, {"kicked": 0, "failed": 0, "alone": False}))
 
     # ---- правки по итогам проверки задачи 4 ----
 

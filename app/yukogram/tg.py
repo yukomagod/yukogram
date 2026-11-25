@@ -343,9 +343,13 @@ def auth_dead(e) -> bool:
     from telethon import errors
     if isinstance(e, errors.SessionPasswordNeededError):  # это шаг входа, а не потерянный вход
         return False
-    kinds = tuple(k for k in (getattr(errors, "UnauthorizedError", None), getattr(errors, "AuthKeyError", None),
+    # Мёртвый вход — это 401 (UnauthorizedError) и «ключ занят двумя клиентами». Остальные потомки AuthKeyError
+    # (FRESH_RESET_AUTHORISATION_FORBIDDEN, FRESH_CHANGE_*_FORBIDDEN, PHONE_PASSWORD_FLOOD…) — просто отказы.
+    kinds = tuple(k for k in (getattr(errors, "UnauthorizedError", None), getattr(errors, "AuthKeyDuplicatedError", None),
                               getattr(errors, "AuthKeyNotFound", None)) if k)
     if kinds and isinstance(e, kinds):
+        return True
+    if type(e) is getattr(errors, "AuthKeyError", None):  # без уточнения кода
         return True
     buf = getattr(errors, "InvalidBufferError", None)
     return bool(buf and isinstance(e, buf) and getattr(e, "code", None) == 404)
