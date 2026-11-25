@@ -1362,3 +1362,15 @@ body.fc-dragging::after { content: "Отпусти — проверю файл �
 .sec .actions .btn { display: inline-flex; align-items: center; gap: 7px; }
 .sec .actions .btn > svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7;
   stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---------------------------------------------------------------- удалённые по чатам (2.2.1) */
+.arch-chat { display: grid; gap: 8px; padding: 12px; margin-top: 10px; }
+.arch-chat .arch-title { font-weight: 600; }
+.arch-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.arch-row > span { font-size: 14px; }
+.arch-chat .linkbtn.danger { justify-self: start; margin-top: 2px; }
+.arch-list { display: grid; gap: 4px; }
+.arch-li { display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-radius: 10px; }
+.arch-li .fmeta { flex: 1; min-width: 0; }
+.arch-li:hover { background: color-mix(in srgb, var(--double) 6%, transparent); }
+.arch-row.off { opacity: .55; }

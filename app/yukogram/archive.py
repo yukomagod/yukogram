@@ -238,6 +238,32 @@ class Archive:
             except OSError:
                 pass
 
+    def known_edits(self, chat: str, ids: list) -> dict[int, dict]:
+        """Правки уже сохранённых сообщений — только чтение (для чата, где сохранять выключили)."""
+        ids = [int(i) for i in ids or [] if i]
+        out: dict[int, dict] = {}
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            with self._lock:
+                rows = self._query(f"SELECT id, edits FROM msgs WHERE chat=? AND edits!='' AND id IN "
+                                   f"({','.join('?' * len(chunk))})", [str(chat), *chunk])
+            for mid, raw in rows:
+                if _edits(raw):
+                    out[int(mid)] = {"edits": _edits(raw)}
+        return out
+
+    def clear_chat(self, chat: str) -> int:
+        """Стереть всё сохранённое из одного чата (и его фото). Возвращает, сколько сообщений стёрто."""
+        with self._lock:
+            photos = [r[0] for r in self._query("SELECT photo FROM msgs WHERE chat=? AND photo!=''", [str(chat)])]
+            n = self.db.execute("DELETE FROM msgs WHERE chat=?", (str(chat),)).rowcount
+        for name in photos:
+            try:
+                (self.media_dir / name).unlink()
+            except OSError:
+                pass
+        return n
+
     def prune(self, days: int) -> int:
         """Обычные сообщения старше days дней — удаляются (они есть в Telegram). Удалённые и изменённые
         остаются."""

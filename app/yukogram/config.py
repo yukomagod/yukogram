@@ -172,6 +172,7 @@ DEFAULTS: dict = {
     "theme": "system",          # system | light | dark
     # Своя копия переписки: удалённые и изменённые сообщения
     "archive_on": True,         # сохранять сообщения, чтобы видеть удалённые и как было до правки
+    "archive_mode": "all",      # all — во всех чатах (кроме выключенных в самом чате) | only — только в выбранных
     "archive_photos": True,     # сохранять фото из личек (и исчезающие)
     "archive_days": 90,         # сколько дней хранить обычные сообщения (удалённые и изменённые — всегда)
     "notify_deleted": False,    # уведомлять, когда кто-то удалил сообщение
@@ -265,6 +266,7 @@ CHOICES = {
     "ui_enter": ("suggest", "send"),
     "ui_motion": ("full", "light", "off"),
     "filecheck_where": ("private", "groups", "all"),
+    "archive_mode": ("all", "only"),
     "msg_notify": ("off", "smart", "all"),
     "keep_awake": ("auto", "always", "off"),
 }
@@ -520,8 +522,12 @@ class Chats:
     def reload(self) -> None:
         self.__init__()
 
+    # Удалённые и правки в этом чате: "" — как везде (по общему правилу), "on" — да, "off" — нет
+    ARCHIVE_KEYS = ("keep_deleted", "keep_photos", "notify_deleted")
+
     def get(self, chat_id: str) -> dict:
-        base = {"mode": "off", "tone": "me", "note": "", "name": "", "star": False}
+        base = {"mode": "off", "tone": "me", "note": "", "name": "", "star": False, "keep_deleted": "",
+                "keep_photos": "", "notify_deleted": ""}
         return {**base, **self.data.get(str(chat_id), {})}
 
     def set(self, chat_id: str, **changes) -> dict:
@@ -533,6 +539,12 @@ class Chats:
                 cur[k] = str(changes[k])[:1000]
         if changes.get("star") is not None:
             cur["star"] = bool(changes["star"]) and str(changes["star"]).lower() not in ("0", "false", "")
+        for k in self.ARCHIVE_KEYS:
+            if changes.get(k) is not None:
+                v = str(changes[k])
+                if v not in ("", "on", "off"):
+                    raise UserError("Непонятное значение — нужно «как везде», «да» или «нет»")
+                cur[k] = v
         self.data[str(chat_id)] = cur
         save_json(self.file, self.data)
         return cur
