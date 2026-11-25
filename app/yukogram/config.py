@@ -196,6 +196,8 @@ DEFAULTS: dict = {
     "filecheck_notify": True,   # уведомлять, если прислали опасный файл
     "filecheck_defender": True, # проверять ещё и Защитником Windows
     "vt_key": "",               # ключ VirusTotal (по желанию): туда уходит только хэш файла
+    "learn_feeds": True,        # раз в сутки брать свежие базы вирусов abuse.ch (нужен ключ)
+    "abuse_key": "",            # личный ключ abuse.ch (auth.abuse.ch): только скачивание списков, файлы никуда не уходят
     "ui_enter": "suggest",      # Enter в поле: suggest — Yukogram сформулирует | send — отправить как есть
     # Как Premium, только локально
     "ghost": False,             # режим призрака
@@ -223,7 +225,7 @@ DEFAULTS: dict = {
     "keep_awake": "auto",       # не давать ПК засыпать: auto (пока есть чаты с «Авто») | always | off
 }
 
-SECRET_KEYS = ("anthropic_key", "openai_key", "tg_api_hash", "vt_key")
+SECRET_KEYS = ("anthropic_key", "openai_key", "tg_api_hash", "vt_key", "abuse_key")
 
 LIMITS = {
     "variants": (1, 5),

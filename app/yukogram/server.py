@@ -525,6 +525,29 @@ def create_app(engine: Engine, port: int) -> Starlette:
     async def fc_explain(request, body):
         return await engine.file_check_explain(str(body.get("key", "")))
 
+    async def fc_mark(request, body):
+        return await engine.file_check_mark(str(body.get("key", "")), str(body.get("mark", "")))
+
+    async def rep_set(request, body):
+        try:
+            value = int(body.get("value", 0))
+        except (TypeError, ValueError):
+            raise UserError("Непонятная отметка")
+        return await engine.rep_set(str(body.get("entity", "")), str(body.get("kind", "")), str(body.get("name", "")),
+                                    value)
+
+    async def learn_get(request, body):
+        return engine.learn_summary()
+
+    async def learn_sync(request, body):
+        return await engine.learn_sync()
+
+    async def learn_forget(request, body):
+        return await engine.learn_forget(str(body.get("key", "")))
+
+    async def learn_reset(request, body):
+        return await engine.learn_reset()
+
     async def limits_get(request, body):
         return await engine.limits_refresh()
 
@@ -665,6 +688,12 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/filecheck/downloads", fc_downloads),
         r("/api/filecheck/history", fc_history),
         r("/api/filecheck/explain", fc_explain, P),
+        r("/api/filecheck/mark", fc_mark, P),
+        r("/api/rep", rep_set, P),
+        r("/api/learn", learn_get),
+        r("/api/learn/sync", learn_sync, P),
+        r("/api/learn/forget", learn_forget, P),
+        r("/api/learn/reset", learn_reset, P),
         r("/api/limits/probe", limits_probe, P),
         Route("/api/control/{action}", control, methods=["GET", "POST"]),
         Mount("/static", Static(directory=str(WEB)), name="static"),

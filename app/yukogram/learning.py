@@ -64,6 +64,18 @@ def entity_of(who: dict | None) -> str:
     return ("u:" if who.get("kind", "user") == "user" else "c:") + ident
 
 
+def entity_from_sid(sid) -> str:
+    """Отправитель сообщения по его id из Telegram: «-100…» и «-…» — канал или группа, иначе человек."""
+    s = str(sid or "").strip()
+    if not s or s == "0":
+        return ""
+    if s.startswith("-100"):
+        return "c:" + s[4:]
+    if s.startswith("-"):
+        return "c:" + s[1:]
+    return "u:" + s
+
+
 def benign_host(host: str) -> bool:
     h = (host or "").lower().split(":")[0]
     return not h or h in GENERIC_HOSTS or any(h == s or h.endswith("." + s) for s in BENIGN_SUFFIXES)
@@ -114,17 +126,19 @@ class Learner:
     # ------------------------------------------------------------------ сверка
 
     def match(self, facts: dict, caption: dict | None, sender: dict | None, fwd: dict | None, key: str,
-              recent: list[dict] | None = None) -> list[dict]:
-        """Что анализатор знает про этот файл: совпадения с базами abuse.ch и с выученным на своих файлах."""
+              recent: list[dict] | None = None, bases: bool = True, since: int = 0) -> list[dict]:
+        """Что анализатор знает про этот файл: совпадения с базами abuse.ch и с выученным на своих файлах.
+        bases=False — базы не смотрим (их находки уже есть в отчёте); since — только то, что в базах появилось позже."""
         facts = facts or {}
         caption = caption or {}
         found: list[dict] = []
-        found += self._hashes(facts, key)
-        found += self._similar(facts, key)
-        found += self._imphash(facts, key)
+        found += self._hashes(facts, key, bases)
+        found += self._similar(facts, key, bases, since)
+        found += self._imphash(facts, key, bases)
         found += self._marks(facts, key)
-        found += self._base_iocs(facts.get("iocs") or {}, inside=True)
-        found += self._base_iocs(caption, inside=False)
+        if bases:
+            found += self._base_iocs(facts.get("iocs") or {}, True, since)
+            found += self._base_iocs(caption, False, since)
         found += self._senders(sender, fwd, key)
         found += self._wave(facts, sender, key, recent or [])
         return found
@@ -144,7 +158,7 @@ class Learner:
         return (KIND_GEN.get(kind, "опасного файла"), info.get("name") or "файл",
                 _when(info.get("t") or row.get("t") or 0))
 
-    def _hashes(self, facts: dict, key: str) -> list[dict]:
+    def _hashes(self, facts: dict, key: str, bases: bool = True) -> list[dict]:
         out = []
         items = []
         if facts.get("sha256"):
@@ -154,7 +168,7 @@ class Learner:
                 items.append((ih.get("name") or "файл", ih["sha256"]))
         for inner, sha in items:
             where = f"внутри «{inner}»: " if inner else ""
-            s = self.db.sample(sha)
+            s = self.db.sample(sha) if bases else None
             if s:
                 fam = s.get("family") or "вредоносный файл"
                 out.append(filecheck.finding(
@@ -179,7 +193,7 @@ class Learner:
         name, size = (facts.get("name") or "").strip().lower(), int(facts.get("size") or 0)
         return f"{name}|{size}" if name and size else ""
 
-    def _similar(self, facts: dict, key: str) -> list[dict]:
+    def _similar(self, facts: dict, key: str, bases: bool = True, since: int = 0) -> list[dict]:
         out = []
         prints = []
         if facts.get("tlsh"):
@@ -190,7 +204,7 @@ class Learner:
         own = self.db.learned_tlsh(exclude_key=key) if prints else []
         for inner, h in prints:
             where = f"внутри «{inner}»: " if inner else ""
-            hits = self.db.similar(h, 60)
+            hits = self.db.similar(h, 60, since) if bases else []
             if hits:
                 dist, row = hits[0]
                 fam = row.get("family") or "вредоносный файл"
@@ -213,12 +227,12 @@ class Learner:
                                          "learn:tlsh"))
         return out
 
-    def _imphash(self, facts: dict, key: str) -> list[dict]:
+    def _imphash(self, facts: dict, key: str, bases: bool = True) -> list[dict]:
         imp = facts.get("imphash") or ""
         if not imp or _generic_imphash(facts):
             return []
         out = []
-        fams = self.db.imphash_families(imp)
+        fams = self.db.imphash_families(imp) if bases else []
         if 1 <= len(fams) <= 2:
             out.append(filecheck.finding("warn", f"программа собрана так же, как {fams[0]} из базы abuse.ch (imphash)",
                                          18, _family_kind(fams[0]), rule="base:imphash", src="base-fuzzy",
@@ -252,11 +266,11 @@ class Learner:
                                          "learn:" + kind))
         return out
 
-    def _base_iocs(self, io: dict, inside: bool) -> list[dict]:
+    def _base_iocs(self, io: dict, inside: bool, since: int = 0) -> list[dict]:
         if not io:
             return []
         hosts = [h for h in (io.get("hosts") or []) + (io.get("domains") or []) if h not in GENERIC_HOSTS]
-        hits = self.db.ioc_hits(urls=io.get("urls") or [], hosts=hosts, ipports=io.get("ipports") or [])
+        hits = self.db.ioc_hits(urls=io.get("urls") or [], hosts=hosts, ipports=io.get("ipports") or [], since=since)
         out, seen = [], set()
         where = "внутри файла" if inside else "в подписи"
         for h in hits:

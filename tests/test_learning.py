@@ -5,7 +5,9 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import os
 import random
 import struct
@@ -620,6 +622,188 @@ class Learns(unittest.TestCase):
         self.assertEqual(self.L.trust(MAX, {"id": "77", "kind": "channel"}), -1, "−реп сильнее")
         self.assertEqual(self.L.trust(MAX, {"name": "скрытый отправитель"}), 1)
         self.assertEqual(self.L.trust({}, {"name": "скрытый отправитель"}), 0)
+
+
+BOT = "https://api.tele" + "gram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+
+
+class FakeFeeds:
+    """abuse.ch без сети: что вернуть и сколько раз спрашивали."""
+
+    def __init__(self, samples=None) -> None:
+        from yukogram import feeds
+        self.FeedError = feeds.FeedError
+        self.samples = samples or []
+        self.calls = 0
+
+    def malwarebazaar(self, key, fetch=None):
+        self.calls += 1
+        return list(self.samples)
+
+    def threatfox(self, key, days, fetch=None):
+        return [], []
+
+    def urlhaus(self, key, fetch=None):
+        return []
+
+
+class LearningInChats(T.EngineCase):
+    """Анализатор учится в настоящей проверке файлов (демо-чаты; сеть подменена)."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        from unittest import mock
+        from yukogram import demo as demo_mod
+        self.demo = demo_mod
+        self.files: dict[str, bytes] = {}
+        real = demo_mod.demo_file
+        patcher = mock.patch.object(demo_mod, "demo_file", side_effect=lambda name: self.files.get(name) or real(name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.engine.settings.update({"filecheck_notify": True})
+        self.mid = 990000
+
+    def add_file(self, cid: str, name: str, data: bytes | None = None, who: str = "", **extra) -> dict:
+        if data is not None:
+            self.files[name] = data
+        c = self.engine.tg._chats[cid]
+        self.mid += 1
+        who = who or c["name"]
+        msg = {"id": self.mid, "out": False, "t": int(time.time()), "who": who, "text": extra.pop("text", ""),
+               "media": "file", "emoji": "", "fwd": False, "sid": self.demo._UIDS.get(who, ""),
+               **self.demo._file_msg(name, extra)}
+        c["msgs"].append(msg)
+        return msg
+
+    async def check(self, cid: str, name: str, data: bytes | None = None, **kw) -> dict:
+        m = self.add_file(cid, name, data, **kw)
+        return await self.engine.file_check(cid, m["id"])
+
+    async def test_second_copy_is_recognised(self) -> None:
+        ra = await self.check("102", "фото_с_дачи.scr")
+        self.assertEqual((ra["status"], ra["learned"]), ("danger", "full"), "Защитник нашёл — учимся в полную силу")
+        rb = await self.check("101", "фото_с_дачи.scr")
+        self.assertTrue(any("уже попадался" in x["text"] for x in rb["reasons"]), rb["reasons"])
+        self.assertTrue(any(e.startswith("L") for e in rb["evidence"]))
+        seen = next(row for row in rb["origin"] if row["label"] == "Уже присылали")
+        self.assertIn("Макс", seen["value"])
+        self.assertNotIn("content", rb)
+        self.assertNotIn("ofound", rb)
+
+    async def test_false_alarm_rolls_back_dependents(self) -> None:
+        a = T._fake_pe("Google\\Chrome\\User Data\\Default\\Login" + " Data", "Local State", "Crypt" + "UnprotectData",
+                       "Telegram Desktop\\" + "tdata", BOT + "/sendDocument")
+        ra = await self.check("101", "a_tool.exe", a)
+        self.assertEqual((ra["status"], ra["learned"]), ("danger", "weak"))
+        rb = await self.check("103", "b_tool.exe", T._fake_pe("hello", BOT + "/getMe"))
+        self.assertEqual(rb["status"], "danger", "опасен из-за того же бота")
+        await self.engine.file_check_mark(ra["key"], "safe")
+        self.assertEqual(self.engine.file_check_get(ra["key"])["status"], "ok")
+        self.assertEqual(self.engine.file_check_get(rb["key"])["status"], "warn", "выросшее из ложной тревоги снято")
+        await self.engine.file_check_mark(ra["key"], "")
+        self.assertEqual(self.engine.file_check_get(ra["key"])["status"], "danger", "отметку можно отменить")
+
+    async def test_virus_mark_teaches_and_raises_others(self) -> None:
+        rb = await self.check("103", "b_tool.exe", T._fake_pe("hello", BOT + "/getMe"))
+        self.assertEqual(rb["status"], "warn")
+        ra = await self.check("101", "c_tool.exe", T._fake_pe("tool", BOT + "/sendMessage"))
+        await self.engine.file_check_mark(ra["key"], "bad")
+        self.assertEqual(self.engine.file_check_get(ra["key"])["status"], "danger")
+        self.assertEqual(self.engine.file_check_get(rb["key"])["status"], "danger", "тот же бот — теперь известен")
+
+    async def test_hard_blocks_false_alarm(self) -> None:
+        data = T._fake_pe("hello hard")
+        self.engine.threats.add_samples([{"sha256": hashlib.sha256(data).hexdigest(), "family": "Lumma Stealer"}],
+                                        "malwarebazaar")
+        r = await self.check("102", "setup2.exe", data)
+        self.assertEqual((r["status"], r["hard"]), ("danger", True))
+        self.assertEqual(r["kind"], "stealer")
+        with self.assertRaises(T.config.UserError):
+            await self.engine.file_check_mark(r["key"], "safe")
+
+    async def test_sync_then_retro_alert_once(self) -> None:
+        data = T._fake_pe("hello retro")
+        r = await self.check("102", "update.exe", data)
+        self.assertNotEqual(r["status"], "danger")
+        self.engine.feeds = FakeFeeds([{"sha256": hashlib.sha256(data).hexdigest(), "family": "Lumma Stealer",
+                                        "first_seen": int(time.time())}])
+        self.engine.settings.update({"abuse_key": "KEY123"})
+        self.drain()
+        await self.engine.learn_sync()
+        self.assertEqual(self.engine.file_check_get(r["key"])["status"], "danger", "задним числом")
+        events = self.drain()
+        notes = [e for e in events if e["type"] == "notify" and "оказался вирусом" in e.get("title", "") + e.get("body", "")]
+        self.assertEqual(len(notes), 1)
+        self.assertTrue(any(e["type"] == "filecheck" and (e.get("badge") or {}).get("status") == "danger" for e in events))
+        await self.engine._fc_recheck(None, lower=False)
+        self.assertFalse([e for e in self.drain() if e["type"] == "notify"], "второй раз не уведомляет")
+
+    async def test_sync_needs_key_and_waits_an_hour(self) -> None:
+        self.engine.settings.update({"abuse_key": ""})
+        with self.assertRaises(T.config.UserError):
+            await self.engine.learn_sync()
+        fake = self.engine.feeds = FakeFeeds()
+        self.engine.settings.update({"abuse_key": "KEY123"})
+        await self.engine.learn_sync()
+        res = await self.engine.learn_sync()
+        self.assertTrue(res.get("skipped"))
+        self.assertEqual(fake.calls, 1, "чаще раза в час не скачиваем")
+        s = self.engine.learn_summary()
+        self.assertTrue(s["has_key"])
+        self.assertTrue(s["sources"]["malwarebazaar"]["ok"])
+        self.assertNotIn("KEY123", json.dumps(s, ensure_ascii=False), "ключ наружу не отдаётся")
+
+    async def test_minus_rep_checks_everywhere_and_notifies_warn(self) -> None:
+        self.engine.settings.update({"filecheck_where": "private"})
+        self.engine.threats.set_rep("u:201", "user", "Ирина Петровна", -1)
+        m = self.add_file("-1004", "setup.exe", T._fake_pe("hello minus"), who="Ирина Петровна")
+        self.drain()
+        await self.engine._on_message({"chat_id": "-1004", "name": "Работа", "kind": "group"}, dict(m))
+        events = []
+        for _ in range(250):
+            await asyncio.sleep(0.02)
+            events += self.drain()
+            if any(e["type"] == "notify" for e in events):
+                break
+        r = self.engine.fchecks.get(f"tg:-1004:{m['id']}")
+        self.assertIsNotNone(r, "проверен, хотя группы проверять не просили")
+        self.assertEqual(r["status"], "warn")
+        self.assertTrue(any(e["type"] == "notify" and "−реп" in e.get("title", "") for e in events))
+
+    async def test_plus_rep_softens_and_rep_set_rechecks(self) -> None:
+        self.engine.threats.set_rep("u:102", "user", "Макс", 1)
+        r = await self.check("102", "setup.exe", T._fake_pe("hello plus"))
+        self.assertEqual(r["status"], "ok")
+        self.assertIn("от своего", r["title"])
+        row = next(x for x in r["origin"] if x["label"] == "Прислал")
+        self.assertEqual((row["entity"], row["rep"]), ("u:102", 1))
+        await self.engine.rep_set("u:102", "user", "Макс", -1)
+        again = self.engine.file_check_get(r["key"])
+        self.assertEqual(again["status"], "warn")
+        self.assertEqual(next(x for x in again["origin"] if x["label"] == "Прислал")["rep"], -1)
+        with self.assertRaises(T.config.UserError):
+            await self.engine.rep_set("кто угодно", "user", "x", 1)
+
+    async def test_hidden_forward_has_no_rep(self) -> None:
+        r = await self.check("102", "notes.txt", "просто текст".encode(), fwd=True,
+                             fwd_from={"name": "скрытый отправитель"})
+        row = next(x for x in r["origin"] if x["label"] == "Переслано из")
+        self.assertFalse(row.get("entity"))
+
+    async def test_summary_forget_and_reset(self) -> None:
+        r = await self.check("102", "фото_с_дачи.scr")
+        r2 = await self.check("101", "a_tool.exe", _stealer())
+        s = self.engine.learn_summary()
+        self.assertEqual(s["counts"]["learned"], 2)
+        self.assertEqual({x["key"] for x in s["learned"]}, {r["key"], r2["key"]})
+        await self.engine.learn_forget(r2["key"])
+        self.assertEqual(self.engine.learn_summary()["counts"]["learned"], 1)
+        await self.engine._fc_recheck(None, lower=True)
+        self.assertEqual(self.engine.learn_summary()["counts"]["learned"], 1, "забытое само не возвращается")
+        await self.engine.learn_reset()
+        await self.engine._fc_recheck(None, lower=True)
+        self.assertEqual(self.engine.learn_summary()["counts"]["learned"], 0, "сброшенное само не возвращается")
+        self.assertEqual(self.engine.file_check_get(r["key"])["status"], "danger", "сам файл по-прежнему опасен")
 
 
 if __name__ == "__main__":
