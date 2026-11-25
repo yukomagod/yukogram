@@ -548,7 +548,7 @@ class DemoTG:
             m["text"] = ""
         c["msgs"].append(m)
         await self.on_message({"chat_id": str(cid), "name": c["name"], "kind": c["kind"], "mentioned": True,
-                               "reply_to_me": False}, dict(m))
+                               "reply_to_me": False, "contact": who in _UIDS, "tg_scam": False}, dict(m))
 
     def _find(self, cid: str, msg_id: int) -> dict | None:
         c = self._chats.get(str(cid))

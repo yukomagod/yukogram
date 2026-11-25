@@ -1495,11 +1495,14 @@ class TG:
                         "entity": await event.get_input_chat()}
                 self._chats[chat_id] = info
             who, mentioned, reply_to_me = "", False, False
+            contact = tg_scam = False  # для антимошенника: в контактах ли отправитель, не пометил ли его Telegram
             if not event.out:
                 sender = await event.get_sender()
                 if getattr(sender, "bot", False):
                     return
                 who = _name(sender) or info["name"]
+                contact = bool(getattr(sender, "contact", False))
+                tg_scam = bool(getattr(sender, "scam", False) or getattr(sender, "fake", False))
                 if info["kind"] == "group":
                     mentioned = bool(getattr(m, "mentioned", False))
                     if m.is_reply:
@@ -1510,7 +1513,8 @@ class TG:
                             pass
             self._dialogs_cache = (0.0, self._dialogs_cache[1])
             await self.on_message({"chat_id": chat_id, "name": info["name"], "kind": info["kind"],
-                                   "mentioned": mentioned, "reply_to_me": reply_to_me}, msg_dict(m, who))
+                                   "mentioned": mentioned, "reply_to_me": reply_to_me, "contact": contact,
+                                   "tg_scam": tg_scam}, msg_dict(m, who))
         except Exception as e:
             if auth_dead(e):
                 await self._session_dead(e)

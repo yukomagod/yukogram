@@ -21,15 +21,20 @@ from .promises import Promises, detect as promise_detect
 from . import reacts
 from . import power
 from . import demo, feeds, filecheck, learning, threatdb
+from . import links, scam
 from .brain import Brain, format_history, neutral, query_from, sandbox_history
 from .config import DATA_DIR, Chats, Journal, Settings, Tones, Usage, UserError, data_path
 from .limits import Limits, fetch_balance
 from .media import Media
 from .people import RECENT_LIMIT, People, user_id
+from .protect import Protect
 from .style import StyleModel, msg_text, their_quotes
-from .tg import FloodWait
+from .tg import SERVICE_CHAT as _TG_SERVICE, FloodWait
 
 log = logging.getLogger("yukogram")
+
+SERVICE_CHAT = str(_TG_SERVICE)  # служебный чат «Telegram» с кодами входа: не открываем, не читаем, не пишем
+SCAM_WAIT = 120  # сек: автоответ ждёт, пока Claude дочитает подозрительное сообщение, на которое он отвечает
 
 FC_HEAD = 1 << 16          # начало файла — узнать настоящий тип, не скачивая всё
 FC_LOCAL_MAX = 200 << 20   # файл с компьютера целиком разбираем до такого размера
@@ -161,6 +166,27 @@ def escalation_hit(text: str, setting: str) -> str:
     return ""
 
 
+def limits_low(snap: dict | None) -> bool:
+    """Лимиты ИИ на исходе (по limits.snapshot): любое окно израсходовано на 90% и больше или подписка уже не
+    «allowed». Пока о лимитах ничего не известно (ответов ещё не было), Claude не запрещаем."""
+    snap = snap or {}
+    if snap.get("kind") == "local":
+        return False
+    status = str(snap.get("status") or "")
+    if status and status != "allowed":
+        return True
+    if any(isinstance(w, dict) and (w.get("used") or 0) >= 0.9 for w in snap.get("windows") or []):
+        return True
+    for c in snap.get("counters") or []:  # Claude API и похожие: остаток запросов и токенов
+        try:
+            limit, left = float(c.get("limit") or 0), float(c.get("left"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if limit > 0 and 1 - left / limit >= 0.9:
+            return True
+    return False
+
+
 def style_mismatch(messages: list[str], stats: dict) -> str:
     """Почему ответ не похож на владельца ('' — похож). Пока только длина: ИИ любит писать простыни."""
     if not stats or stats.get("n", 0) < 30:  # по паре десятков сообщений о привычках судить рано
@@ -282,6 +308,9 @@ class Engine:
             log.exception("База анализатора не открылась — до перезапуска анализатор учится только в памяти")
             self.threats = threatdb.ThreatDB(None)
         self.learner = learning.Learner(self.threats)
+        # Защита: пометки сообщений (ссылки, разводы), журнал предупреждений, сколько раз сегодня спрашивали Claude
+        self.protect = Protect(data_path("protect.json"))
+        self._scam_tasks: dict[tuple[str, int], asyncio.Task] = {}  # (чат, сообщение) → Claude дочитывает
         from . import demo as demo_mod  # здесь «demo» — флаг демо-режима, а не модуль
         self.feeds = demo_mod.FakeFeeds() if self.demo else feeds
         self._learn_busy = False
@@ -486,6 +515,7 @@ class Engine:
         await self.tg.stop()
         self.archive.close()
         self.threats.close()
+        self.protect.flush()  # пометки пишутся с задержкой — последние не теряем
 
     def _spawn(self, coro) -> asyncio.Task:
         task = asyncio.create_task(coro)
@@ -1424,7 +1454,7 @@ class Engine:
 
     def _archive(self, cid: str, msgs: list[dict], name: str = "") -> dict:
         """Сохраняет сообщения в свою копию. Возвращает {id: {"edits": [...]}} для изменённых."""
-        if not msgs or not self.settings["archive_on"]:
+        if not msgs or not self.settings["archive_on"] or str(cid) == SERVICE_CHAT:
             return {}
         if not self._keeps(cid, "deleted"):
             # в этом чате сохранять выключили: новое не пишем, но правки уже сохранённого остаются видны
@@ -1583,6 +1613,7 @@ class Engine:
         return False
 
     async def mark_read(self, cid: str) -> None:
+        self._closed(cid)
         await self.tg.mark_read(cid)
         if self._ghost("offline"):
             self._spawn(self._offline())
@@ -1604,6 +1635,7 @@ class Engine:
         return n
 
     async def translate(self, cid: str, mid: int) -> str:
+        self._closed(cid)
         key = (str(cid), int(mid))
         if key in self._translations:
             return self._translations[key]
@@ -1624,6 +1656,7 @@ class Engine:
 
     async def summary(self, cid: str) -> str:
         """Что я пропустил: коротко о последних сообщениях чата."""
+        self._closed(cid)
         history = [m for m in await self.tg.history(cid, 120) if m.get("text") or m.get("media")]
         if not history:
             raise UserError("В этом чате пока нет сообщений")
@@ -1776,6 +1809,7 @@ class Engine:
     # ------------------------------------------------------------------ отложенная отправка
 
     async def schedule_send(self, cid: str, text: str, at: float) -> dict:
+        self._closed(cid)
         text = str(text or "").strip()
         if not text:
             raise UserError("Пустое сообщение")
@@ -2014,11 +2048,245 @@ class Engine:
         self._log("info", "", f"Чаты выгружены: {chats}, сообщений: {msgs}", str(path))
         return {"path": str(path), "chats": chats, "messages": msgs}
 
+    # ------------------------------------------------------------------ защита: ссылки и разводы в переписке
+
+    @staticmethod
+    def _closed(cid) -> None:
+        """Служебный чат Telegram (туда приходят коды входа): Yukogram его не открывает, не читает и не пишет туда."""
+        if str(cid) == SERVICE_CHAT:
+            raise UserError("Служебный чат Telegram Yukogram не открывает: туда приходят коды входа")
+
+    def link_check(self, url: str, shown: str = "") -> dict:
+        """Одна ссылка — перед тем как открыть её из окна. Только по адресу: сайт не открывается."""
+        return links.check(str(url or ""), str(shown or ""), db=self.threats)
+
+    def _scam_ctx(self, info: dict, msg: dict) -> dict:
+        """Что известно об отправителе: в контактах ли, ±реп, присылал ли вирус, не пометил ли его Telegram.
+        «Первое сообщение» узнаётся позже, вместе с предыдущими сообщениями (_scam_ai)."""
+        entity = learning.entity_from_sid(msg.get("sid"))
+        return {"contact": bool(info.get("contact")), "first": False,
+                "trust": self.threats.rep_of(entity) if entity else 0,
+                "flagged": bool(self.threats.sender_flags(entity)) if entity else False,
+                "tg_scam": bool(info.get("tg_scam"))}
+
+    def _protect_message(self, info: dict, msg: dict) -> dict | None:
+        """Новое сообщение: вердикты ссылок (во всех чатах) и правила разводов (входящие в личках и группах).
+
+        Если правила зовут Claude — он дочитывает в фоне (_scam_ai). Возвращает пометку или None."""
+        cid, kind = str(info["chat_id"]), info.get("kind")
+        found = [x for x in msg.get("links") or [] if isinstance(x, dict)]
+        if found and self.settings["protect_links"]:
+            found = msg["links"] = links.check_message(found, db=self.threats)
+        text = msg.get("text") or ""
+        if (msg.get("out") or kind not in ("private", "group") or not self.settings["protect_scam"]
+                or not msg.get("id") or not (text.strip() or found)):
+            return None
+        mid = int(msg["id"])
+        prev = self.protect.mark(cid, mid)
+        if prev is not None and (prev.get("ai") or prev.get("ai_skipped") or (cid, mid) in self._scam_tasks):
+            pub = self._scam_public(prev)  # Telegram прислал то же сообщение ещё раз — уже проверено
+            if pub:
+                msg["scam"] = pub
+            return prev
+        ctx = self._scam_ctx(info, msg)
+        r = scam.rules(text, found, ctx)
+        if not scam.wants_ai(r, ctx):
+            return None  # чисто или слабый признак от того, кому доверяешь, — без пометки
+        mark = self._put_mark(cid, mid, self._mark_of(r, None, scam.decide(r, None, ctx)))
+        pub = self._scam_public(mark)
+        if pub:
+            msg["scam"] = pub
+        job = {"text": text, "links": found, "ctx": ctx, "r": r, "kind": kind, "name": info.get("name") or "",
+               "who": msg.get("who") or "", "filtered": bool(msg.get("filtered"))}
+        key = (cid, mid)
+        task = self._spawn(self._scam_ai(cid, mid, job))
+        self._scam_tasks[key] = task
+
+        def forget(t: asyncio.Task) -> None:
+            if self._scam_tasks.get(key) is t:
+                self._scam_tasks.pop(key, None)
+        task.add_done_callback(forget)
+        return mark
+
+    def _scam_ai_blocked(self, job: dict) -> str:
+        """Почему Claude сейчас это сообщение не дочитывает ('' — дочитывает)."""
+        if not self.settings["protect_scam_ai"]:
+            return "Claude выключен в настройках «Защиты»"
+        if job.get("filtered"):
+            return "сообщение скрыто фильтром"
+        if self.protect.ai_today() >= int(self.settings["protect_ai_daily"]):
+            return "лимит на сегодня"
+        if limits_low(self.limits.snapshot(self.settings)):
+            return "лимиты ИИ на исходе"
+        return self._ai_blocked() or ""
+
+    @staticmethod
+    def _prev_line(m: dict, kind: str) -> str:
+        """Предыдущее сообщение для Claude: кто (без имени) и что написал."""
+        text = msg_text(m)
+        if not text:
+            return ""
+        return ("Я" if m.get("out") else "Собеседник" if kind == "private" else "Участник") + ": " + text
+
+    async def _scam_ai(self, cid: str, mid: int, job: dict) -> dict:
+        """Claude дочитывает подозрительное сообщение (потолок в день, лимиты) → пометка, событие protect,
+        о предупреждении — журнал «Защиты» и уведомление (в личке). Без Claude решают правила."""
+        ctx, r = dict(job["ctx"]), job["r"]
+        prev: list[str] = []
+        try:  # до трёх предыдущих сообщений этого чата (а если их нет — это первое сообщение)
+            older = await self.tg.history(cid, 3, offset_id=int(mid))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.info("Проверка на развод: предыдущие сообщения не достались (%s)", type(e).__name__)
+            older = None
+        if older is not None:
+            prev = [line for line in (self._prev_line(m, job["kind"]) for m in older) if line]
+            if job["kind"] == "private" and not older:
+                ctx["first"] = True
+                r = scam.rules(job["text"], job["links"], ctx)
+        why_not = self._scam_ai_blocked(job)
+        ai = None
+        if not why_not:
+            self.protect.ai_used()  # считаем до запроса: две проверки разом потолок не перешагнут
+            try:
+                out, usage, model, _ = await llm.complete(self.settings, scam.SYSTEM,
+                                                          scam.ask_text(job["text"], prev, ctx, r), purpose="scam")
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # Claude не ответил — решают правила
+                log.info("Claude не дочитал сообщение: %s", type(e).__name__)
+                why_not = "Claude не ответил"
+            else:
+                self.usage.add(model, usage)
+                self.bus.emit("usage", usage=self.usage.summary())
+                self._limit_check()
+                ai = scam.parse(out)
+        mark = self._mark_of(r, ai, scam.decide(r, ai, ctx))
+        if why_not:
+            mark["ai_skipped"] = why_not
+        return self._put_mark(cid, int(mid), mark, job)
+
+    @staticmethod
+    def _mark_of(r: dict, ai: dict | None, d: dict) -> dict:
+        return {"level": r.get("level", ""), "kinds": list(r.get("kinds") or []),
+                "reasons": list(r.get("reasons") or []), "rules": list(r.get("rules") or []),
+                "ai": (ai or {}).get("scam", ""), "show": d.get("show", ""), "kind": d.get("kind", ""),
+                "why": d.get("why", "")}
+
+    @staticmethod
+    def _scam_label(mark: dict) -> str:
+        """Вид развода коротко: «просят код», «раздача»…"""
+        kind = mark.get("kind") or ""
+        if kind in scam.KINDS:
+            return scam.KINDS[kind]
+        return "опасная ссылка" if "scam:link" in (mark.get("rules") or []) else "подозрительное сообщение"
+
+    @classmethod
+    def _scam_public(cls, mark: dict | None) -> dict | None:
+        """Пометка для окна — только предупреждение или тихая пометка, которые ты не закрыл."""
+        if not mark or mark.get("dismissed") or mark.get("show") not in ("warn", "quiet"):
+            return None
+        out = {k: v for k, v in mark.items() if k not in ("t", "warned", "dismissed")}
+        out["label"] = cls._scam_label(mark)
+        return out
+
+    def _put_mark(self, cid: str, mid: int, mark: dict, job: dict | None = None) -> dict:
+        """Сохраняет пометку и сообщает окну. С job (проверка закончена) о предупреждении сообщается один раз:
+        запись в журнал «Защиты», а в личке — ещё и уведомление."""
+        prev = self.protect.mark(cid, mid) or {}
+        for k in ("t", "warned"):
+            if prev.get(k):
+                mark[k] = prev[k]
+        announce = (job is not None and mark.get("show") == "warn" and not prev.get("warned")
+                    and not prev.get("dismissed"))
+        if announce:
+            mark["warned"] = True
+        self.protect.set_mark(cid, mid, mark)
+        stored = self.protect.mark(cid, mid) or mark
+        self.bus.emit("protect", chat_id=cid, msg_id=mid, mark=self._scam_public(stored))
+        if announce:
+            label = self._scam_label(stored)
+            who = job.get("who") or job.get("name") or "собеседника"
+            self.protect.alert("scam", f"Похоже на развод от {who}: {label}", cid=cid, mid=mid,
+                               chat=job.get("name") or "")
+            if job.get("kind") == "private":
+                why = stored.get("why") or ""
+                body = _first_upper(why) if label in why.lower() else f"{_first_upper(label)}. {_first_upper(why)}"
+                self.bus.emit("notify", chat_id=cid, title=f"Похоже на развод от {who}", body=body.strip()[:200],
+                              level="warn")
+        return stored
+
+    def _protect_marks(self, cid: str, msgs: list[dict]) -> None:
+        """Переписка в окне: вердикты ссылок (и у ботов — их Yukogram видит только здесь) и пометки разводов."""
+        check, scams = self.settings["protect_links"], self.settings["protect_scam"]
+        for m in msgs:
+            found = m.get("links")
+            if check and found:
+                m["links"] = links.check_message([x for x in found if isinstance(x, dict)], db=self.threats)
+            if scams and m.get("id") and not m.get("out"):
+                pub = self._scam_public(self.protect.mark(cid, m["id"]))
+                if pub:
+                    m["scam"] = pub
+
+    async def _scam_settled(self, cid: str, ids: list) -> None:
+        """Автоответ ждёт, пока Claude дочитает подозрительные сообщения, на которые он отвечает."""
+        tasks = [t for t in (self._scam_tasks.get((str(cid), int(i))) for i in ids or []) if t and not t.done()]
+        if tasks:
+            await asyncio.wait(tasks, timeout=SCAM_WAIT)
+
+    def _scam_hit(self, cid: str, ids: list) -> str:
+        """Вид развода, если что-то из этих сообщений на него похоже ('' — нет). «Это не развод» пометку снимает."""
+        for mid in reversed(list(ids or [])):
+            m = self.protect.mark(cid, mid)
+            if m and not m.get("dismissed") and (m.get("level") in ("medium", "strong") or m.get("ai") == "yes"):
+                return self._scam_label(m)
+        return ""
+
+    def scam_dismiss(self, cid: str, mid: int) -> dict:
+        """«Это не развод»: плашка убирается, а его приметы получают ложную тревогу (как «Ложная тревога» у файлов)."""
+        cid, mid = str(cid), int(mid)
+        mark = self.protect.mark(cid, mid) or {}
+        if not mark.get("dismissed"):
+            self.protect.dismiss(cid, mid)
+            if mark.get("rules"):
+                self.threats.rule_count(mark["rules"], bad=1)
+        self.bus.emit("protect", chat_id=cid, msg_id=mid, mark=None)
+        return {"ok": True}
+
+    async def scam_block(self, cid: str, mid: int) -> dict:
+        """«Заблокировать и пожаловаться»: того, кто прислал сообщение, — в блок (в личке — ещё и жалоба на спам)."""
+        cid, mid = str(cid), int(mid)
+        self._closed(cid)
+        row = self.archive.get(cid, mid)
+        if row is None:
+            try:
+                row = next((m for m in await self.tg.history(cid, 1, offset_id=mid + 1) if m.get("id") == mid), None)
+            except FloodWait as e:
+                raise UserError(f"Telegram просит подождать {e.seconds} с — попробуй чуть позже")
+        if row is None:
+            raise UserError("Не нашёл это сообщение")
+        uid = "" if row.get("out") else user_id(row.get("sid"))
+        if not uid:
+            raise UserError("Заблокировать можно только человека, который прислал сообщение")
+        res = await self.tg.report_and_block(cid, uid)
+        done = [x for x, ok in (("заблокирован", res.get("blocked")), ("жалоба на спам отправлена", res.get("reported")))
+                if ok]
+        text = ("Отправитель: " + ", ".join(done)) if done else "Telegram не дал заблокировать отправителя"
+        self._log("info", cid, text, "по кнопке «Заблокировать и пожаловаться»")
+        return res
+
     async def _on_message(self, info: dict, msg: dict) -> None:
         cid = info["chat_id"]
+        if str(cid) == SERVICE_CHAT:
+            return  # служебный чат Telegram: ни архива, ни уведомлений, ни ответов (tg его и так не присылает)
         if self.filtered(msg):
             msg["filtered"] = True
         self._archive(cid, [msg], info["name"])
+        try:
+            self._protect_message(info, msg)  # ссылки — во всех чатах, разводы — в личках и группах
+        except Exception:
+            log.exception("Проверка сообщения")
         if not msg["out"]:
             try:
                 self._msg_notify(info, msg)
@@ -2376,6 +2644,7 @@ class Engine:
 
     async def _generate(self, cid: str, *, tone_id: str | None = None, hint: str = "", n: int = 1,
                         for_auto: bool = False, to: int | None = None) -> dict | None:
+        self._closed(cid)
         cfg = self.chats.get(cid)
         info = self.tg.chat_info(cid)
         tone = self.tones.get(tone_id or cfg["tone"])
@@ -2406,6 +2675,13 @@ class Engine:
                                         person=person, target=target, images=seen["images"], extras=extras)
         last_in_msg = target or next((m for m in reversed(history) if not m.get("out") and m.get("id")), None)
         res["react_to"] = last_in_msg["id"] if last_in_msg else None  # реакция — на это сообщение
+        tail = []  # входящие после твоего последнего сообщения — на них и отвечаем (их же видят стоп-слова)
+        for m in reversed(history):
+            if m.get("out"):
+                break
+            if m.get("id"):
+                tail.append(m["id"])
+        res["last_in_ids"] = [target["id"]] if target else tail[::-1]
         res["seen"] = {"photos": seen.get("photos", 0), "stickers": seen.get("stickers", 0), "voices": seen["voices"],
                        "voice_errors": seen["voice_errors"][:2], "videos": seen.get("videos", 0),
                        "video_errors": seen.get("video_errors", [])[:2]}
@@ -2475,6 +2751,7 @@ class Engine:
 
     async def chat_older(self, cid: str, before: int) -> dict:
         """Сообщения старше before — когда листаешь переписку вверх."""
+        self._closed(cid)
         msgs = await self.tg.history(cid, HISTORY_PAGE, offset_id=int(before))
         self.media.attach_known(cid, msgs)
         if msgs:
@@ -2483,17 +2760,21 @@ class Engine:
             if self.filtered(m):
                 m["filtered"] = True
         self.fc_badges(cid, msgs)
+        self._protect_marks(cid, msgs)
         return {"messages": msgs, "more": len(msgs) >= HISTORY_PAGE}
 
     async def chat_around(self, cid: str, mid: int) -> dict:
         """Переписка вокруг сообщения — перейти к найденному."""
+        self._closed(cid)
         msgs = await self.tg.history(cid, HISTORY_PAGE, offset_id=int(mid) + 1, add_offset=-(HISTORY_PAGE // 2))
         self.media.attach_known(cid, msgs)
         self._archive(cid, msgs)
         self.fc_badges(cid, msgs)
+        self._protect_marks(cid, msgs)
         return {"messages": msgs}
 
     async def chat_search(self, cid: str, q: str) -> dict:
+        self._closed(cid)
         q = (q or "").strip()
         if len(q) < 2:
             return {"items": []}
@@ -2502,6 +2783,8 @@ class Engine:
 
     def _with_archive(self, cid: str, history: list[dict], until: int | None = None) -> list[dict]:
         """Переписка из Telegram + своя копия: удалённые сообщения на своих местах, у изменённых — что было."""
+        if str(cid) == SERVICE_CHAT:
+            return history  # служебный чат Telegram: своей копии нет, сохранённое прежними версиями не подмешиваем
         edits = self._archive(cid, history)
         for m in history:
             e = edits.get(m.get("id"))
@@ -2612,11 +2895,17 @@ class Engine:
             return
         v = res["variants"][0]
         meta = {"model": res.get("model"), "effort": res.get("effort") or res.get("effort_requested")}
+        # Похоже на развод — сам не отвечает (если Claude ещё дочитывает такое сообщение, его ответ дожидаемся)
+        await self._scam_settled(cid, res.get("last_in_ids") or [])
+        scam_kind = self._scam_hit(cid, res.get("last_in_ids") or [])
         # Проверки без ИИ: стоп-слова (деньги, коды, пароли) и ответ, совсем не похожий на тебя
         word = escalation_hit(res.get("last_in", ""), self.settings["escalate_words"])
         odd = style_mismatch([t for t in v["messages"] if reacts.sticker_emoji(t) is None], self.style.stats)
         unheard = (res.get("seen") or {}).get("voice_errors") or []
-        if word:
+        if scam_kind:
+            res.update(needs_you=True, reason=f"похоже на развод: {scam_kind}")
+            trigger = "scam"
+        elif word:
             res.update(needs_you=True, reason=f"в сообщении есть «{word}» — такое Yukogram сам не решает")
             trigger = "stop_word"
         elif unheard:  # не знаешь, что сказали, — не отвечай вслепую
@@ -2762,6 +3051,7 @@ class Engine:
 
     async def send(self, cid: str, messages: list[str], reply_to: int | None = None, reaction: str = "",
                    react_to: int | None = None) -> None:
+        self._closed(cid)
         msgs = [str(m).strip() for m in messages or [] if str(m).strip()]
         reaction = reacts.reaction_ok(reaction) if react_to else ""
         if not msgs and not reaction:
@@ -2873,6 +3163,7 @@ class Engine:
         return out
 
     async def chat_view(self, cid: str) -> dict:
+        self._closed(cid)
         history = await self.tg.history(cid, 50)
         self.media.attach_known(cid, history)  # что Yukogram уже расшифровал — видно и в окне чата
         history = self._with_archive(cid, history)
@@ -2880,6 +3171,7 @@ class Engine:
             if self.filtered(m):
                 m["filtered"] = True
         self.fc_badges(cid, history)
+        self._protect_marks(cid, history)
         cfg = self.chats.get(cid)
         info = self.tg.chat_info(cid)
         return {"chat": {"id": cid, **info, **{k: cfg[k] for k in ("mode", "tone", "note", "star")}},
@@ -2950,7 +3242,7 @@ class Engine:
 
     async def _person_model(self, key: str, name: str, kind: str, fetch: bool = True) -> dict | None:
         key = str(key)
-        if fetch and self.tg.ready() and self.people.needs_recent(key):
+        if fetch and key != SERVICE_CHAT and self.tg.ready() and self.people.needs_recent(key):
             lock = self._person_locks.setdefault(key, asyncio.Lock())
             async with lock:
                 if self.people.needs_recent(key):
@@ -3174,7 +3466,7 @@ class Engine:
             raise UserError("Обучение уже идёт")
         if not self.tg.ready():
             raise UserError("Сначала подключи Telegram")
-        ids = [str(c) for c in chat_ids or []][:1000 if only_new else 100]
+        ids = [str(c) for c in chat_ids or [] if str(c) != SERVICE_CHAT][:1000 if only_new else 100]
         if not ids:
             raise UserError("Выбери хотя бы один чат")
         limit = int(limit or 0)

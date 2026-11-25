@@ -199,6 +199,12 @@ DEFAULTS: dict = {
     "vt_key": "",               # ключ VirusTotal (по желанию): туда уходит только хэш файла
     "learn_feeds": True,        # раз в сутки брать свежие базы вирусов abuse.ch (нужен ключ)
     "abuse_key": "",            # личный ключ abuse.ch (auth.abuse.ch): только скачивание списков, файлы никуда не уходят
+    # Защита: ссылки, вход в аккаунт, разводы в переписке
+    "protect_links": True,      # проверять ссылки в сообщениях (на этом компьютере, без сети)
+    "protect_account": True,    # следить за входами в аккаунт Telegram
+    "protect_scam": True,       # антимошенник: правила в личках и группах
+    "protect_scam_ai": True,    # подозрительное по правилам дочитывает Claude
+    "protect_ai_daily": 30,     # не больше стольких проверок Claude в день
     "ui_enter": "suggest",      # Enter в поле: suggest — Yukogram сформулирует | send — отправить как есть
     # Как Premium, только локально
     "ghost": False,             # режим призрака
@@ -248,6 +254,7 @@ LIMITS = {
     "ui_radius": (4, 24),
     "ui_scale": (80, 160),
     "filecheck_max_mb": (1, 200),
+    "protect_ai_daily": (1, 200),
 }
 
 # Предельная длина текстовых настроек

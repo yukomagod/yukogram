@@ -1,13 +1,18 @@
 """Защита (Yukogram 2.3.0): что Yukogram помнит о проверках — пометки сообщений, журнал тревог, известные устройства."""
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from pathlib import Path
 
+log = logging.getLogger("yukogram")
+
 
 class Protect:
-    """Хранятся только итоги (без текста сообщений и без кодов входа)."""
+    """Хранятся только итоги (без текста сообщений и без кодов входа).
+
+    Запись на диск идёт в потоке таймера, поэтому данные меняются и записываются только под одним замком."""
 
     MARKS = 2000
     ALERTS = 300
@@ -61,8 +66,9 @@ class Protect:
         try:
             save_json(self.path, {"marks": self._marks, "alerts": self._alerts, "devices": self._devices,
                                   "ai": self._ai})
-        except OSError:
-            pass
+        except Exception as e:  # noqa: BLE001 — запись не должна ронять ни таймер, ни выход из программы
+            self._dirty = True  # не записалось — попробуем при следующем изменении или выходе
+            log.warning("Защита: итоги проверок не записались на диск (%s)", type(e).__name__)
 
     # ---- пометки сообщений ----
 
@@ -71,33 +77,40 @@ class Protect:
         return f"{cid}:{mid}"
 
     def mark(self, cid, mid) -> dict | None:
-        return self._marks.get(self._key(cid, mid))
+        """Копия пометки (правки копии хранилище не меняют)."""
+        with self._lock:
+            m = self._marks.get(self._key(cid, mid))
+            return {k: list(v) if isinstance(v, list) else v for k, v in m.items()} if isinstance(m, dict) else None
 
     def set_mark(self, cid, mid, data: dict) -> None:
         k = self._key(cid, mid)
         d = dict(data)
         d.setdefault("t", int(time.time()))
-        if (self._marks.get(k) or {}).get("dismissed"):
-            d["dismissed"] = True  # вердикт ИИ позже «Закрыть» плашку не возвращает
-        self._marks[k] = d
-        self.save()
+        with self._lock:
+            if (self._marks.get(k) or {}).get("dismissed"):
+                d["dismissed"] = True  # вердикт ИИ позже «Закрыть» плашку не возвращает
+            self._marks[k] = d
+            self.save()
 
     def dismiss(self, cid, mid) -> None:
-        m = self._marks.setdefault(self._key(cid, mid), {"t": int(time.time())})
-        if not m.get("dismissed"):
-            m["dismissed"] = True
-            self.save()
+        with self._lock:
+            m = self._marks.setdefault(self._key(cid, mid), {"t": int(time.time())})
+            if not m.get("dismissed"):
+                m["dismissed"] = True
+                self.save()
 
     # ---- журнал тревог ----
 
     def alert(self, kind: str, text: str, **data) -> dict:
         row = {"t": int(time.time()), "kind": kind, "text": text, **data}
-        self._alerts.append(row)
-        self.save()
-        return row
+        with self._lock:
+            self._alerts.append(row)
+            self.save()
+        return dict(row)
 
     def alerts(self, n: int = 50) -> list[dict]:
-        return list(reversed(self._alerts[-n:])) if n > 0 else []
+        with self._lock:
+            return [dict(r) for r in reversed(self._alerts[-n:])] if n > 0 else []
 
     # ---- устройства ----
 
@@ -107,29 +120,33 @@ class Protect:
     def see_device(self, h, info: dict | None = None) -> bool:
         """True — устройство раньше не встречалось."""
         h = str(h)
-        new = h not in self._devices
-        if new:
-            self._devices[h] = {"first_seen": int(time.time()), "trusted": False, "info": dict(info or {})}
-            self.save()
-        elif info and self._devices[h].get("info") != info:
-            self._devices[h]["info"] = dict(info)
-            self.save()
+        with self._lock:
+            new = h not in self._devices
+            if new:
+                self._devices[h] = {"first_seen": int(time.time()), "trusted": False, "info": dict(info or {})}
+                self.save()
+            elif info and self._devices[h].get("info") != info:
+                self._devices[h]["info"] = dict(info)
+                self.save()
         return new
 
     def trust(self, h, yes: bool = True) -> None:
-        d = self._devices.get(str(h))
-        if d is not None and d.get("trusted") != bool(yes):
-            d["trusted"] = bool(yes)
-            self.save()
+        with self._lock:
+            d = self._devices.get(str(h))
+            if d is not None and d.get("trusted") != bool(yes):
+                d["trusted"] = bool(yes)
+                self.save()
 
     # ---- расход ИИ ----
 
     def ai_today(self) -> int:
-        return self._ai["n"] if self._ai["day"] == time.strftime("%Y-%m-%d") else 0
+        with self._lock:
+            return self._ai["n"] if self._ai["day"] == time.strftime("%Y-%m-%d") else 0
 
     def ai_used(self) -> None:
         day = time.strftime("%Y-%m-%d")
-        if self._ai["day"] != day:
-            self._ai = {"day": day, "n": 0}
-        self._ai["n"] += 1
-        self.save()
+        with self._lock:
+            if self._ai["day"] != day:
+                self._ai = {"day": day, "n": 0}
+            self._ai["n"] += 1
+            self.save()

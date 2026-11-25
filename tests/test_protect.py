@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import time
 import unittest
 
@@ -452,6 +454,61 @@ class ProtectTgTest(unittest.TestCase):
         self.assertTrue(s.mark("1", 2)["dismissed"])
         s.flush()
 
+    def test_protect_changes_wait_for_the_disk_write_and_write_errors_are_quiet(self):
+        """Запись идёт в потоке таймера: данные меняются только под замком, а сбой записи программу не роняет."""
+        import tempfile
+        import threading
+        from pathlib import Path
+        from yukogram import config
+        s = protect.Protect(Path(tempfile.mkdtemp()) / "protect.json")
+        s.SAVE_DELAY = 3600
+        s.see_device("h", {"a": 1})
+        s.set_mark("1", 1, {"level": "warn"})
+        changes = {  # что меняем → что при этом видно в данных
+            "set_mark": (lambda: s.set_mark("1", 1, {"level": "strong"}), lambda: s._marks["1:1"]["level"]),
+            "dismiss": (lambda: s.dismiss("1", 2), lambda: "1:2" in s._marks),
+            "alert": (lambda: s.alert("scam", "t"), lambda: len(s._alerts)),
+            "see_device": (lambda: s.see_device("h2", {"a": 2}), lambda: "h2" in s._devices),
+            "trust": (lambda: s.trust("h", True), lambda: s._devices["h"]["trusted"]),
+            "ai_used": (s.ai_used, lambda: s._ai["n"])}
+        for name, (change, seen) in changes.items():
+            held, release = threading.Event(), threading.Event()
+
+            def hold():
+                with s._lock:  # так держит замок запись на диск
+                    held.set()
+                    release.wait(5)
+            holder = threading.Thread(target=hold)
+            holder.start()
+            self.assertTrue(held.wait(5))
+            before = seen()
+            worker = threading.Thread(target=change)
+            worker.start()
+            worker.join(0.2)
+            self.assertEqual(seen(), before, f"{name}: данные меняются, пока идёт запись на диск")
+            release.set()
+            holder.join(5)
+            worker.join(5)
+            self.assertFalse(worker.is_alive(), name)
+            self.assertNotEqual(seen(), before, name)
+        got = s.mark("1", 1)
+        got["level"] = "чужая правка"
+        self.assertEqual(s.mark("1", 1)["level"], "strong", "наружу отдаётся копия пометки")
+        old = config.save_json
+
+        def broken(path, data):
+            raise RuntimeError("dictionary changed size during iteration")
+        config.save_json = broken
+        try:
+            with _Capture() as h:
+                s.flush()  # не бросает
+        finally:
+            config.save_json = old
+        self.assertTrue([x for x in h.lines if "RuntimeError" in x])
+        self.assertFalse([x for x in h.lines if "dictionary changed" in x], "в лог — только вид ошибки")
+        s.flush()  # не записанное записывается при следующей возможности
+        self.assertTrue(s.path.exists())
+
     def test_login_code_not_logged(self):
         import asyncio
         import logging
@@ -679,6 +736,271 @@ class RealTgTest(unittest.TestCase):
         self.assertEqual([x[0] for x in seen], ["async", "async", "sync", "sync"])
         self.assertEqual(seen[0][1], "code")
         self.assertEqual(seen[1][1]["hash"], "1")
+
+    def test_new_message_tells_if_sender_is_a_contact(self):
+        """Для антимошенника: в контактах ли отправитель и не пометил ли его Telegram (без лишних запросов)."""
+        import types as pytypes
+        from telethon import types as ty
+        got = []
+
+        async def on_message(info, msg):
+            got.append((info, msg))
+
+        def event(sender):
+            async def get_sender():
+                return sender
+            return pytypes.SimpleNamespace(chat_id=42, out=False, message=FakeMsg("привет"), get_sender=get_sender)
+        t = _ready_tg(None, on_message)
+        t._chats["42"] = {"name": "Вася", "kind": "private", "entity": None}
+        asyncio.run(t._on_new(event(ty.User(id=42, contact=True, first_name="Вася"))))
+        asyncio.run(t._on_new(event(ty.User(id=42, fake=True, first_name="Вася"))))
+        asyncio.run(t._on_new(event(None)))  # отправитель скрыт
+        self.assertEqual([(i["contact"], i["tg_scam"]) for i, _ in got], [(True, False), (False, True), (False, False)])
+        self.assertEqual(got[0][1]["text"], "привет")
+
+
+class ScamLLM(T.FakeLLM):
+    """ИИ-заглушка: на проверку разводов (purpose="scam") отвечает своим JSON, остальное — как FakeLLM."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.verdict = {"scam": "unsure", "kind": "", "why": ""}
+        self.scam_users: list[str] = []
+
+    async def __call__(self, system: str, user: str, purpose: str, images=None):
+        if purpose != "scam":
+            return await super().__call__(system, user, purpose, images)
+        self.scam_users.append(user)
+        await asyncio.sleep(0)
+        return json.dumps(self.verdict, ensure_ascii=False), {}, "demo"
+
+
+class ProtectInChats(T.EngineCase):
+    """Ссылки и антимошенник в переписке: пометки, Claude, автоответ, уведомления, служебный чат."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.fake = ScamLLM()
+        llm.FAKE = self.fake
+
+    def mark(self, mid: int, cid: str | None = None) -> dict | None:
+        return self.engine.protect.mark(cid or self.CHAT, mid)
+
+    async def checked(self, mid: int, cid: str | None = None) -> dict:
+        """Пометка, когда Claude уже посмотрел сообщение (или его не спрашивали и записали почему)."""
+        def done() -> bool:
+            m = self.mark(mid, cid) or {}
+            return bool(m.get("ai") or m.get("ai_skipped"))
+        self.assertTrue(await T.until(done), "проверка сообщения не закончилась")
+        return self.mark(mid, cid)
+
+    async def send_in(self, text: str, cid: str | None = None) -> int:
+        await self.incoming(text, cid)
+        return self.engine.tg._next
+
+    def scam_notes(self, events: list[dict]) -> list[dict]:
+        return [e for e in events if e["type"] == "notify" and "развод" in e.get("title", "")]
+
+    async def test_code_request_warns_and_stops_autoreply(self) -> None:
+        self.set_chat(mode="auto")
+        mid = await self.send_in("скинь код из смс")
+        self.assertTrue(await T.until(lambda: bool(self.journal("needs_you"))))
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.outs(), [], "автоответ не ушёл")
+        m = await self.checked(mid)
+        self.assertEqual((m["show"], m["level"], m["kind"]), ("warn", "strong", "code"))
+        self.assertIn("scam:code", m["rules"])
+        e = self.journal("needs_you")[-1]
+        self.assertEqual(e["trigger"], "scam")
+        self.assertIn("похоже на развод: просят код", e["note"])
+        view = await self.engine.chat_view(self.CHAT)
+        got = next(x for x in view["messages"] if x["id"] == mid)
+        self.assertEqual((got["scam"]["show"], got["scam"]["kind"]), ("warn", "code"))
+
+    async def test_ai_yes_warns_ai_no_quiet(self) -> None:
+        self.fake.verdict = {"scam": "yes", "kind": "giveaway", "why": "Обещают приз, чтобы выманить данные."}
+        a = await self.send_in("Ты выиграл приз")
+        m = await self.checked(a)
+        self.assertEqual((m["ai"], m["show"], m["kind"], m["why"]),
+                         ("yes", "warn", "giveaway", "Обещают приз, чтобы выманить данные."))
+        self.fake.verdict = {"scam": "no", "kind": "", "why": "Шутка между друзьями."}
+        b = await self.send_in("Ты выиграл приз")
+        m = await self.checked(b)
+        self.assertEqual((m["ai"], m["show"]), ("no", "quiet"))
+        self.assertEqual(len(self.fake.scam_users), 2)
+        ask = self.fake.scam_users[0]
+        self.assertIn("<message>Ты выиграл приз</message>", ask)
+        self.assertIn("Отправитель в контактах: да", ask)
+        self.assertEqual(ask.count("<previous>"), 3, "до трёх предыдущих сообщений")
+        self.assertNotIn("Макс", ask, "имени отправителя Claude не видит")
+        self.assertIn("<previous>Собеседник: Ты выиграл приз</previous>", self.fake.scam_users[1])
+        view = await self.engine.chat_view(self.CHAT)
+        shown = {x["id"]: x.get("scam") for x in view["messages"]}
+        self.assertEqual((shown[a]["show"], shown[b]["show"]), ("warn", "quiet"))
+
+    async def test_ai_daily_cap_and_low_limits(self) -> None:
+        from yukogram.engine import limits_low
+        lim = self.engine.limits
+        lim.headers("anthropic", {"anthropic-ratelimit-requests-limit": "100",
+                                  "anthropic-ratelimit-requests-remaining": "5"})  # израсходовано 95%
+        mid = await self.send_in("Ты выиграл приз")
+        m = await self.checked(mid)
+        self.assertEqual(self.fake.scam_users, [], "лимиты на исходе — Claude не спрашиваем")
+        self.assertEqual((m["ai"], m["show"]), ("", "quiet"))  # средний признак без Claude — тихая пометка
+        self.assertIn("на исходе", m["ai_skipped"])
+        self.assertTrue(limits_low({"kind": "subscription", "status": "allowed", "windows": [{"used": 0.95}]}))
+        self.assertTrue(limits_low({"kind": "subscription", "status": "allowed_warning", "windows": [{"used": 0.4}]}))
+        self.assertTrue(limits_low({"kind": "subscription", "status": "rejected", "windows": []}))
+        self.assertFalse(limits_low({"kind": "subscription", "status": "allowed", "windows": [{"used": 0.89}]}))
+        self.assertFalse(limits_low({"kind": "subscription", "status": "", "windows": []}), "ещё не знаем — не мешаем")
+        self.assertFalse(limits_low({"kind": "local"}))
+        lim.headers("anthropic", {"anthropic-ratelimit-requests-limit": "100",
+                                  "anthropic-ratelimit-requests-remaining": "100"})
+        for i in range(30):
+            await self.send_in(f"Ты выиграл приз {i}")
+        self.assertTrue(await T.until(lambda: len(self.fake.scam_users) == 30))
+        last = await self.send_in("Ты выиграл приз 31")
+        m = await self.checked(last)
+        self.assertEqual(len(self.fake.scam_users), 30, "31-я проверка за день — без Claude")
+        self.assertEqual((m["ai_skipped"], m["show"]), ("лимит на сегодня", "quiet"))
+        self.assertEqual(self.engine.protect.ai_today(), 30)
+
+    async def test_channel_not_scam_checked_but_links_marked(self) -> None:
+        cid = "-1001000000001"
+        msg = {"id": 990101, "out": False, "t": int(time.time()), "who": "Новости Yukogram",
+               "text": "Ты выиграл приз! Забери здесь", "media": "", "emoji": "", "fwd": False, "sid": cid,
+               "links": [{"url": "https://telegrarn.org/gift", "text": "telegram.org", "via": "text"}]}
+        self.engine.tg._chats[cid]["msgs"].append(dict(msg))
+        self.drain()
+        await self.engine._on_message({"chat_id": cid, "name": "Новости Yukogram", "kind": "channel"}, dict(msg))
+        await asyncio.sleep(0.1)
+        ev = [e for e in self.drain() if e["type"] == "message"][-1]
+        self.assertEqual(ev["msg"]["links"][0]["verdict"]["level"], "danger", "новый пост несёт вердикт ссылки")
+        self.assertNotIn("scam", ev["msg"])
+        self.assertIsNone(self.engine.protect.mark(cid, 990101), "каналы на разводы не проверяются")
+        self.assertEqual(self.fake.scam_users, [])
+        view = await self.engine.chat_view(cid)
+        got = next(x for x in view["messages"] if x["id"] == 990101)
+        self.assertEqual(got["links"][0]["verdict"]["rule"], "shown")  # подписано telegram.org, ведёт на telegrarn.org
+        self.assertNotIn("scam", got)
+
+    async def test_bot_message_in_group_history_gets_link_marks(self) -> None:
+        cid = "-1005"
+        bot = {"id": 990201, "out": False, "t": int(time.time()), "who": "Бот раздач", "text": "Забирай подарок",
+               "media": "", "emoji": "", "fwd": False, "sid": "5550001",
+               "links": [{"url": "https://steam-gift.com/x", "text": "Забрать", "via": "button"}],
+               "buttons": [[{"text": "Забрать", "url": "https://steam-gift.com/x"}, {"text": "Нет", "url": ""}]]}
+        self.engine.tg._chats[cid]["msgs"].append(bot)  # сообщения ботов Yukogram видит только в истории
+        pages = ((await self.engine.chat_view(cid))["messages"], (await self.engine.chat_older(cid, 990202))["messages"],
+                 (await self.engine.chat_around(cid, 990201))["messages"])
+        for msgs in pages:
+            m = next(x for x in msgs if x["id"] == 990201)
+            self.assertEqual(m["links"][0]["verdict"]["level"], "danger")
+            self.assertEqual(m["buttons"][0][1]["url"], "")
+            self.assertNotIn("scam", m)
+        self.assertIsNone(self.engine.protect.mark(cid, 990201))
+        self.assertEqual(self.fake.scam_users, [], "ботов Claude не проверяет")
+
+    async def test_notify_only_private_warn(self) -> None:
+        self.drain()
+        a = await self.send_in("скинь код из смс")  # личка: плашка и уведомление
+        b = await self.send_in("скинь код из смс", "-1005")  # группа: только плашка
+        c = await self.send_in("Ты выиграл приз")  # тихая пометка: без уведомления
+        for cid, mid in ((self.CHAT, a), ("-1005", b), (self.CHAT, c)):
+            await self.checked(mid, cid)
+        self.assertEqual((self.mark(b, "-1005")["show"], self.mark(c)["show"]), ("warn", "quiet"))
+        await asyncio.sleep(0.05)
+        notes = self.scam_notes(self.drain())
+        self.assertEqual(len(notes), 1)
+        self.assertEqual((notes[0]["chat_id"], notes[0]["title"], notes[0]["level"]),
+                         (self.CHAT, "Похоже на развод от Макс", "warn"))
+        self.assertIn("просят код", notes[0]["body"].lower())
+        alerts = [x for x in self.engine.protect.alerts() if x["kind"] == "scam"]
+        self.assertEqual(len(alerts), 2, "в журнал «Защиты» — оба предупреждения")
+        self.assertFalse([x for x in alerts if "смс" in x["text"]], "текста сообщения в журнале нет")
+        # то же сообщение пришло ещё раз (так бывает) — ни второй проверки, ни второго уведомления
+        asked = len(self.fake.scam_users)
+        again = next(x for x in self.engine.tg._chats[self.CHAT]["msgs"] if x["id"] == a)
+        await self.engine._on_message({"chat_id": self.CHAT, "name": "Макс", "kind": "private", "contact": True},
+                                      dict(again))
+        await asyncio.sleep(0.1)
+        events = self.drain()
+        self.assertEqual(self.scam_notes(events), [])
+        self.assertEqual(len(self.fake.scam_users), asked)
+        self.assertEqual([e["msg"]["scam"]["show"] for e in events if e["type"] == "message"], ["warn"])
+
+    async def test_service_chat_closed(self) -> None:
+        t = self.engine.tg
+        now = int(time.time())
+        t._chats["777000"] = {"name": "Telegram", "kind": "private", "msgs": [
+            {"id": 1, "out": False, "t": now, "who": "Telegram", "text": "Код для входа: 12345", "media": "",
+             "emoji": "", "fwd": False, "sid": "777000"}]}
+        calls = {"chat_view": lambda: self.engine.chat_view("777000"),
+                 "summary": lambda: self.engine.summary("777000"),
+                 "chat_older": lambda: self.engine.chat_older("777000", 5),
+                 "chat_around": lambda: self.engine.chat_around("777000", 1),
+                 "chat_search": lambda: self.engine.chat_search("777000", "код"),
+                 "translate": lambda: self.engine.translate("777000", 1),
+                 "suggest": lambda: self.engine._generate("777000"),
+                 "send": lambda: self.engine.send("777000", ["привет"]),
+                 "mark_read": lambda: self.engine.mark_read("777000")}
+        for name, call in calls.items():
+            with self.assertRaises(T.config.UserError, msg=name):
+                await call()
+        self.assertEqual(self.fake.calls, 0, "в ИИ из служебного чата ничего не ушло")
+        self.assertEqual(len(t._chats["777000"]["msgs"]), 1, "туда ничего не написано")
+        self.assertNotIn("777000", getattr(t, "read_marks", []))
+        # свою копию не пишем, и сохранённое прежними версиями не подмешиваем
+        hist = await t.history("777000", 10)
+        self.assertEqual([m["id"] for m in self.engine._with_archive("777000", hist)], [1])
+        self.assertIsNone(self.engine.archive.get("777000", 1))
+        self.engine.archive.add("777000", [{"id": 2, "t": now - 60, "text": "Код для входа: 54321"}])
+        self.engine.archive.delete("777000", [2])
+        self.assertEqual([m["id"] for m in self.engine._with_archive("777000", hist)], [1])
+
+    async def test_dismiss_counts_false_alarm(self) -> None:
+        mid = await self.send_in("скинь код из смс")
+        await self.checked(mid)
+        self.drain()
+        self.engine.scam_dismiss(self.CHAT, mid)
+        self.assertTrue(self.mark(mid)["dismissed"])
+
+        def bad() -> int:
+            return self.engine.threats._one("SELECT bad FROM rules WHERE rule = ?", ("scam:code",))["bad"]
+        self.assertEqual(bad(), 1, "«Это не развод» — ложная тревога для этих примет")
+        ev = [e for e in self.drain() if e["type"] == "protect"]
+        self.assertEqual((ev[-1]["chat_id"], ev[-1]["msg_id"], ev[-1]["mark"]), (self.CHAT, mid, None))
+        self.engine.scam_dismiss(self.CHAT, mid)  # второй раз не считается
+        self.assertEqual(bad(), 1)
+        view = await self.engine.chat_view(self.CHAT)
+        self.assertNotIn("scam", next(x for x in view["messages"] if x["id"] == mid))
+
+    async def test_block_reports_and_blocks_sender(self) -> None:
+        mid = await self.send_in("скинь код из смс")
+        await self.checked(mid)
+        self.assertEqual(await self.engine.scam_block(self.CHAT, mid), {"blocked": True, "reported": True})
+        self.assertEqual(self.engine.tg.blocked, [(self.CHAT, "102")])
+        gid = await self.send_in("скинь код из смс", "-1005")
+        self.assertEqual(await self.engine.scam_block("-1005", gid), {"blocked": True, "reported": False})
+        self.assertEqual(self.engine.tg.blocked[-1], ("-1005", "102"), "в группе — тот, кто написал")
+        with self.assertRaises(T.config.UserError):
+            await self.engine.scam_block(self.CHAT, 424242)  # нет такого сообщения
+
+    async def test_link_check_route_and_settings(self) -> None:
+        r = self.engine.link_check("https://telegrarn.org", "telegram.org")
+        self.assertEqual((r["level"], r["rule"]), ("danger", "shown"))
+        s = self.engine.settings
+        self.assertEqual([s[k] for k in ("protect_links", "protect_account", "protect_scam", "protect_scam_ai",
+                                         "protect_ai_daily")], [True, True, True, True, 30])
+        s.update({"protect_ai_daily": 999})
+        self.assertEqual(s["protect_ai_daily"], 200)
+        s.update({"protect_ai_daily": 0})
+        self.assertEqual(s["protect_ai_daily"], 1)
+        s.update({"protect_scam": False})
+        mid = await self.send_in("скинь код из смс")
+        await asyncio.sleep(0.1)
+        self.assertIsNone(self.mark(mid), "антимошенник выключен — не проверяем")
+        self.assertEqual(self.fake.scam_users, [])
 
 
 if __name__ == "__main__":

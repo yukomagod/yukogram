@@ -531,6 +531,21 @@ def create_app(engine: Engine, port: int) -> Starlette:
     async def fc_mark(request, body):
         return await engine.file_check_mark(str(body.get("key", "")), str(body.get("mark", "")))
 
+    def _cid_mid(body) -> tuple[str, int]:
+        try:
+            return str(body.get("cid", "")), int(body.get("mid"))
+        except (TypeError, ValueError):
+            raise UserError("Не понял, какое сообщение")
+
+    async def protect_dismiss(request, body):
+        return engine.scam_dismiss(*_cid_mid(body))
+
+    async def protect_block(request, body):
+        return await engine.scam_block(*_cid_mid(body))
+
+    async def protect_link(request, body):
+        return engine.link_check(str(body.get("url") or ""), str(body.get("shown") or ""))
+
     async def rep_set(request, body):
         try:
             value = int(body.get("value", 0))
@@ -693,6 +708,9 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/filecheck/history", fc_history),
         r("/api/filecheck/explain", fc_explain, P),
         r("/api/filecheck/mark", fc_mark, P),
+        r("/api/protect/dismiss", protect_dismiss, P),
+        r("/api/protect/block", protect_block, P),
+        r("/api/protect/link", protect_link, P),
         r("/api/rep", rep_set, P),
         r("/api/learn", learn_get),
         r("/api/learn/sync", learn_sync, P),
