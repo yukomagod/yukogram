@@ -3245,8 +3245,8 @@ class Engine:
                 said = "Заблокирован" if do == "block" else "Разблокирован"
         except Exception as e:
             self._own_delete.pop(cid, None)
-            if isinstance(e, FloodWait):
-                self._flood(e)
+            if isinstance(e, FloodWait):  # ожидание у каждого метода своё — авто-ответы не трогаем
+                raise UserError(f"Telegram просит подождать {e.seconds} сек — попробуй позже") from e
             raise
         if do in ("clear", "delete"):
             self.archive.clear_chat(cid)
@@ -3326,8 +3326,7 @@ class Engine:
         try:
             got = await self.tg.create_chat(kind, title, about, ids)
         except FloodWait as e:
-            self._flood(e)
-            raise
+            raise UserError(f"Telegram просит подождать {e.seconds} сек — попробуй позже") from e
         missing = [self.tg.chat_info(m)["name"] for m in got.get("missing") or []]
         note = "через Yukogram" + (f"; не добавлены: {', '.join(missing)}" if missing else "")
         self._log("info", got["id"], f"Создана группа «{title}»" if kind == "group" else f"Создан канал «{title}»",

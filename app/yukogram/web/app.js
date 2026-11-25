@@ -1177,13 +1177,25 @@ function renderFtabs() {
 }
 function onChatFlags(ev) {
   const c = chatOf(ev.chat_id);
-  if (c) Object.assign(c, ev.flags || {});
-  fixFilter();
-  renderFtabs();
-  renderChatList();
-  renderNav();
-  if (S.cur === ev.chat_id && S.view) renderChatHead();
+  if (c) {
+    const newlyPinned = ev.flags?.pinned === true && !c.pinned;
+    Object.assign(c, ev.flags || {});
+    if (newlyPinned) S.chats = [c, ...S.chats.filter((x) => x !== c)]; // закрепили на телефоне — наверх, как здесь
+  }
+  if (S.cur === ev.chat_id) chatFlagsHead = true;
+  if (chatFlagsFrame) return; // пачка событий (папка с 30 чатами) — одна перерисовка на кадр
+  chatFlagsFrame = requestAnimationFrame(() => {
+    chatFlagsFrame = 0;
+    fixFilter();
+    renderFtabs();
+    renderChatList();
+    renderNav();
+    if (chatFlagsHead && S.view) renderChatHead();
+    chatFlagsHead = false;
+  });
 }
+let chatFlagsFrame = 0;
+let chatFlagsHead = false;
 
 function renderNav() {
   if (!S.state) return;
@@ -1277,6 +1289,7 @@ async function loadChats() {
   renderNav();
 }
 let reloadChatsTimer = 0;
+let archReloadAt = 0;
 function scheduleReloadChats() { clearTimeout(reloadChatsTimer); reloadChatsTimer = setTimeout(loadChats, 1500); }
 
 function renderChatList() {
@@ -2596,7 +2609,10 @@ function onMessage(ev) {
     if (!m.out && S.cur !== c.id) c.unread = (c.unread || 0) + 1;
     if (!c.pinned) S.chats = [c, ...S.chats.filter((x) => x !== c)];
     renderChatList();
-    if (c.archived) scheduleReloadChats();
+    if (c.archived && !isMuted(c) && !m.out && Date.now() - archReloadAt > 30000) {
+      archReloadAt = Date.now(); // в архиве шумят заглушённые — список не перегружаем чаще раза в 30 с
+      scheduleReloadChats();
+    }
   } else if (S.chatsLoaded) {
     scheduleReloadChats();
   }
@@ -3008,7 +3024,7 @@ document.addEventListener('change', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (!S.newChat || !$('#newmodal:not(.closing)')) return;
-  if (e.key === 'Escape' && !$('#ctxmenu')) { e.preventDefault(); closeNewChat(); }
+  if (e.key === 'Escape' && !$('#ctxmenu')) { e.preventDefault(); e.stopImmediatePropagation(); closeNewChat(); }
   else if (e.key === 'Enter' && e.target.id === 'new-title' && !e.isComposing) { e.preventDefault(); newChatCreate(); }
 });
 

@@ -1473,6 +1473,8 @@ body.send-dragging::after { content: "Отпусти — отправлю в э�
 .ask-text { margin: 0; line-height: 1.5; }
 .btn.danger-fill { background: var(--red); color: #fff; border-color: transparent; }
 .btn.danger-fill:hover { background: var(--red); filter: brightness(1.08); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .btn.danger-fill { color: #10121a; } }
+:root[data-theme="dark"] .btn.danger-fill, :root[data-theme="night"] .btn.danger-fill { color: #10121a; }
 @media (max-width: 600px) { .ask-panel { width: min(440px, calc(100vw - 32px)); height: auto; border-radius: 14px; } }
 
 /* ---- новая группа и канал ---- */

@@ -1811,6 +1811,9 @@ class TG:
             return await self._guard(coro)
         except errors.FloodWaitError as e:
             raise _flood(e) from e
+        except errors.UserCreatorError as e:
+            raise UserError("Ты создатель — Telegram не даёт создателю просто выйти. Удали группу или канал "
+                            "в Telegram на телефоне или передай права владельца") from e
         except errors.PinnedDialogsTooMuchError as e:
             raise UserError("Закреплено уже слишком много чатов — сначала открепи какой-нибудь") from e
         except errors.ChannelsTooMuchError as e:
@@ -1876,6 +1879,7 @@ class TG:
         """Прочитать чат и снять метку «непрочитано»."""
         peer = await self._chat_peer(chat_id)
         await self._run(self.client.send_read_acknowledge(peer), "отметил чат прочитанным")
+        self._dialogs_cache = (0.0, self._dialogs_cache[1])
         if self.chat_flags(chat_id)["unread_mark"]:
             await self.set_unread_mark(chat_id, False)
 
@@ -1902,6 +1906,7 @@ class TG:
                 peer, max_id=last[0].id if last else 0, for_everyone=False), "очистил историю")
         else:
             await self._wipe_history(peer, True, both and kind == "private", "очистил историю", "Очистить историю")
+        self._dialogs_cache = (0.0, self._dialogs_cache[1])
 
     async def delete_chat(self, chat_id: str, both: bool = False) -> None:
         """Личка и обычная группа (из группы сначала выходим)."""
@@ -1917,7 +1922,6 @@ class TG:
             except UserError as e:
                 if not isinstance(e.__cause__, errors.UserNotParticipantError):  # уже вышел раньше — просто чистим
                     raise
-            self._set_flags(chat_id, joined=False)
             await self._wipe_history(peer, False, False, "удалил чат", "Удалить чат")
         else:
             raise UserError("Из этого чата можно только выйти")

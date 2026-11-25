@@ -474,7 +474,27 @@ class TgActionsGuards(TgCase):
             functions.messages.DeleteHistoryRequest: errors.RPCError(request=None, message="ODD", code=400)})
         with self.assertRaises(UserError):
             await t.delete_chat("-4")
-        self.assertFalse(t.chat_info("-4")["joined"])                      # вышли насовсем — повтор не упрётся в «не участник»
+        self.assertTrue(t.chat_info("-4")["joined"])                       # не вышло дочиста — повтор не упрётся в «не участник»
+        t.client.replies[functions.messages.DeleteHistoryRequest] = self.done()
+        await t.delete_chat("-4")                                          # повтор: «уже вышел» терпим, чистим дальше
+        self.assertFalse(t.chat_info("-4")["joined"])
+
+    async def test_leave_as_creator_is_russian(self):
+        from telethon import errors, functions
+        t, _ = await self._tg({functions.channels.LeaveChannelRequest: errors.UserCreatorError(request=None)})
+        with self.assertRaises(UserError) as cm:
+            await t.leave("-1001000000002")
+        self.assertIn("Ты создатель", str(cm.exception))
+
+    async def test_read_and_clear_reset_dialogs_cache(self):
+        from telethon import functions
+        t, _ = await self._tg({functions.messages.DeleteHistoryRequest: self.done()})
+        t._dialogs_cache = (time.time(), t._dialogs_cache[1])
+        await t.read_chat("101")
+        self.assertEqual(t._dialogs_cache[0], 0.0)
+        t._dialogs_cache = (time.time(), t._dialogs_cache[1])
+        await t.clear_history("101")
+        self.assertEqual(t._dialogs_cache[0], 0.0)
 
     async def test_retry_hint_names_the_pressed_button(self):
         from telethon import functions, types
@@ -619,12 +639,13 @@ class EngineChats(T.EngineCase):
         self.assertEqual([(x["chat_id"], x.get("do")) for x in self.journal("info")][-2:],
                          [("101", "delete"), ("-1001000000001", "leave")])
 
-    async def test_flood_wait_pauses_auto_replies(self):
+    async def test_flood_wait_does_not_pause_auto_replies(self):
         demo.CHAOS["flood_wait"] = 30
-        with self.assertRaises(tg.FloodWait) as cm:
+        before = self.engine._flood_until
+        with self.assertRaises(UserError) as cm:
             await self.engine.chat_do("101", "pin")
-        self.assertIn("подождать 30 сек", str(cm.exception))
-        self.assertGreater(self.engine._flood_until, time.time())
+        self.assertEqual(str(cm.exception), "Telegram просит подождать 30 сек — попробуй позже")
+        self.assertEqual(self.engine._flood_until, before)
         self.assertFalse(self.engine.tg.chat_flags("101")["pinned"])
 
     async def test_create_chat(self):
