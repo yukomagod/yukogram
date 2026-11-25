@@ -2028,8 +2028,9 @@ function renderReplyTo() {
   </select></label>`;
 }
 
-// Ручные отправки отвечают только на выбранное сообщение (список «Кому ответить» — для ИИ, см. suggestTo)
-const replyToNow = () => quoteFor(S.cur);
+// Ручные отправки отвечают только на выбранное сообщение (список «Кому ответить» — для ИИ, см. suggestTo). Пока полосу
+// ответа прячут выбор, скриншот или правка, отправка уходит без ответа: выбранное остаётся и вернётся вместе с полосой
+const replyToNow = (cid = S.cur) => (S.pick || S.shot || S.msgEdit?.cid === cid ? null : quoteFor(cid));
 
 // ------------------------------------------------------------------ отправка фото, видео и файлов
 
@@ -2243,8 +2244,9 @@ async function sheetSend() {
   });
   sheetBusy('Отправляю…');
   s.handing = true; // окно уже можно закрыть, но загрузки стираем, только если сервер откажет
+  const reply = replyToNow(cid);
   try {
-    await api(`/api/chats/${enc(cid)}/send_files`, { items, caption: s.caption.trim(), compress, reply_to: quoteFor(cid) });
+    await api(`/api/chats/${enc(cid)}/send_files`, { items, caption: s.caption.trim(), compress, reply_to: reply });
   } catch (e) {
     s.handing = false;
     if (s.closed) { dropUploads(s); return; }
@@ -2254,7 +2256,7 @@ async function sheetSend() {
     return;
   }
   s.handing = false;
-  quoteDone(cid);
+  quoteSent(cid, reply);
   s.items.forEach((x) => { x.up = x.thumb = null; }); // загрузки теперь у сервера: он сам сотрёт их, когда файлы уйдут
   if (s.items.some((x) => isVisual(x.file))) saveCompressPref(s.compress);
   if (S.sendSheet === s) closeSendSheet(); // пока шёл ответ, могли открыть новое окно — его не закрываем
@@ -2337,7 +2339,7 @@ async function startRecording() {
   if (S.rec || S.recStarting) return;
   if (!canSendHere()) { toast('В этот чат писать нельзя', 'err'); return; }
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') { toast('Это окно не умеет записывать звук', 'err'); return; }
-  const cid = S.cur, reply = quoteFor(cid);
+  const cid = S.cur, reply = replyToNow(cid);
   S.recStarting = true;
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
@@ -2442,7 +2444,7 @@ async function sendRecording() {
     const up = await uploadBlob(rec.cid, new Blob(rec.chunks, { type }), /ogg/i.test(type) ? 'voice.ogg' : 'voice.webm', type.split(';')[0]);
     await api(`/api/chats/${enc(rec.cid)}/send_voice`, { id: up.id, levels: thinOut(rec.levels, 3000),
       dur: Math.round(secs * 100) / 100, reply_to: rec.reply });
-    quoteDone(rec.cid);
+    quoteSent(rec.cid, rec.reply);
   } catch (e) {
     rec.sending = false;
     // Не ушло (чат занят, нет связи с сервером…) — запись возвращается на место: ➤ отправит её снова, 🗑 удалит
@@ -2588,9 +2590,10 @@ function renderPanel() {
 async function sendDoc(id, what) {
   const cid = S.cur;
   if (!cid || !id) return;
+  const reply = replyToNow(cid);
   try {
-    await api(`/api/chats/${enc(cid)}/send_doc`, { doc: id, reply_to: quoteFor(cid) });
-    quoteDone(cid);
+    await api(`/api/chats/${enc(cid)}/send_doc`, { doc: id, reply_to: reply });
+    quoteSent(cid, reply);
   } catch (e) {
     toast(e.message, 'err');
     if (what === 'sticker') { S.panelData.stickers = null; S.panelData.sets = {}; } else S.panelData.gifs = null;
@@ -2730,12 +2733,7 @@ function editsHtml(m) {
 // Сообщение изменили — в открытом чате сразу видно, что было
 function onEdited(ev) {
   if (S.arch && S.page === 'deleted') loadDeleted();
-  if (S.cur !== ev.chat_id || !S.view) return;
-  const m = S.view.messages.find((x) => x.id === ev.id);
-  if (!m) return;
-  m.text = ev.text;
-  m.edits = ev.edits;
-  renderMsgs();
+  patchMsg(ev.chat_id, ev.id, { text: ev.text, edits: ev.edits }); // только этот пузырь, не вся переписка
 }
 
 // Сообщения удалили — в открытом чате они остаются, с пометкой «удалено»
@@ -2771,12 +2769,19 @@ function renderMsgs(opts = {}) {
   const top = S.loadingOlder ? '<div class="older"><span class="spin"></span> Загружаю более ранние…</div>'
     : more ? '<div class="older muted">Листай вверх — загружу более ранние</div>' : '';
   const body = S.view.messages.map((m) => msgHtml(m)).join('') || '<div class="day">Сообщений пока нет</div>';
-  el.innerHTML = top + body + '<div class="double" id="double"></div>';
+  // Вариант ИИ, который сейчас правят, не пересобираем: блок под перепиской переносим как есть — текст правки,
+  // курсор и выделение в нём остаются
+  const dbl = S.editing ? $('#double') : null;
+  const act = dbl && dbl.contains(document.activeElement) ? document.activeElement : null;
+  const range = typeof act?.selectionStart === 'number' ? [act.selectionStart, act.selectionEnd, act.selectionDirection] : null;
+  el.innerHTML = top + body + (dbl ? '' : '<div class="double" id="double"></div>');
+  if (dbl) el.appendChild(dbl);
   el.classList.toggle('shotmode', !!S.shot);
   el.classList.toggle('pickmode', !!S.pick);
   const selSet = S.shot || S.pick;
   if (selSet) $$('#msgs .b[data-mid]').forEach((b) => b.classList.toggle('sel', selSet.has(b.dataset.mid)));
-  renderDouble();
+  if (!dbl) renderDouble();
+  else if (act) { act.focus({ preventScroll: true }); if (range) act.setSelectionRange(...range); }
   renderReplyTo();
   if (opts.to) {
     const b = el.querySelector(`.b[data-mid="${CSS.escape(String(opts.to))}"]`);
@@ -4072,17 +4077,51 @@ function patchMsg(cid, id, patch) {
   if (S.cur !== cid || !S.view) return;
   const m = msgById(id);
   if (!m) return;
+  const retext = patch.text !== undefined && patch.text !== m.text; // правки с одними реакциями текст не меняют
   Object.assign(m, patch);
   const pl = S.pins[cid]?.list;
-  if (patch.text !== undefined && pl && pl.some((q) => String(q.id) === String(id))) loadPins(cid);
-  renderMsgs();
+  if (retext && pl && pl.some((q) => String(q.id) === String(id))) loadPins(cid);
+  if (retext) { syncChatLast(cid, m); renderReplyTo(); }
+  redrawMsg(m);
+}
+// Сообщение поменялось (правка, реакции) — перерисовать только его пузырь и плашку «Защиты» перед ним: остальная
+// переписка, выделенный в ней текст и правка варианта ИИ под ней остаются как были
+function redrawMsg(m) {
+  const box = $('#msgs');
+  const old = box?.querySelector(`.b[data-mid="${CSS.escape(String(m.id))}"]`);
+  if (!old) return;
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  const day = S.lastDay;
+  S.lastDay = dayLabel(m.t); // черта дня перед сообщением уже стоит
+  const tpl = document.createElement('template');
+  tpl.innerHTML = msgHtml(m);
+  S.lastDay = day;
+  const b = tpl.content.querySelector('.b[data-mid]');
+  if (!b) return;
+  const sel = S.shot || S.pick;
+  if (sel) b.classList.toggle('sel', sel.has(String(m.id)));
+  old.replaceWith(b);
+  setScam(S.cur, m.id);
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+// Изменили самое новое сообщение чата — под чатом в списке его новый текст
+function syncChatLast(cid, m) {
+  const c = S.chats.find((x) => x.id === cid), list = S.view?.messages || [];
+  if (!c || !S.view || S.view.jumped) return;
+  let i = list.length - 1;
+  while (i >= 0 && list[i].deleted) i--;
+  if (list[i] !== m) return;
+  c.last = (m.media ? mediaLabel(m.media, m.emoji) + ' ' : '') + (m.text || '');
+  renderChatList();
 }
 function onMsgPatch(ev) {
   const patch = { ...(ev.patch || {}) };
   if (ev.min && Array.isArray(patch.reactions)) {
-    // «минимальное» событие не знает, какая реакция твоя: берём из того, что уже есть
-    const mine = S.cur === ev.chat_id ? msgById(ev.id)?.my_reaction : undefined;
+    // «минимальное» событие не знает, какая реакция твоя: своя отметка остаётся прежней (пока такая реакция есть)
+    const had = (S.cur === ev.chat_id && msgById(ev.id)?.my_reaction) || '';
+    const mine = had && patch.reactions.some((r) => r.e === had) ? had : '';
     patch.reactions = patch.reactions.map((r) => ({ ...r, my: r.e === mine }));
+    patch.my_reaction = mine;
   }
   patchMsg(ev.chat_id, ev.id, patch);
 }
@@ -4152,10 +4191,10 @@ function quoteSent(cid, replyTo) {
 const EDIT_WINDOW = 172800; // сек: свои сообщения можно менять двое суток (в каналах — всегда)
 const FORWARD_TO_MAX = 10;  // в скольких чатах за раз
 // S.msgEdit = {cid, id, orig (цитата исходного), styled, text (что сейчас в поле), draft (что было в поле до правки), busy}
+// Выбранный ответ правка не сбрасывает: пока она идёт, вместо его полосы — полоса «Изменение», после — снова ответ
 function editStart(mid) {
   const m = msgById(mid);
   if (!m || !msgCan(m).edit) return;
-  quoteDone(S.cur);
   const ta = $('#compose');
   S.msgEdit = { cid: S.cur, id: String(m.id), orig: quoteOf(m), styled: !!m.styled, text: String(m.text || ''),
     draft: S.msgEdit && S.msgEdit.cid === S.cur ? S.msgEdit.draft : (ta ? ta.value : ''), busy: false };
@@ -4278,11 +4317,13 @@ async function fwdSend() {
   syncForward();
   try {
     const r = await api(`/api/chats/${enc(f.src)}/msgs/forward`, { ids: f.ids.map(Number), to: [...f.sel], drop_author: f.hide, comment: f.comment });
-    if (S.fwd === f) closeForward();
     const sent = r.sent || [];
+    if (S.fwd === f) { // никуда не ушло — окно остаётся с теми же чатами: выбирать заново не нужно
+      if (sent.length) closeForward(); else { f.busy = false; syncForward(); }
+    }
     if (sent.length) toast(`Переслано в ${sent.length} ${plural(sent.length, 'чат', 'чата', 'чатов')}`);
     for (const x of r.failed || []) toast(`Не переслалось в «${x.name}»: ${x.error}`, 'err');
-    if (S.pick) pickEnd();
+    if (S.pick && sent.length) pickEnd();
   } catch (e) {
     if (S.fwd === f) { f.busy = false; syncForward(); }
     toast(e.message, 'err');
@@ -4310,12 +4351,32 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('#ctxmenu') && !S.askDone && !S.danger) { e.preventDefault(); e.stopImmediatePropagation(); closeForward(); }
 });
 
+// В буфер обмена; окно не дало (нет доступа к буферу) — по-старому, через скрытое поле и «Копировать»
 function copyText(text) {
-  navigator.clipboard.writeText(text).then(() => toast('Скопировано'), () => toast('Скопировать не вышло', 'err'));
+  const done = () => toast('Скопировано');
+  const old = () => {
+    const back = document.activeElement;
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.readOnly = true;
+    ta.setAttribute('aria-hidden', 'true');
+    ta.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    ta.remove();
+    if (back && back !== document.body && back.isConnected) back.focus({ preventScroll: true });
+    if (ok) done(); else toast('Скопировать не вышло', 'err');
+  };
+  let asked = null;
+  try { asked = navigator.clipboard?.writeText ? navigator.clipboard.writeText(text) : null; } catch (e) { asked = null; }
+  if (asked) asked.then(done, old); else old();
 }
 
 // ---- удалить, закреплённое, реакции, выбрать несколько
 const PICK_MAX = 100; // сколько сообщений можно выбрать за раз
+const PIN_LIST = 20;  // сколько закреплённых сервер отдаёт для полосы сверху (самые новые)
 
 // Удалить сообщения (номера); rights.type: private — галочка «Также удалить для <имя>»; basic — «Удалить для всех»
 // (свои или ты админ); super / channel — без галочки
@@ -4379,13 +4440,12 @@ async function unpinAsk(mid) {
   if (!cid) return null;
   const N = S.pins[cid]?.list.length || 0;
   const a = await askDanger({ title: 'Открепить сообщение?', text: 'Оно останется в чате, но уйдёт из закреплённых.',
-    check: N > 1 ? 'Открепить все (' + N + ')' : '', ok: 'Открепить', plain: true });
+    check: N > 1 ? `Открепить все (${N >= PIN_LIST ? PIN_LIST + '+' : N})` : '', ok: 'Открепить', plain: true });
   if (!a) return null;
   const all = !!a.both;
   const r = await run(() => api(`/api/chats/${enc(cid)}/msgs/unpin`, { mid: all ? null : Number(mid) }), all ? 'Все сообщения откреплены' : 'Откреплено');
   if (r && S.cur === cid && S.view) {
     for (const m of S.view.messages) if (all || String(m.id) === String(mid)) m.pinned = false;
-    renderMsgs();
   }
   if (r) loadPins(cid);
   return r;
@@ -4411,8 +4471,7 @@ function onPins(ev) {
   if (S.cur !== ev.chat_id || !S.view) return;
   const ids = (ev.ids || []).map(String);
   for (const m of S.view.messages) if (!ids.length ? !ev.pinned : ids.includes(String(m.id))) m.pinned = !!ev.pinned;
-  renderMsgs();
-  loadPins(ev.chat_id);
+  loadPins(ev.chat_id); // закреп виден только в полосе сверху — переписку не перерисовываем
 }
 
 // ---- реакции
@@ -4422,7 +4481,7 @@ function reactsHtml(m) {
     const off = m.deleted || !msgCan(m).react;
     return '<div class="mreacts">' + m.reactions.map((r) => {
       const my = !!r.my, title = my ? 'Твоя реакция — нажми, чтобы убрать' : 'Поставить такую же';
-      return `<button class="rchip${my ? ' my' : ''}" type="button" ${off ? 'disabled' : `data-act="react-chip" data-id="${esc(m.id)}" data-e="${esc(r.e)}"`} title="${title}">${emoShow(r.e)} ${esc(r.n)}</button>`;
+      return `<button class="rchip${my ? ' my' : ''}" type="button" ${off ? 'disabled' : `data-act="react-chip" data-id="${esc(m.id)}" data-e="${esc(r.e)}"`} title="${title}">${esc(emoShow(r.e))} ${esc(r.n)}</button>`;
     }).join('') + '</div>';
   }
   return m.my_reaction ? `<span class="myreact" title="Твоя реакция">${esc(m.my_reaction)}</span>` : '';
@@ -6206,7 +6265,7 @@ const ACT = {
     const ta = $('#compose');
     const text = ta.value.trim();
     if (!text) { ta.focus(); return; }
-    if (await sendMessages([text], quoteFor(S.cur))) { ta.value = ''; autoGrow(ta); }
+    if (await sendMessages([text], replyToNow())) { ta.value = ''; autoGrow(ta); }
   },
   regen: (a) => doSuggest({ tone: a.dataset.tone, hint: S.view?.live?.suggest?.hint || '' }),
   dismiss: () => run(() => api(`/api/chats/${enc(S.cur)}/dismiss`, {})),
@@ -6226,7 +6285,7 @@ const ACT = {
     const reaction = ta ? '' : (s.variants[i].reaction || '');
     if (!msgs.length && !reaction) { toast('Пустое сообщение', 'err'); return; }
     S.editing = null;
-    await sendMessages(msgs, quoteFor(S.cur) ?? (s.to ? s.to.id : null), reaction ? { reaction, react_to: s.react_to } : null);
+    await sendMessages(msgs, replyToNow() ?? (s.to ? s.to.id : null), reaction ? { reaction, react_to: s.react_to } : null);
   },
   'job-cancel': (a) => run(() => api(`/api/jobs/${enc(a.dataset.id)}/cancel`, {})),
   'job-now': (a) => run(() => api(`/api/jobs/${enc(a.dataset.id)}/now`, {})),

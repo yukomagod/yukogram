@@ -1741,8 +1741,8 @@ body.send-dragging::after { content: "Отпусти — отправлю в э�
 .qbar .qb-body { display: flex; flex-direction: column; flex: 1; min-width: 0; background: none; border: 0; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
 .qbar .qb-body b { color: var(--double); }
 .qbar .qb-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-:root.streamer .qbar .qb-text { filter: blur(6px); transition: filter .15s; }
-:root.streamer .qbar:hover .qb-text { filter: none; }
+:root.streamer .qbar .qb-text, :root.streamer .qbar:not(.ebar) .qb-body b { filter: blur(6px); transition: filter .15s; }
+:root.streamer .qbar:hover .qb-text, :root.streamer .qbar:hover .qb-body b { filter: none; }
 
 .composer.editing [data-act="attach"], .composer.editing [data-act="panel"], .composer.editing [data-act="sched-open"],
 .composer.editing [data-act="suggest-hint"], .composer.editing .cbtn.mic { display: none; }
