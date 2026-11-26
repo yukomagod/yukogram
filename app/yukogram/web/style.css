@@ -1779,3 +1779,33 @@ body.send-dragging::after { content: "Отпусти — отправлю в э�
 .msgs.pickmode .mquote, .msgs.pickmode .rchip { pointer-events: none; }
 :root.streamer .pinmsg .pm-text { filter: blur(6px); transition: filter .15s; }
 :root.streamer .pinmsg .pm-text:hover { filter: none; }
+
+/* ---- медиа ---- */
+.vplayer { display: flex; align-items: center; gap: 10px; min-width: min(260px, 100%); margin: 2px 0 4px; white-space: normal; }
+.vp-btn { flex: none; width: 40px; height: 40px; border-radius: 50%; border: 0; padding: 0; display: grid; place-items: center; background: var(--double); color: #fff; cursor: pointer; }
+.vp-btn svg { width: 18px; height: 18px; }
+.b.out .vp-btn { background: #fff; color: var(--double); }
+.vp-main { flex: 1; min-width: 0; }
+.vwave { display: flex; align-items: center; gap: 2px; height: 28px; cursor: pointer; }
+.vwave i { flex: 1; min-width: 0; width: 3px; max-width: 3px; border-radius: 2px; background: color-mix(in srgb, currentColor 35%, transparent); }
+.vwave i.on { background: var(--double); }
+.b.out .vwave i.on { background: currentColor; }
+.vp-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13.5px; font-weight: 600; }
+.vp-bar { position: relative; height: 4px; margin: 6px 0; border-radius: 2px; background: color-mix(in srgb, currentColor 35%, transparent); cursor: pointer; }
+.vp-bar::after { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: calc(var(--p, 0) * 100%); border-radius: 2px; background: var(--double); }
+.vp-meta { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.vp-rate { border: 0; border-radius: 8px; background: var(--double-soft); color: inherit; font-size: 11.5px; font-weight: 600; padding: 1px 6px; cursor: pointer; }
+.vdot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--double); }
+.b:has(.vplayer) > .media { display: none; }
+.vbox .rring { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: var(--double); stroke-width: 3; stroke-dasharray: 100; stroke-dashoffset: 100; transform: rotate(-90deg); display: none; pointer-events: none; }
+.vbox.playing .rring { display: block; }
+.vbox .vdot { position: absolute; right: 10px; bottom: 10px; width: 9px; height: 9px; }
+.vbox video.rvid, .vbox video.gifv { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; background: transparent; }
+.vbox video.gifv, .b video.stk.gifv { opacity: 0; transition: opacity .2s; }
+.vbox video.gifv.on, .b video.stk.gifv.on { opacity: 1; }
+.vbox.playing > i, .vbox:has(video.gifv.on) > i { display: none; }
+.b video.stk.gifv { display: block; width: 150px; max-width: 100%; height: 1px; margin-bottom: -1px; object-fit: contain; background: transparent; } /* пока не заиграло — тонкая полоска, место держит обложка */
+.b video.stk.gifv.on { height: auto; max-height: 160px; margin-bottom: 0; }
+.b:has(> video.stk.gifv.on) > img.stk { display: none; }
+[data-act="round-toggle"] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { .vbox video.gifv, .b video.stk.gifv { transition: none; } }
