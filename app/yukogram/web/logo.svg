@@ -1,38 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <defs>
-    <linearGradient id="bg" x1="30" y1="18" x2="226" y2="238" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#3FC6FF"/>
-      <stop offset=".5" stop-color="#7457FF"/>
-      <stop offset="1" stop-color="#FF4F9A"/>
-    </linearGradient>
-    <radialGradient id="gloss" cx="78" cy="52" r="170" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#fff" stop-opacity=".42"/>
-      <stop offset=".55" stop-color="#fff" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="wing2" x1="120" y1="80" x2="170" y2="200" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#EDE9FF"/>
-      <stop offset="1" stop-color="#C9C0FF"/>
-    </linearGradient>
-    <linearGradient id="keel" x1="100" y1="150" x2="140" y2="200" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#B7AAFF"/>
-      <stop offset="1" stop-color="#9A88FF"/>
-    </linearGradient>
-    <filter id="sh" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="7" stdDeviation="8" flood-color="#2B0E78" flood-opacity=".38"/>
-    </filter>
-  </defs>
-  <circle cx="128" cy="128" r="124" fill="url(#bg)"/>
-  <circle cx="128" cy="128" r="124" fill="url(#gloss)"/>
-  <circle cx="128" cy="128" r="122.5" fill="none" stroke="#fff" stroke-opacity=".22" stroke-width="3"/>
-  <!-- след за самолётиком -->
-  <path d="M40 186 C70 178 86 166 98 150" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="7" stroke-linecap="round" stroke-dasharray="1 15"/>
-  <!-- самолётик-оригами -->
-  <g filter="url(#sh)" stroke-linejoin="round">
-    <path d="M206 58 L44 120 L108 142 Z" fill="#fff" stroke="#fff" stroke-width="6"/>
-    <path d="M206 58 L108 142 L160 200 Z" fill="url(#wing2)" stroke="url(#wing2)" stroke-width="6"/>
-    <path d="M108 142 L114 196 L134 170 Z" fill="url(#keel)" stroke="url(#keel)" stroke-width="5"/>
-  </g>
-  <!-- искра: это ИИ -->
-  <path d="M196 150 C198 166 204 172 220 174 C204 176 198 182 196 198 C194 182 188 176 172 174 C188 172 194 166 196 150 Z" fill="#fff"/>
-  <circle cx="74" cy="76" r="5" fill="#fff" fill-opacity=".85"/>
+  <circle cx="128" cy="128" r="124" fill="#2C2F3A"/>
+  <polygon points="128,224.1 107.98,124 128,124" fill="#FFFFFF"/>
+  <polygon points="128,224.1 128,124 148.02,124" fill="#C9CCD8"/>
+  <polygon points="66,50.5 109.4,140.4 123.35,129.55" fill="#FFFFFF"/>
+  <polygon points="66,50.5 123.35,129.55 137.3,118.7" fill="#C9CCD8"/>
+  <polygon points="190,50.5 146.6,140.4 132.65,129.55" fill="#C9CCD8"/>
+  <polygon points="190,50.5 132.65,129.55 118.7,118.7" fill="#FFFFFF"/>
 </svg>
