@@ -772,7 +772,7 @@ class ProtectTgTest(unittest.TestCase):
             {"url": "http://app.example/", "text": "Игра", "via": "button"},
             {"url": "http://mini.example/", "text": "Мини", "via": "button"}])
         self.assertEqual(d["buttons"], [[{"text": "Открыть", "url": "http://btn.example/"},
-                                         {"text": "Да", "url": ""},
+                                         {"text": "Да", "url": "", "kind": "callback"},
                                          {"text": "Игра", "url": "http://app.example/"},
                                          {"text": "Мини", "url": "http://mini.example/"}]])
         plain = tg.msg_dict(FakeMsg("привет"))

@@ -172,13 +172,10 @@ def _msg_links(m) -> tuple[list[dict], list[list[dict]]]:
             for row in markup.rows:
                 line = []
                 for b in row.buttons:
-                    is_url = type(b).__name__ in ("KeyboardButtonUrl", "KeyboardButtonUrlAuth", "KeyboardButtonWebView",
-                                               "KeyboardButtonSimpleWebView")
-                    url = (getattr(b, "url", "") or "") if is_url else ""
-                    text = getattr(b, "text", "") or ""
-                    line.append({"text": text, "url": url})
-                    if url:
-                        links.append({"url": url, "text": text, "via": "button"})
+                    bd = button_dict(b)
+                    line.append(bd)
+                    if bd.get("url"):
+                        links.append({"url": bd["url"], "text": bd["text"], "via": "button"})
                 if line:
                     buttons.append(line)
     except Exception:
@@ -248,6 +245,20 @@ def msg_dict(m, who: str = "") -> dict:
     try:  # «изменено» — кроме сообщений, где Telegram просит его не показывать
         if getattr(m, "edit_date", None) and not getattr(m, "edit_hide", False):
             d["edit_t"] = int(m.edit_date.timestamp())
+    except Exception:
+        pass
+    try:  # опрос: вопрос, варианты и итоги (poll_dict)
+        if kind == "poll":
+            mp = getattr(m, "poll", None)
+            p = poll_dict(getattr(mp, "poll", None), getattr(mp, "results", None))
+            if p:
+                d["poll"] = p
+    except Exception:
+        pass
+    try:  # клавиатура бота под полем ввода (keyboard_dict)
+        kb = keyboard_dict(getattr(m, "reply_markup", None))
+        if kb:
+            d["keyboard"] = kb
     except Exception:
         pass
     links, buttons = _msg_links(m)
@@ -484,6 +495,8 @@ class TG:
         self._contacts_owner = ""
         # Сообщения, которые окно проигрывает кусками: (чат, номер) → (когда спросили, сообщение Telethon или None)
         self._media_cache: dict[tuple[str, int], tuple[float, object]] = {}
+        self.on_poll = None  # (чат, номер, опрос) — итоги опроса поменялись
+        self._polls: dict[int, dict] = {}  # опросы, что видело окно: id → {"poll", "where", "chosen", "correct"}
 
     # ---- состояние ----
 
@@ -612,6 +625,7 @@ class TG:
         self.client = None
         self.me = None
         self._media_cache.clear()
+        self._polls.clear()
 
     async def _session_dead(self, e) -> None:
         """Вход больше не действует: отключаемся, откладываем файл входа и просим войти заново.
@@ -687,6 +701,7 @@ class TG:
         self.client.add_event_handler(self._on_reactions, events.Raw(types.UpdateMessageReactions))
         self.client.add_event_handler(self._on_pins, events.Raw((types.UpdatePinnedMessages,
                                                                  types.UpdatePinnedChannelMessages)))
+        self.client.add_event_handler(self._on_poll, events.Raw(types.UpdateMessagePoll))
         self._retry_n = 0
         try:
             await self.dialogs(force=True)
@@ -779,8 +794,7 @@ class TG:
         out = []
         async for d in self.client.iter_dialogs(limit=300):
             ent = d.entity
-            if d.is_user and (getattr(ent, "bot", False) or getattr(ent, "is_self", False)
-                              or getattr(ent, "deleted", False) or d.id == SERVICE_CHAT):
+            if d.is_user and (getattr(ent, "is_self", False) or getattr(ent, "deleted", False) or d.id == SERVICE_CHAT):
                 continue
             kind = "private" if d.is_user else "channel" if (d.is_channel and not d.is_group) else "group"
             flags = self._dialog_flags(d)
@@ -795,11 +809,11 @@ class TG:
                     "last": " ".join(last.split())[:120], "last_out": bool(getattr(m, "out", False)),
                     "t": int(d.date.timestamp()) if d.date else 0, "can_post": can_post(ent, kind),
                     "username": getattr(ent, "username", None) or "", "verified": bool(getattr(ent, "verified", False)),
-                    **flags}
+                    "bot": bool(getattr(ent, "bot", False)), **flags}
             out.append(item)
             self._chats[item["id"]] = {"name": item["name"], "kind": kind, "entity": d.input_entity,
                                        "can_post": item["can_post"], "joined": True, "username": item["username"],
-                                       "rights": msg_rights(ent, kind), **flags}
+                                       "bot": item["bot"], "rights": msg_rights(ent, kind), **flags}
         self._dialogs_cache = (time.time(), out)
         return out
 
@@ -907,6 +921,7 @@ class TG:
             if getattr(m, "action", None) is not None:
                 continue
             who = "" if m.out else (_name(getattr(m, "sender", None)) or info.get("name", ""))
+            self._note_poll(chat_id, m)
             out.append(msg_dict(m, who))
         return out
 
@@ -921,7 +936,8 @@ class TG:
         else:
             kind = "group"
         known = self._chats.get(pid)
-        joined = bool(known and known.get("joined"))
+        # бот: писать ему можно и без переписки — «Запустить» шлёт /start
+        joined = bool(known and known.get("joined")) or (kind == "private" and bool(getattr(ent, "bot", False)))
         name = _name(ent) or "Без имени"
         if not known or not joined:
             self._chats[pid] = {"name": name, "kind": kind, "entity": utils.get_input_peer(ent),
@@ -1393,18 +1409,18 @@ class TG:
         info = self._chats.get(chat_id)
         if info is None:
             chat = await event.get_chat()
-            if chat is None or getattr(chat, "bot", False) or getattr(chat, "is_self", False):
+            if chat is None or getattr(chat, "is_self", False):
                 return None
             info = {"name": _name(chat) or "Без имени", "kind": _event_kind(event),
-                    "entity": await event.get_input_chat()}
+                    "entity": await event.get_input_chat(), "bot": bool(getattr(chat, "bot", False))}
             self._chats[chat_id] = info
         who = ""
         if not event.out:
             sender = await event.get_sender()
-            if getattr(sender, "bot", False):
-                return None
             who = _name(sender) or info["name"]
-        return {"chat_id": chat_id, "name": info["name"], "kind": info["kind"]}, msg_dict(m, who)
+        self._note_poll(chat_id, m)
+        return {"chat_id": chat_id, "name": info["name"], "kind": info["kind"],
+                "bot": bool(info.get("bot"))}, msg_dict(m, who)
 
     async def _on_edit(self, event) -> None:
         """Сообщение изменили (Telegram присылает это и когда меняются только реакции — тогда текст тот же)."""
@@ -1599,17 +1615,17 @@ class TG:
             info = self._chats.get(chat_id)
             if info is None:
                 chat = await event.get_chat()
-                if chat is None or getattr(chat, "bot", False) or getattr(chat, "is_self", False):
+                if chat is None or getattr(chat, "is_self", False):
                     return
                 info = {"name": _name(chat) or "Без имени", "kind": _event_kind(event),
-                        "entity": await event.get_input_chat()}
+                        "entity": await event.get_input_chat(), "bot": bool(getattr(chat, "bot", False))}
                 self._chats[chat_id] = info
             who, mentioned, reply_to_me = "", False, False
             contact = tg_scam = False  # для антимошенника: в контактах ли отправитель, не пометил ли его Telegram
+            from_bot = False  # прислал бот — в его чате или в группе
             if not event.out:
                 sender = await event.get_sender()
-                if getattr(sender, "bot", False):
-                    return
+                from_bot = bool(getattr(sender, "bot", False))
                 who = _name(sender) or info["name"]
                 contact = bool(getattr(sender, "contact", False))
                 tg_scam = bool(getattr(sender, "scam", False) or getattr(sender, "fake", False))
@@ -1622,9 +1638,11 @@ class TG:
                         except Exception:
                             pass
             self._dialogs_cache = (0.0, self._dialogs_cache[1])
+            self._note_poll(chat_id, m)
             await self.on_message({"chat_id": chat_id, "name": info["name"], "kind": info["kind"],
                                    "mentioned": mentioned, "reply_to_me": reply_to_me, "contact": contact,
-                                   "tg_scam": tg_scam}, msg_dict(m, who))
+                                   "tg_scam": tg_scam, "bot": bool(info.get("bot")), "from_bot": from_bot},
+                                  msg_dict(m, who))
         except Exception as e:
             if auth_dead(e):
                 await self._session_dead(e)
@@ -2490,6 +2508,7 @@ class TG:
             if m is None or getattr(m, "action", None) is not None:
                 continue
             who = "" if m.out else (_name(getattr(m, "sender", None)) or name)
+            self._note_poll(chat_id, m)
             out.append(msg_dict(m, who))
         return out
 
@@ -2758,6 +2777,60 @@ class TG:
             req = functions.messages.ReadMessageContentsRequest(id=[int(msg_id)])
         await self._act(req, "отметил голосовое прослушанным")
         return True
+
+    # ---- опросы, кнопки ботов, чаты с ботами ----
+
+    def _note_poll(self, chat_id, m) -> None:
+        """Запомнить опрос из сообщения, которое видело окно: Telegram присылает новые итоги только по номеру опроса
+        (UpdateMessagePoll), без чата и сообщения. Один опрос может лежать в нескольких сообщениях (переслали) — помним
+        все. Свои отметки — из полных итогов: к «min»-итогам они приходят без них. Не больше POLL_KEEP опросов,
+        первыми забываются самые давние."""
+        try:
+            mp = getattr(m, "poll", None)
+            poll = getattr(mp, "poll", None)
+            if poll is None or not getattr(m, "id", None):
+                return
+            rec = self._polls.pop(poll.id, None) or {"where": set(), "chosen": set(), "correct": set()}
+            rec["poll"] = poll
+            rec["where"].add((str(chat_id), int(m.id)))
+            marks = _poll_marks(getattr(mp, "results", None))
+            if marks is not None:
+                rec["chosen"], rec["correct"] = marks
+            self._polls[poll.id] = rec  # свежее — в конец
+            while len(self._polls) > POLL_KEEP:
+                self._polls.pop(next(iter(self._polls)))
+        except Exception:
+            log.exception("Не получилось запомнить опрос")
+
+    def _poll_update(self, update) -> tuple[dict, list[tuple[str, int]]] | None:
+        """Новые итоги опроса (UpdateMessagePoll) -> (опрос для окна, [(чат, номер сообщения)…], где он лежит). Опроса
+        окно не видело — None. «min»-итоги — со своими отметками из запомненного; полные — отметки запоминаются."""
+        rec = self._polls.get(getattr(update, "poll_id", None))
+        if rec is None:
+            return None
+        if getattr(update, "poll", None) is not None:
+            rec["poll"] = update.poll  # опрос поменялся (например, его закрыли)
+        results = getattr(update, "results", None)
+        marks = _poll_marks(results)
+        if marks is not None:
+            rec["chosen"], rec["correct"] = marks
+        p = poll_dict(rec["poll"], results, chosen=rec["chosen"], correct=rec["correct"])
+        return (p, sorted(rec["where"])) if p else None
+
+    async def _on_poll(self, update) -> None:
+        """Итоги опроса поменялись: проголосовал кто-то ещё, ты — с телефона, опрос закрыли. Окну — каждое сообщение,
+        где лежит этот опрос (своя копия опроса на каждое)."""
+        import copy
+        try:
+            got = self._poll_update(update)
+            if got is None or self.on_poll is None:
+                return
+            p, where = got
+            for cid, mid in where:
+                if int(cid) != SERVICE_CHAT:
+                    self.on_poll(cid, mid, copy.deepcopy(p))
+        except Exception:
+            log.exception("Не получилось разобрать итоги опроса")
 
 
 SERVICE_CHAT_TEXT = "Со служебным чатом Telegram Yukogram ничего не делает"
@@ -3137,3 +3210,120 @@ def media_fields(m, kind: str) -> dict:
         except Exception:
             pass
     return out
+
+
+# ---- опросы и боты ----
+
+POLL_KEEP = 500           # опросов помним для живых итогов, не больше: Telegram присылает итоги только по номеру опроса
+COPY_MAX = 256            # знаков текста кнопки «копировать» отдаём окну, не больше
+KB_PLACEHOLDER_MAX = 64   # знаков подсказки бота в поле ввода, не больше
+
+
+def poll_percents(counts: list[int], total: int) -> list[int]:
+    """Проценты вариантов, как у Telegram. С одним ответом (голосов столько же, сколько голосовавших) — в сумме 100, у
+    равных голосов — равные проценты: остаток достаётся вариантам с большим остатком, только если его хватает на
+    всех с тем же числом голосов. С несколькими ответами — каждый от числа голосовавших, с округлением."""
+    counts = [max(0, int(c or 0)) for c in counts]
+    s = sum(counts)
+    total = min(max(0, int(total or 0)), s)
+    if not total:
+        return [0] * len(counts)
+    if s != total:
+        return [(c * 200 + total) // (2 * total) for c in counts]
+    out = [c * 100 // total for c in counts]
+    left = 100 - sum(out)
+    same: dict[int, list[int]] = {}
+    for i, c in enumerate(counts):
+        same.setdefault(c, []).append(i)
+    for c in sorted(same, key=lambda c: (-(c * 100 % total), -c)):
+        if c * 100 % total and len(same[c]) <= left:
+            for i in same[c]:
+                out[i] += 1
+            left -= len(same[c])
+    return out
+
+
+def _twe(x) -> str:
+    """Текст из TextWithEntities (вопрос и варианты опроса в слое 222) — или сама строка (в старых слоях)."""
+    if isinstance(x, str):
+        return x
+    return str(getattr(x, "text", "") or "")
+
+
+def _poll_marks(results) -> tuple[set, set] | None:
+    """Свои отметки в итогах опроса: (байты выбранных тобой вариантов, байты правильных). None — Telegram их не
+    прислал: итогов нет, они «min» (без отметки «твой голос») или без вариантов."""
+    if results is None or getattr(results, "min", False) or not getattr(results, "results", None):
+        return None
+    return ({r.option for r in results.results if getattr(r, "chosen", False)},
+            {r.option for r in results.results if getattr(r, "correct", False)})
+
+
+def poll_dict(poll, results, chosen: set | None = None, correct: set | None = None) -> dict | None:
+    """Опрос для окна: {"q", "opts": [{"text", "n", "pct", "chosen", "correct"}], "total", "voted", "closed", "multi",
+    "quiz", "anon"[, "solution"]}. Варианты — по порядку: номер варианта — его место в списке, байты вариантов в окно не
+    уходят. chosen / correct — свои отметки (байты вариантов), когда итоги их не несут (запомненные к «min»-итогам);
+    не даны — из итогов. Срок опроса вышел — он закрыт. Нет опроса — None."""
+    if poll is None:
+        return None
+    voters = {v.option: v for v in getattr(results, "results", None) or []}
+    answers = list(getattr(poll, "answers", None) or [])
+    got = [voters.get(a.option) for a in answers]
+    counts = [int(getattr(v, "voters", 0) or 0) for v in got]
+    total = int(getattr(results, "total_voters", 0) or 0)
+    opts = [{"text": _twe(a.text), "n": n, "pct": pct,
+             "chosen": a.option in chosen if chosen is not None else bool(getattr(v, "chosen", False)),
+             "correct": a.option in correct if correct is not None else bool(getattr(v, "correct", False))}
+            for a, v, n, pct in zip(answers, got, counts, poll_percents(counts, total))]
+    d = {"q": _twe(getattr(poll, "question", "")), "opts": opts, "total": total,
+         "voted": any(o["chosen"] for o in opts),
+         "closed": bool(getattr(poll, "closed", False)) or 0 < _ts(getattr(poll, "close_date", None)) <= time.time(),
+         "multi": bool(getattr(poll, "multiple_choice", False)), "quiz": bool(getattr(poll, "quiz", False)),
+         "anon": not getattr(poll, "public_voters", False)}
+    solution = _twe(getattr(results, "solution", None))
+    if solution:
+        d["solution"] = solution  # объяснение викторины: Telegram присылает его, когда ты уже ответил
+    return d
+
+
+def button_dict(b) -> dict:
+    """Кнопка под сообщением для окна. Ссылка (адрес, вход через Telegram, Mini App) — {"text", "url"}, как раньше;
+    у прочих "url" пустой и ещё "kind": "callback" — обратный вызов без пароля (нажимается), "copy" — копирует свой
+    текст ("copy", до COPY_MAX знаков), "other" — остальные (игра, оплата, «поделиться», с паролем…). Данные кнопки в
+    окно не уходят."""
+    name = type(b).__name__
+    text = str(getattr(b, "text", "") or "")
+    if name in ("KeyboardButtonUrl", "KeyboardButtonUrlAuth", "KeyboardButtonWebView", "KeyboardButtonSimpleWebView"):
+        return {"text": text, "url": str(getattr(b, "url", "") or "")}
+    if name == "KeyboardButtonCallback" and not getattr(b, "requires_password", False):
+        return {"text": text, "url": "", "kind": "callback"}
+    if name == "KeyboardButtonCopy":
+        return {"text": text, "url": "", "kind": "copy", "copy": str(getattr(b, "copy_text", "") or "")[:COPY_MAX]}
+    return {"text": text, "url": "", "kind": "other"}
+
+
+def keyboard_dict(markup) -> dict | None:
+    """Клавиатура бота под полем ввода: {"rows": [[{"text", "kind"}]], "resize", "once", "persistent", "placeholder"}
+    ("text" — обычная кнопка, шлёт свою надпись; "other" — телефон, место, опрос, выбор чата, Mini App); {"hide": True}
+    — бот её убрал; {"force": True, "placeholder"} — «ответь мне». Подсказка — до KB_PLACEHOLDER_MAX знаков. Без
+    кнопок, кнопки под сообщением или ничего — None."""
+    name = type(markup).__name__
+    if name == "ReplyKeyboardHide":
+        return {"hide": True}
+    if name == "ReplyKeyboardForceReply":
+        return {"force": True, "placeholder": str(getattr(markup, "placeholder", "") or "")[:KB_PLACEHOLDER_MAX]}
+    if name != "ReplyKeyboardMarkup":
+        return None
+    rows = []
+    for row in getattr(markup, "rows", None) or []:
+        line = [{"text": str(getattr(b, "text", "") or ""),
+                 "kind": "text" if type(b).__name__ == "KeyboardButton" else "other"}
+                for b in getattr(row, "buttons", None) or []]
+        if line:
+            rows.append(line)
+    if not rows:
+        return None
+    return {"rows": rows, "resize": bool(getattr(markup, "resize", False)),
+            "once": bool(getattr(markup, "single_use", False)),
+            "persistent": bool(getattr(markup, "persistent", False)),
+            "placeholder": str(getattr(markup, "placeholder", "") or "")[:KB_PLACEHOLDER_MAX]}
