@@ -285,7 +285,7 @@ function onEvent(ev) {
       S.style = ev.summary;
       S.people = null;
       if (S.page === 'style') renderStyle();
-      if (S.page === 'chats' && S.person && S.person.key === S.cur) loadPerson(S.cur, false);
+      if (S.page === 'chats' && S.person && S.person.key === S.cur && !S.view?.chat?.bot) loadPerson(S.cur, false);
       break;
     case 'learn':
       if (S.state) S.state.learning = ev.learning;
@@ -429,7 +429,7 @@ window.addEventListener('resize', () => {
   lastWide = w;
   if (S.page === 'chats' && S.cur) {
     const P = S.person;
-    if (personShown() && (!P || P.key !== S.cur || (!P.loading && !P.fetched))) loadPerson(S.cur, true);
+    if (personShown() && !S.view?.chat?.bot && (!P || P.key !== S.cur || (!P.loading && !P.fetched))) loadPerson(S.cur, true);
     else renderPerson();
   }
 });
@@ -1223,6 +1223,7 @@ function btnLink(m, r, c) {
   return hit || { url: b.url, text: String(b.text ?? ''), via: 'button' };
 }
 function kbtnHtml(m, b, r, c) {
+  const own = botBtnHtml(m, b, r, c); if (own) return own;
   const text = String(b?.text ?? '') || '…';
   const href = b?.url ? safeHref(b.url) : '';
   if (!href) {
@@ -1585,7 +1586,7 @@ function inFolder(c, f) {
   if (f === 'on') return c.mode !== 'off';
   if (f === 'needs') return c.flag === 'needs' || c.flag === 'suggest';
   if (c.archived) return false;
-  if (f === 'private') return c.kind === 'private';
+  if (f === 'private') return c.kind === 'private' && !c.bot;
   if (f === 'group') return c.kind === 'group';
   if (f === 'channel') return c.kind === 'channel';
   return true;
@@ -1606,7 +1607,7 @@ const tgRule = (fid) => {
 function inTgFolder(c, r) {
   if (r.exclude.includes(c.id)) return false;
   if (r.pinned.includes(c.id) || r.include.includes(c.id)) return true;
-  const type = c.kind === 'private' ? (c.contact ? 'contacts' : 'non_contacts') : c.kind === 'group' ? 'groups' : 'broadcasts';
+  const type = c.bot ? 'bots' : c.kind === 'private' ? (c.contact ? 'contacts' : 'non_contacts') : c.kind === 'group' ? 'groups' : 'broadcasts';
   if (!r[type]) return false;
   if (r.exclude_muted && isMuted(c)) return false;
   if (r.exclude_read && !(c.unread || c.unread_mark || c.id === S.cur)) return false; // открытый не уходит, пока открыт
@@ -1795,7 +1796,7 @@ function renderChatList() {
       : `${c.last_out ? '<span class="you">Ты: </span>' : ''}${esc(c.last || '')}`;
     return `<div class="citem ${S.cur === c.id ? 'on' : ''}" data-act="open-chat" data-id="${esc(c.id)}" role="button" tabindex="0">
       ${avatar(c.name, c.id, c.mode)}
-      <div class="cbody"><div class="cline"><span class="cname">${c.kind === 'channel' ? `<span class="gicon">${ICON.megaphone}</span>` : c.kind === 'group' ? `<span class="gicon">${ICON.group}</span>` : ''}<span class="cn">${esc(c.name)}</span>${c.star ? '<span class="cstar" title="Важный чат">★</span>' : ''}${muted ? '<span class="cmute" title="Без звука">🔕</span>' : ''}</span><span class="ctime">${listTime(c.t)}</span></div>
+      <div class="cbody"><div class="cline"><span class="cname">${c.bot ? '<span class="gicon bot" title="Бот">🤖</span>' : ''}${c.kind === 'channel' ? `<span class="gicon">${ICON.megaphone}</span>` : c.kind === 'group' ? `<span class="gicon">${ICON.group}</span>` : ''}<span class="cn">${esc(c.name)}</span>${c.star ? '<span class="cstar" title="Важный чат">★</span>' : ''}${muted ? '<span class="cmute" title="Без звука">🔕</span>' : ''}</span><span class="ctime">${listTime(c.t)}</span></div>
       <div class="cline"><span class="clast">${last}</span><span class="cflags">${flag}${unread}</span></div></div>
     </div>`;
   }).join('') + (q.length >= 2 ? `<div class="hits" id="glob-hits">${globHtml()}</div>` : '')
@@ -1899,7 +1900,7 @@ async function openChat(id) {
     renderChat();
     enterMessages();
     $('#compose')?.focus();
-    loadPerson(id, personShown());
+    if (!v.chat.bot) loadPerson(id, personShown());
     loadScheduled(id);
     loadPins(id);
   } catch (e) {
@@ -2001,6 +2002,7 @@ function renderChat() {
   syncSendMic();
   renderRecBar();
   renderPanel();
+  botChatAfterRender();
 }
 
 // Группа: кому отвечать. Участники — по последним сообщениям; выбранный человек тот же, что и в личке.
@@ -2649,7 +2651,7 @@ function renderChatHead() {
       <span class="tone-wrap" title="Режим ответа: ${esc(tone ? tone.name : '')}"><span class="tone-em" aria-hidden="true">${esc(tone ? tone.emoji : '')}</span><select class="inp tone-sel" id="tone-sel" aria-label="Режим ответа в этом чате">${S.state.tones.map((t) => `<option value="${esc(t.id)}" ${t.id === c.tone ? 'selected' : ''}>${esc(t.emoji)} ${esc(t.name)}</option>`).join('')}</select></span>` : ''}
       <button class="iconbtn hx hx-star starbtn ${c.star ? 'on' : ''}" data-act="star" title="${c.star ? 'Важный чат: уведомления о сообщениях всегда, даже в тихие часы. Нажми, чтобы снять' : 'Сделать важным: уведомления о сообщениях всегда, даже в тихие часы'}" aria-label="Важный чат">${ICON.star}</button>
       <button class="iconbtn hx hx-shot" data-act="shot" title="Скриншот сообщений: выбери сообщения и сохрани картинку" aria-label="Скриншот">${ICON.camera}</button>
-      <button class="iconbtn hx hx-summary" data-act="summary" title="Что я пропустил: Claude коротко перескажет последние сообщения" aria-label="Кратко">${ICON.brief}</button>
+      ${c.bot ? '' : `<button class="iconbtn hx hx-summary" data-act="summary" title="Что я пропустил: Claude коротко перескажет последние сообщения" aria-label="Кратко">${ICON.brief}</button>`}
       ${S.state.settings.ghost ? `<button class="iconbtn hx hx-eye" data-act="mark-read" title="Отметить прочитанным (в режиме призрака Yukogram сам не отмечает)" aria-label="Прочитать">${ICON.eye}</button>` : ''}
       ${dv ? `<button class="iconbtn hx hx-person pbtn" id="pbtn" data-act="person-toggle" aria-controls="person" aria-expanded="false"
           title="Собеседник: какой это человек, его портрет и то, как он пишет">${ICON.person}</button>` : ''}
@@ -2662,7 +2664,7 @@ function renderChatHead() {
 }
 
 // Yukogram работает только там, где ты участвуешь и можешь писать (в каналах он только показывает)
-const dvChat = (c) => c.kind !== 'channel' && c.joined !== false;
+const dvChat = (c) => c.kind !== 'channel' && c.joined !== false && !c.bot;
 
 function csearchHtml() {
   const s = S.csearch;
@@ -2675,7 +2677,7 @@ function csearchHtml() {
 function chatSub(c) {
   if (isTyping(c.id)) return '<span class="typing">печатает…</span>';
   const mode = c.mode === 'auto' ? ' · Yukogram отвечает сам' : c.mode === 'suggest' ? ' · Yukogram подсказывает' : '';
-  const kind = c.kind === 'channel' ? 'канал' : c.kind === 'group' ? 'группа' : 'личная переписка';
+  const kind = c.kind === 'channel' ? 'канал' : c.kind === 'group' ? 'группа' : c.bot ? 'бот' : 'личная переписка';
   return esc(kind + (c.username ? ` · @${c.username}` : '') + (c.joined === false ? ' · ты не подписан' : mode));
 }
 
@@ -2697,7 +2699,7 @@ const photoUrl = (cid, id) => `/api/media/${enc(cid)}/${enc(id)}?token=${enc(win
 
 // В сообщении есть текст не на русском — можно перевести
 const FOREIGN = /[A-Za-z\u00C0-\u024F\u0370-\u03FF\u0590-\u05FF\u0600-\u06FF\u0900-\u097F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]{3,}/;
-const canTranslate = (m) => !m.out && m.text && FOREIGN.test(m.text) && !/[а-яё]{4,}/i.test(m.text);
+const canTranslate = (m) => !m.out && !S.view?.chat?.bot && m.text && FOREIGN.test(m.text) && !/[а-яё]{4,}/i.test(m.text);
 
 function msgHtml(m, fresh) {
   if (m.filtered && !S.unfiltered.has(String(m.id))) {
@@ -3464,7 +3466,7 @@ document.addEventListener('contextmenu', (e) => {
 
 function newChatPeople() {
   const nc = S.newChat, q = nc.q.trim().toLowerCase();
-  const all = S.chats.filter((c) => c.kind === 'private');
+  const all = newChatCandidates(S.chats);
   const list = q ? all.filter((c) => String(c.name || '').toLowerCase().includes(q)) : all;
   if (!list.length) return `<p class="new-empty muted">${all.length ? 'Никого не нашлось' : 'Личных чатов нет — звать некого'}</p>`;
   return list.map((c) => `<label class="new-person"><input type="checkbox" data-new-pick="${esc(c.id)}" ${nc.sel.has(c.id) ? 'checked' : ''}>${avatar(c.name, c.id)}<span>${esc(c.name)}</span></label>`).join('');
@@ -5401,6 +5403,92 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// ---- кнопки ботов
+const BUTTON_PHONE = 'Такую кнопку пока жми в Telegram на телефоне';
+// pressing: «чат:номер:ряд:столбец» нажатых кнопок, ответа на которые ждём
+Object.assign(S, { pressing: new Set() });
+function botBtnHtml(m, b, r, c) {
+  if (!b || b.url) return '';
+  const text = esc(String(b.text ?? '') || '…');
+  const at = `data-id="${esc(m.id)}" data-r="${r}" data-c="${c}"`;
+  if (b.kind === 'callback') {
+    const busy = S.pressing.has(`${S.cur}:${m.id}:${r}:${c}`);
+    return `<button class="kbtn cb${busy ? ' busy' : ''}" type="button" data-act="kbtn-press" ${at}${busy ? ' disabled' : ''}>${busy ? '<span class="spin"></span>' : ''}${text}</button>`;
+  }
+  if (b.kind === 'copy') return `<button class="kbtn cp" type="button" data-act="kbtn-copy" ${at} title="Скопировать">${text}</button>`;
+  return `<button class="kbtn cmd" type="button" data-act="kbtn-other" ${at} title="${BUTTON_PHONE}">${text}</button>`;
+}
+const botBtnOf = (a) => msgById(a.dataset.id)?.buttons?.[Number(a.dataset.r)]?.[Number(a.dataset.c)] || null;
+
+// Нажатие: кнопка крутится, пока бот отвечает (сервер ждёт до 10 секунд); ответ — строкой или окошком
+async function botPress(a) {
+  const cid = S.cur, mid = a.dataset.id, r = Number(a.dataset.r), c = Number(a.dataset.c);
+  const m = msgById(mid), b = botBtnOf(a);
+  const key = `${cid}:${mid}:${r}:${c}`;
+  if (!m || !b || S.pressing.has(key)) return;
+  S.pressing.add(key);
+  redrawMsg(m);
+  try {
+    await botAnswer(await api(`/api/chats/${enc(cid)}/msgs/press`, { mid: Number(mid), row: r, col: c, text: String(b.text ?? '') }));
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    S.pressing.delete(key);
+    const now = S.cur === cid ? msgById(mid) : null;
+    if (now) redrawMsg(now);
+  }
+}
+async function botAnswer(res) {
+  if (!res) return;
+  if (res.text) { if (res.alert) await botAlert(res.text); else toast(res.text); }
+  if (res.url) await openAnswerUrl(res.url, res.verdict);
+}
+// Окошко бота: одна кнопка «Понятно»; Esc и щелчок мимо закрывают его той же цепочкой, что и ask()
+function botAlert(text) {
+  if (S.askDone) S.askDone(false);
+  return new Promise((resolve) => {
+    const m = modalHost('askmodal', 'askmodal');
+    S.askDone = () => { S.askDone = null; closeModal(m); resolve(); };
+    m.innerHTML = `<div class="sm-back" data-act="ask-no"></div>
+      <div class="sm-panel ask-panel info" role="alertdialog" aria-modal="true" aria-labelledby="ask-title">
+        <div class="ask-body"><b id="ask-title">Бот пишет</b><p class="bot-say">${esc(text)}</p></div>
+        <footer class="ask-foot"><button class="btn primary" data-act="ask-yes">Понятно</button></footer>
+      </div>`;
+    setTimeout(() => m.querySelector('[data-act="ask-yes"]')?.focus(), 40);
+  });
+}
+// Адрес из ответа бота — тем же порядком, что и ссылка из сообщения (openMsgLink): проверка, предупреждение, открытие
+async function openAnswerUrl(url, verdict) {
+  const href = safeHref(url);
+  if (!href) return;
+  const ln = { url, text: '', via: 'button', verdict: verdict || undefined };
+  let v = ln.verdict;
+  if (needsCheck(ln, href)) {
+    try {
+      v = stricter(ln.verdict, await api('/api/protect/link', { url: href, shown: '' }));
+    } catch (e) {
+      v = stricter(ln.verdict, { level: 'warn', why: 'не получилось проверить ссылку', host: hostOf(href) });
+    }
+  }
+  if (risky(linkLevel(v))) { linkWarn(href, v); return; }
+  openExternal(href);
+}
+
+// ---- чаты с ботами
+// В чате с ботом ИИ не работает: ни подсказок, ни спора, и Enter — просто отправить
+function botChatAfterRender() {
+  if (!S.view?.chat?.bot) return;
+  $$('#chat [data-act="suggest-hint"], #chat .argue-chip, #chat .kbd-hint').forEach((el) => el.remove());
+  const ta = $('#compose');
+  if (ta) ta.placeholder = 'Сообщение';
+}
+// Кого предлагать в списках: ботов — ни в новую группу, ни в обучение стилю
+function newChatCandidates(chats) { return chats.filter((c) => c.kind === 'private' && !c.bot); }
+function learnCandidates(chats) {
+  const pick = chats.filter((c) => c.kind !== 'channel' && !c.bot).sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'private' ? -1 : 1));
+  return { pick, sel: pick.filter((c) => c.kind === 'private' && !c.bot).slice(0, 10).map((c) => c.id) };
+}
+
 // ------------------------------------------------------------------ собеседник
 
 async function loadPerson(key, fetch) {
@@ -5453,7 +5541,7 @@ function personLearnHtml(d) {
 function renderPerson() {
   const el = $('#person'), root = $('#chat');
   if (!el || !root) return;
-  const open = !!(personShown() && S.cur && S.view);
+  const open = !!(personShown() && S.cur && S.view && !S.view.chat.bot);
   root.classList.toggle('with-person', open);
   el.hidden = !open;
   const btn = $('#pbtn');
@@ -7137,6 +7225,7 @@ const ACT = {
   'set-mode': (a) => setChatField('mode', a.dataset.v),
   suggest: () => doSuggest({}),
   'suggest-hint': async () => {
+    if (S.view?.chat?.bot) return ACT['send-raw']();
     const ta = $('#compose');
     const hint = ta.value.trim();
     if (await doSuggest(hint ? { hint } : {})) { ta.value = ''; autoGrow(ta); }
@@ -7237,8 +7326,9 @@ const ACT = {
     if (!S.chats.length) {
       try { S.chats = (await api('/api/chats')).chats; S.chatsLoaded = true; } catch (e) { toast(e.message, 'err'); return; }
     }
-    S.learnPick = S.chats.filter((c) => c.kind !== 'channel').sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'private' ? -1 : 1));
-    S.learnSel = new Set(S.learnPick.filter((c) => c.kind === 'private').slice(0, 10).map((c) => c.id));
+    const lc = learnCandidates(S.chats);
+    S.learnPick = lc.pick;
+    S.learnSel = new Set(lc.sel);
     renderLearn();
   },
   'learn-go': () => run(async () => {
@@ -7588,6 +7678,9 @@ Object.assign(ACT, {
     renderPollForm();
   },
   'pf-send': () => pollFormSend(),
+  'kbtn-press': (a) => botPress(a),
+  'kbtn-copy': (a) => { const b = botBtnOf(a); if (b?.copy) copyText(b.copy); },
+  'kbtn-other': () => toast(BUTTON_PHONE),
 });
 // Панель закрывается щелчком мимо (поле ввода — не мимо: можно печатать и вставлять эмодзи) и по Esc
 document.addEventListener('click', (e) => {

@@ -1948,3 +1948,13 @@ span.vw-dl { color: #fff; display: inline-flex; align-items: center; gap: 6px; f
 :root.streamer .poll-panel .inp { filter: blur(6px); transition: filter .15s; }
 :root.streamer .poll-panel .inp:hover, :root.streamer .poll-panel .inp:focus { filter: none; }
 @media (max-width: 760px) { .poll-panel { height: auto; border-radius: 14px; } }
+/* ---- кнопки ботов и чаты с ботами */
+.kbtn.cb { color: var(--double); background: color-mix(in srgb, var(--double) 12%, transparent); cursor: pointer; }
+.kbtn.cb:hover { background: color-mix(in srgb, var(--double) 20%, transparent); }
+.kbtn.cb:active { transform: scale(.97); }
+.kbtn.cb.busy { opacity: .7; cursor: progress; }
+.kbtn.cb .spin { margin-right: 6px; }
+.kbtn.cp::after { content: " ⧉"; font-size: 11px; opacity: .65; }
+button.kbtn.cmd { cursor: help; }
+.gicon.bot { font-size: 12px; }
+.ask-panel .bot-say { margin: 8px 0 0; white-space: pre-wrap; }

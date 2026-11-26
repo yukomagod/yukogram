@@ -1238,3 +1238,78 @@ class WebPolls(NodeJS, unittest.TestCase):
         self.assertIsNone(got["lost"]["correct"])                       # правильным отметили пустой вариант
         self.assertEqual((got["chan"]["anonymous"], got["chan"]["solution"]), (True, ""))
         self.assertEqual(got["checks"], ["Напиши вопрос", "Нужно хотя бы два варианта ответа", "Выбери правильный ответ", ""])
+
+
+class WebBots(NodeJS, unittest.TestCase):
+    NAMES = ("esc", "BUTTON_PHONE", "botBtnHtml", "safeHref", "hostOf", "LINK_LEVELS", "linkLevel", "risky", "LEVEL_RANK",
+             "stricter", "needsCheck", "openAnswerUrl", "botAnswer", "isTyping", "chatSub", "dvChat", "isMuted",
+             "inFolder", "inTgFolder", "learnCandidates", "newChatCandidates")
+
+    def test_bot_buttons_markup(self):
+        got = self.js("""(() => {
+          const m = {id: 20};
+          const out = {cb: botBtnHtml(m, {text: '👋 <b>Тост</b>', url: '', kind: 'callback'}, 0, 1)};
+          S.pressing.add('-1005:20:0:1');
+          return {...out, busy: botBtnHtml(m, {text: 'x', url: '', kind: 'callback'}, 0, 1),
+                  copy: botBtnHtml(m, {text: 'Промокод', url: '', kind: 'copy', copy: 'YUKO'}, 1, 0),
+                  other: botBtnHtml(m, {text: 'Игра', url: '', kind: 'other'}, 1, 1),
+                  old: botBtnHtml(m, {text: 'Нет', url: ''}, 2, 0),
+                  url: botBtnHtml(m, {text: 'Сайт', url: 'https://example.com'}, 2, 1)};
+        })()""")
+        self.assertEqual(got["cb"], '<button class="kbtn cb" type="button" data-act="kbtn-press" data-id="20" data-r="0" '
+                                    'data-c="1">👋 &lt;b&gt;Тост&lt;/b&gt;</button>')
+        self.assertIn("disabled", got["busy"])
+        self.assertIn('<span class="spin"></span>', got["busy"])
+        self.assertIn('data-act="kbtn-copy"', got["copy"])
+        self.assertNotIn("YUKO", got["copy"])                               # что копировать — из сообщения, не из разметки
+        for k in ("other", "old"):
+            self.assertIn('data-act="kbtn-other"', got[k])
+            self.assertIn('title="Такую кнопку пока жми в Telegram на телефоне"', got[k])
+        self.assertEqual(got["url"], "")                                    # ссылка — прежним путём (kbtnHtml)
+
+    def test_answer_url_goes_through_the_link_check(self):
+        got = self.js("""(async () => {
+          const calls = [];
+          api = async (path, body) => { calls.push(['api', body.url]); return {level: '', host: 't.me'}; };
+          linkWarn = (href, v) => calls.push(['warn', href, v.level]);
+          openExternal = (href) => calls.push(['open', href]);
+          toast = (t) => calls.push(['toast', t]);
+          botAlert = async (t) => { calls.push(['alert', t]); };
+          await openAnswerUrl('https://telegrarn.org/gift', {level: 'danger', host: 'telegrarn.org', why: 'похоже на подделку Telegram'});
+          await openAnswerUrl('https://t.me/demo_bot?start=1', null);
+          await openAnswerUrl('javascript:alert(1)', null);
+          await openAnswerUrl('https://ok.example/x', {level: '', host: 'ok.example'});
+          await botAnswer({text: 'Привет', alert: false});
+          await botAnswer({text: 'Важно', alert: true, url: 'https://ok.example/y', verdict: {level: '', host: 'ok.example'}});
+          return calls;
+        })()""", prelude="let api, linkWarn, openExternal, toast, botAlert;")
+        self.assertEqual(got, [["warn", "https://telegrarn.org/gift", "danger"], ["api", "https://t.me/demo_bot?start=1"],
+                               ["open", "https://t.me/demo_bot?start=1"], ["open", "https://ok.example/x"],
+                               ["toast", "Привет"], ["alert", "Важно"], ["open", "https://ok.example/y"]])
+
+    def test_bot_chats_in_list_and_head(self):
+        got = self.js("""({
+          dv: [dvChat({kind: 'private'}), dvChat({kind: 'private', bot: true}), dvChat({kind: 'group'})],
+          sub: [chatSub({id: '950', kind: 'private', bot: true, username: 'demo_bot', mode: 'off'}),
+                chatSub({id: '101', kind: 'private', mode: 'off'})],
+          personal: [inFolder({kind: 'private', bot: true}, 'private'), inFolder({kind: 'private'}, 'private'),
+                     inFolder({kind: 'private', bot: true}, 'all')],
+          tg: [inTgFolder({id: '950', kind: 'private', bot: true}, R({bots: true})),
+               inTgFolder({id: '950', kind: 'private', bot: true}, R({contacts: true, non_contacts: true})),
+               inTgFolder({id: '101', kind: 'private', contact: true}, R({contacts: true}))],
+        })""", prelude="const R = (x) => ({exclude: [], pinned: [], include: [], contacts: false, non_contacts: false, "
+                       "groups: false, broadcasts: false, bots: false, ...x});")
+        self.assertEqual(got["dv"], [True, False, True])
+        self.assertEqual(got["sub"], ["бот · @demo_bot", "личная переписка"])
+        self.assertEqual(got["personal"], [False, True, True])
+        self.assertEqual(got["tg"], [True, False, True])
+
+    def test_bots_are_left_out_of_the_pickers(self):
+        got = self.js("""({
+          learn: learnCandidates([{id: 'a', kind: 'private'}, {id: 'b', kind: 'private', bot: true},
+                                  {id: 'c', kind: 'group'}, {id: 'd', kind: 'channel'}]),
+          group: newChatCandidates([{id: 'a', kind: 'private'}, {id: 'b', kind: 'private', bot: true}, {id: 'c', kind: 'group'}]),
+        })""")
+        self.assertEqual([c["id"] for c in got["learn"]["pick"]], ["a", "c"])
+        self.assertEqual(got["learn"]["sel"], ["a"])
+        self.assertEqual([c["id"] for c in got["group"]], ["a"])
