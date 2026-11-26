@@ -34,6 +34,21 @@ def safe_name(name: str) -> str:
     return outbox.safe_name(" - ".join(p for p in parts if p))
 
 
+def disk_name(kind: str, mime: str, name: str) -> str:
+    """Имя файла на диске (до «(N)»): safe_name, а у фото, видео, голосового, гифки и кружка — ещё и расширение медиа.
+    Имя им даёт отправитель, и «Фото.jpg.scr» или «clip.mp4.exe» спрятали бы программу за картинкой: расширение не
+    из медиа заменяется расширением по типу, а нет такого среди медиа — по виду. Файл и музыка — с именем как есть:
+    рискованное имя проверяет антивирус."""
+    from .tg import _EXT, _KIND_EXT
+    safe = safe_name(name)
+    if kind in ("file", "audio") or filecheck.category_of(filecheck.ext_of(safe), "") == "media":
+        return safe
+    ext = _EXT.get(str(mime or "").lower(), "")
+    if filecheck.category_of(ext, "") != "media":
+        ext = _KIND_EXT[kind]
+    return safe_name(os.path.splitext(safe)[0] + ext)
+
+
 def unique_name(folder: Path, name: str, taken=()) -> str:
     """Свободное имя в папке: само name, иначе «имя (2).ext», «имя (3).ext»… Занятые — файлы папки (если она есть)
     и taken (имена заданий, которые ещё качаются); без регистра, как в Windows."""

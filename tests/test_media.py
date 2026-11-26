@@ -405,6 +405,21 @@ class DownloadHelpers(unittest.TestCase):
         self.assertEqual((sn(""), sn(".."), sn("\\/")), ("файл", "файл", "файл"))
         self.assertLessEqual(len(sn("я" * 500 + ".txt")), 200)
 
+    def test_disk_name_gives_media_a_media_extension(self):
+        # имя фото, видео, голосовому, гифке и кружку даёт отправитель: программа не спрячется за картинкой
+        dn = downloads.disk_name
+        self.assertEqual(dn("photo", "image/jpeg", "Фото.jpg.scr"), "Фото.jpg.jpg")
+        self.assertEqual(dn("video", "video/mp4", "clip.mp4.exe"), "clip.mp4.mp4")
+        self.assertEqual(dn("photo", "image/svg+xml", "x.svg"), "x.jpg")            # svg — страница, а не картинка
+        self.assertEqual(dn("video", "application/pdf", "ролик"), "ролик.mp4")      # тип не медиа — по виду
+        self.assertEqual(dn("gif", "video/mp4", "anim.html"), "anim.mp4")
+        self.assertEqual(dn("voice", "audio/ogg", "Голос.ogg.lnk"), "Голос.ogg.ogg")
+        self.assertEqual(dn("videonote", "", "круг"), "круг.mp4")
+        self.assertEqual(dn("video", "video/x-matroska", "фильм.mkv"), "фильм.mkv")  # медиа — как прислали
+        self.assertEqual(dn("photo", "image/png", "photo_2026-11-26_14-30-05.png"), "photo_2026-11-26_14-30-05.png")
+        self.assertEqual(dn("file", "application/x-msdownload", "setup.exe"), "setup.exe")   # файл и музыку —
+        self.assertEqual(dn("audio", "audio/mpeg", "Группа — 24/7.mp3"), "Группа — 24 - 7.mp3")  # решает антивирус
+
 
 class EngineMedia(T.EngineCase):
     async def asyncSetUp(self):
@@ -435,6 +450,21 @@ class EngineMedia(T.EngineCase):
             self.assertIsNone(await e.stream_open(cid, mid))     # фото кусками не отдаём, роликов в демо нет, нет такого
         with self.assertRaises(UserError):
             await e.stream_open("777000", 1)
+
+    async def test_stream_type_is_only_audio_or_video(self):
+        # тип вложения прислал отправитель: text/html или svg на адресе Yukogram стали бы страницей, которая читает
+        # токен из своего адреса
+        e = self.engine
+        vid = self.mid("102", "voice")
+        for sent, served in (("text/html", "application/octet-stream"), ("image/svg+xml", "application/octet-stream"),
+                             ("application/xhtml+xml", "application/octet-stream"), ("", "application/octet-stream"),
+                             ("video/mp4\r\nSet-Cookie: x=1", "application/octet-stream"),
+                             ("VIDEO/MP4", "video/mp4"), ("audio/ogg; codecs=opus", "audio/ogg")):
+            async def info(cid, mid, fresh=False, mime=sent):
+                return {"kind": "video", "size": 10, "mime": mime, "name": "x.mp4", "doc": "1", "stream": True,
+                        "ttl": False}
+            with mock.patch.object(e.tg, "media_info", info):
+                self.assertEqual(await e.stream_open("102", vid), {"size": 10, "mime": served}, repr(sent))
 
     async def test_two_streams_at_once_and_client_leaving(self):
         e = self.engine
@@ -622,6 +652,26 @@ class EngineMedia(T.EngineCase):
         done = await self.finished("102", scr)
         self.assertIn("Учебный файл демо-режима", Path(done["path"]).read_text(encoding="utf-8"))
         self.assertEqual(self.journal("info")[-1]["text"], "Сохранён файл, который антивирус счёл опасным — по твоему решению")
+
+    async def test_disguised_media_is_checked_first_and_saved_as_media(self):
+        # «Фото.jpg.scr», присланное картинкой: рискованное имя — сначала проверка; на диск — только как картинка
+        e = self.engine
+        pid = e.tg._own_msg("101", "photo", "", file={"name": "Фото.jpg.scr", "size": 10, "mime": "image/png",
+                                                       "doc": "d-scr"})["id"]
+        r = await e.msg_download("101", pid)
+        self.assertEqual(r["name"], "Фото.jpg.png")                              # программа не спрячется за .jpg
+        done = await self.finished("101", pid)
+        self.assertEqual(Path(done["path"]), e.downloads_dir() / "Фото.jpg.png")
+        self.assertTrue(any(x["type"] == "filecheck" and x["msg_id"] == pid for x in self.seen))   # сначала проверка
+        # тот же документ антивирус уже счёл опасным (например, когда его прислали файлом) — сначала вопрос
+        vid = e.tg._own_msg("101", "video", "", dur=3, file={"name": "clip.mp4.exe", "size": 10, "mime": "video/mp4",
+                                                              "doc": "d-exe"})["id"]
+        e.fchecks.put("tg:101:1", {"key": "tg:101:1", "t": int(time.time()), "status": "danger",
+                                   "title": "Похоже на вирус"}, "d-exe")
+        calls = list(e.tg.save_calls)
+        self.assertEqual(await e.msg_download("101", vid),
+                         {"danger": {"title": "Похоже на вирус", "name": "clip.mp4.exe"}})
+        self.assertEqual(e.tg.save_calls, calls)                                 # задания нет
 
     async def test_journal_line_only_for_a_dangerous_file_you_kept(self):
         e = self.engine

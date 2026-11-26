@@ -4711,8 +4711,15 @@ class Engine:
             raise UserError("Telegram не подключён")
         info = await self.tg.media_info(cid, mid)
         if info and info["stream"] and info["size"]:
-            return {"size": int(info["size"]), "mime": info["mime"] or "application/octet-stream"}
+            return {"size": int(info["size"]), "mime": self._play_mime(info["mime"])}
         return None
+
+    @staticmethod
+    def _play_mime(mime) -> str:
+        """Тип для ответа окну — только audio/… и video/… (без параметров), иначе application/octet-stream. Тип прислал
+        отправитель: text/html или svg на адресе Yukogram стали бы страницей, которая читает токен из своего адреса."""
+        base = str(mime or "").split(";", 1)[0].strip().lower()
+        return base if re.fullmatch(r"(?:audio|video)/[a-z0-9][a-z0-9.+-]*", base) else "application/octet-stream"
 
     async def stream_body(self, cid, mid, start: int, end: int):
         """Байты [start, end] вложения — ответ окну кусками. Слот (STREAM_SLOTS) держится, пока идёт ответ; окно ушло
@@ -4728,8 +4735,9 @@ class Engine:
 
     async def msg_download(self, cid, mid, sure=False) -> dict:
         """«Скачать»: вложение — в папку загрузок фоновым заданием, ход и итог — событие download. Одно сообщение —
-        одно задание (второй щелчок — то же задание, с "running"). Опасный по антивирусу файл без sure — сначала
-        вопрос: {"danger": {"title", "name"}}, задания нет. Удалённое фото, сохранённое своей копией, — из неё."""
+        одно задание (второй щелчок — то же задание, с "running"). Опасное по антивирусу без sure — сначала вопрос:
+        {"danger": {"title", "name"}}, задания нет; решает имя на диске, а не вид вложения (downloads.disk_name).
+        Удалённое фото, сохранённое своей копией, — из неё."""
         from .tg import SAVE_KINDS, save_name
         cid = str(cid)
         self._closed(cid)
@@ -4755,16 +4763,16 @@ class Engine:
             info = await self._ask_tg(self.tg.media_info(cid, mid, fresh=True))
             if info is None:
                 raise UserError("Этого сообщения уже нет в Telegram")
-            kind, raw, total = info["kind"], info["name"], int(info["size"] or 0)
+            kind, raw, total, mime = info["kind"], info["name"], int(info["size"] or 0), info["mime"]
             if kind not in SAVE_KINDS:
                 raise UserError("В этом сообщении нечего скачивать")
             if info["ttl"]:
                 raise UserError("Исчезающие фото и видео сохранить нельзя")
-            if kind == "file":
-                verdict = await self._dl_verdict(cid, mid, info)
-                danger = (verdict or {}).get("status") == "danger"
-                if danger and not sure:
-                    return {"danger": {"title": verdict.get("title") or "", "name": info["name"]}}
+            # у любого вида: имя даёт отправитель — и «фото» бывает «Фото.jpg.scr»
+            verdict = await self._dl_verdict(cid, mid, info)
+            danger = (verdict or {}).get("status") == "danger"
+            if danger and not sure:
+                return {"danger": {"title": verdict.get("title") or "", "name": info["name"]}}
         folder = self.downloads_dir()
         try:
             folder.mkdir(parents=True, exist_ok=True)
@@ -4777,7 +4785,8 @@ class Engine:
         if (cid, mid) in self._downloads:  # пока спрашивали Telegram и антивирус, задание начал второй щелчок
             return self._dl_running(self._downloads[(cid, mid)])
         # отсюда до записи задания — ни одного await: одно сообщение — одно задание, и имена двух заданий не совпадут
-        name = downloads.unique_name(folder, downloads.safe_name(raw), [j["name"] for j in self._downloads.values()])
+        taken = [j["name"] for j in self._downloads.values()]
+        name = downloads.unique_name(folder, downloads.disk_name(kind, mime, raw), taken)
         job = {"id": uuid.uuid4().hex[:10], "cid": cid, "mid": mid, "name": name, "total": total, "kind": kind,
                "danger": danger, "got": 0, "stage": "очередь", "task": None}
         self._downloads[(cid, mid)] = job
@@ -4791,12 +4800,12 @@ class Engine:
         return {"job": f"{job['cid']}:{job['mid']}", "name": job["name"], "total": job["total"], "running": True}
 
     async def _dl_verdict(self, cid: str, mid: int, info: dict) -> dict | None:
-        """Вердикт антивируса перед скачиванием файла: уже известный (по сообщению или по тому же документу); ещё не
-        проверенный «рискованный» (программа, сценарий, установщик, ярлык, архив…) — сначала та же проверка, что по
-        щелчку на карточку. Проверить не вышло — без вердикта."""
+        """Вердикт антивируса перед скачиванием любого вложения: уже известный (по сообщению или по тому же документу);
+        ещё не проверенное с «рискованным» именем (программа, сценарий, установщик, ярлык, архив…) — как прислали или
+        без запретных знаков — сначала та же проверка, что по щелчку на карточку. Проверить не вышло — без вердикта."""
         r = self.fchecks.get(self._fc_key(cid, mid)) or self.fchecks.by_doc(info["doc"])
         risky = filecheck.RISKY_CATEGORIES | {"archive", "other-risky"}
-        names = (info["name"], downloads.safe_name(info["name"]))  # и под каким именем файл ляжет на диск
+        names = (info["name"], downloads.safe_name(info["name"]))  # у файла и музыки второе — и есть имя на диске
         if r is None and any(filecheck.category_of(filecheck.ext_of(n), "") in risky for n in names):
             try:
                 r = await self.file_check(cid, mid)
