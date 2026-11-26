@@ -4,14 +4,19 @@
 """
 from __future__ import annotations
 
+import array
 import asyncio
+import functools
 import hashlib
 import io
 import json
+import math
 import random
 import re
 import struct
+import sys
 import time
+import wave
 import zipfile
 import zlib
 
@@ -41,6 +46,65 @@ def demo_png(w: int = 320, h: int = 200) -> bytes:
 
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
+
+
+@functools.lru_cache(maxsize=1)
+def demo_png_full() -> bytes:
+    """Демо-фото в полный размер для окна просмотра: один раз на запуск (собирается почти секунду)."""
+    return demo_png(1280, 800)
+
+
+_WAV_RATE = 8000
+_STEPS = 12  # шагов огибающей в секунду: слог голоса — 1/12 с
+
+
+def _env(seconds: float, seed: int, music: bool = False) -> list[float]:
+    """Огибающая громкости, шаг 1/12 с: голос — слоги, каждый пятый — тишина, громкость от 0,25 до 1 из seed;
+    музыка — ноты по 0,4 с с затуханием. Из неё же — волна голосового (demo_wave) и звук (demo_wav)."""
+    n = max(1, math.ceil(seconds * _STEPS))
+    if music:
+        return [round(math.exp(-2.5 * ((i / _STEPS) % 0.4) / 0.4), 3) for i in range(n)]
+    rng = random.Random(seed)
+    return [0.0 if i % 5 == 4 else round(rng.uniform(0.25, 1.0), 3) for i in range(n)]
+
+
+_SCALE = (261.63, 293.66, 329.63, 349.23, 392.0, 440.0, 493.88, 523.25)  # до-мажор
+
+
+def _tones(n: int, seed: int, music: bool) -> list[float]:
+    if music:
+        return [_SCALE[(int(i / _STEPS / 0.4) * 3 + int(i / _STEPS / 0.4) // 4) % len(_SCALE)] for i in range(n)]
+    rng = random.Random(seed * 7919 + 1)
+    return [rng.uniform(170, 260) for _ in range(n)]
+
+
+@functools.lru_cache(maxsize=16)
+def demo_wav(seconds: float, seed: int = 0, music: bool = False) -> bytes:
+    """Настоящий звук для демо-голосовых и музыки: WAV, моно, 16 бит, 8 кГц. Одни и те же аргументы — одни и те
+    же байты; у каждого голосового (seed — его номер) своя «речь» и своя волна."""
+    env = _env(seconds, seed, music)
+    tone = _tones(len(env), seed, music)
+    total = round(seconds * _WAV_RATE)
+    pcm = array.array("h")
+    for i in range(total):
+        k = min(i * _STEPS // _WAV_RATE, len(env) - 1)
+        pcm.append(int(9000 * env[k] * math.sin(2 * math.pi * tone[k] * i / _WAV_RATE)))
+    if sys.byteorder == "big":
+        pcm.byteswap()
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(_WAV_RATE)
+        w.writeframes(pcm.tobytes())
+    return buf.getvalue()
+
+
+def demo_wave(seconds: float, seed: int = 0) -> list[int]:
+    """Волна демо-голосового: WAVE_BARS столбиков 0–31 из той же огибающей, что у demo_wav."""
+    from .tg import WAVE_BARS
+    from .voice import waveform
+    return list(waveform(_env(seconds, seed, False), WAVE_BARS))
 
 
 def _fake_pe(strings: list[str]) -> bytes:
@@ -193,14 +257,15 @@ D = 24 * 60  # минут в сутках
 def _seed() -> dict:
     a, mx, mom = "Аня", "Макс", "Мама"
     sv, sup, dm = "Света", "Служба поддержки Telegram", "Дмитрий"
-    return _dress({
+    return _dress_media(_dress({
         "101": _chat("Аня", "private", [
             (6 * D, a, "привет! как выходные?"), (6 * D - 3, "я", "привет) норм, отсыпался"),
             (6 * D - 3.5, "я", "а у тебя?"), (6 * D - 10, a, "ездили на озеро, было классно"),
             (6 * D - 12, "я", "о, круто)"), (6 * D - 12.5, "я", "фотки покажешь?"), (6 * D - 15, a, "", "photo"),
             (6 * D - 16, "я", "ахах красота"),
             (5 * D, a, "ты видел новый сезон?"), (5 * D - 4, "я", "неа, ещё не начинал"),
-            (5 * D - 5, a, "начинай, там жесть"), (5 * D - 9, "я", "ок, вечером гляну)"),
+            (5 * D - 5, a, "начинай, там жесть"),
+            (5 * D - 5.5, a, "вот трейлер, глянь", "video", "", {"dur": 15, "w": 1280, "h": 720, "mime": "video/mp4"}), (5 * D - 9, "я", "ок, вечером гляну)"),
             (4 * D, a, "купила билеты на концерт"), (4 * D - 2, "я", "на какой?)"),
             (4 * D - 3, a, "ну тот, про который говорила"), (4 * D - 6, "я", "ааа, завидую)"),
             (4 * D - 6.5, "я", "возьми меня в следующий раз ахах"),
@@ -256,7 +321,12 @@ def _seed() -> dict:
         ]),
         "-1005": _chat("Друзья", "group", [
             (4 * D, a, "народ, кто в субботу на шашлыки? я всё организую!!"), (4 * D - 3, mx, "я"),
-            (4 * D - 4, "я", "я тоже)"), (4 * D - 6, a, "ура! тогда беру мангал и плед"),
+            (4 * D - 4, "я", "я тоже)"),
+            (4 * D - 4.4, mx, "", "voice"), (4 * D - 4.6, a, "", "voice"),
+            (4 * D - 4.8, a, "", "videonote", "", {"dur": 9, "w": 384, "h": 384, "mime": "video/mp4"}),
+            (4 * D - 5, mx, "", "audio", "", {"dur": 20, "title": "Летняя", "performer": "Демо-группа",
+                                              "mime": "audio/wav"}), (4 * D - 6, a, "ура! тогда беру мангал и плед"),
+            (4 * D - 6.5, a, "", "gif", "", {"w": 320, "h": 240, "mime": "video/mp4"}),
             (4 * D - 30, a, "только давайте в этот раз никто не сольётся в последний момент, пожалуйста"),
             (2 * D, mx, "кто опять сливается с субботы? честно скажите"),
             (2 * D - 5, a, "я немного расстроилась, если честно, я же всё подготовила"),
@@ -319,7 +389,7 @@ def _seed() -> dict:
             (4 * D, "Публичный канал о кино", "Топ-5 фильмов недели"), (D, "Публичный канал о кино", "Новый трейлер вышел"),
         ]), "hidden": True, "username": "kino_public", "can_post": False},
         "888": {**_chat("Кира Публичная", "private", []), "hidden": True, "username": "kira_public"},
-    })
+    }))
 
 
 class DemoTG:
@@ -605,6 +675,7 @@ class DemoTG:
             m["dur"] = 15
         if media == "voice":
             m["dur"] = 6
+            m.update(mime="audio/wav", wave=demo_wave(6, self._next), unheard=True)
             _VOICE[(str(cid), self._next)] = text or "алло, ты тут? перезвони как сможешь, есть разговор"
             m["text"] = ""
         c["msgs"].append(m)
@@ -1280,6 +1351,126 @@ class DemoTG:
         if cb:
             cb(str(cid), [int(mid)], bool(pinned))
 
+    # ---- медиа: проигрывание, полный размер, скачивание ----
+
+    @property
+    def stream_calls(self) -> list[tuple]:
+        """Куски, которые попросило окно: (чат, номер, с, по)."""
+        return self.__dict__.setdefault("_stream_calls", [])
+
+    @property
+    def save_calls(self) -> list[tuple]:
+        """Попытки скачать: (чат, номер)."""
+        return self.__dict__.setdefault("_save_calls", [])
+
+    @property
+    def listen_calls(self) -> list[tuple]:
+        """Отметки «прослушано», дошедшие до «Telegram»: (чат, номер) — только настоящие."""
+        return self.__dict__.setdefault("_listen_calls", [])
+
+    def _media_guard(self, cid: str) -> None:
+        from .config import UserError
+        from .tg import SERVICE_CHAT, SERVICE_CHAT_TEXT
+        self._msg_ready()
+        if str(cid) == str(SERVICE_CHAT):
+            raise UserError(SERVICE_CHAT_TEXT)
+
+    def _media_data(self, cid: str, m: dict) -> tuple[str, bytes] | None:
+        """(mime, байты) вложения демо-сообщения; у видео и гифки байтов нет — роликов в демо нет."""
+        mine = self.__dict__.get("_media_bytes", {}).get((str(cid), m["id"]))
+        if mine:
+            return mine
+        kind, dur = m.get("media"), m.get("dur") or 7
+        if kind in ("voice", "videonote"):
+            return "audio/wav", demo_wav(dur, m["id"])
+        if kind == "audio":
+            return "audio/wav", demo_wav(dur, m["id"], music=True)
+        if kind == "photo":
+            return "image/png", demo_png_full()
+        if kind == "file" and m.get("file"):
+            name = m["file"]["name"]
+            mime = m["file"].get("mime") or "application/octet-stream"
+            if _DEMO_FILES.get(name):
+                text = f"Учебный файл демо-режима: здесь был бы опасный «{name}». Настоящий такой файл не открывай."
+                return mime, text.encode("utf-8")
+            return mime, demo_file(name)
+        return None
+
+    async def media_info(self, cid: str, mid: int, fresh: bool = False) -> dict | None:
+        """Как TG.media_info (fresh в демо ничего не меняет)."""
+        from .tg import save_name
+        self._media_guard(cid)
+        m = self._find(cid, mid)
+        if m is None:
+            return None
+        data = self._media_data(cid, m)
+        kind = m.get("media") or ""
+        mime = data[0] if data else str(m.get("mime") or "")
+        f = m.get("file") or {}
+        return {"kind": kind, "size": len(data[1]) if data else 0, "mime": mime,
+                "name": save_name(kind, mime, int(m.get("t") or time.time()), f.get("name", ""), m.get("title", ""),
+                                  m.get("performer", "")),
+                "doc": str(f.get("doc") or ""),
+                "stream": kind in ("voice", "audio", "videonote") and data is not None,
+                "ttl": bool(m.get("ttl"))}
+
+    async def stream(self, cid: str, mid: int, start: int, end: int):
+        """Байты с start по end включительно, кусками по STREAM_PART."""
+        from .config import UserError
+        from .tg import STREAM_PART
+        self._media_guard(cid)
+        self.stream_calls.append((str(cid), int(mid), int(start), int(end)))
+        m = self._find(cid, mid)
+        data = self._media_data(cid, m) if m else None
+        if data is None:
+            raise UserError("Этого сообщения уже нет в Telegram")
+        pos = int(start)
+        while pos <= end and pos < len(data[1]):
+            part = data[1][pos:min(end + 1, pos + STREAM_PART)]
+            pos += len(part)
+            yield part
+            await asyncio.sleep(0)
+
+    async def photo_full(self, cid: str, mid: int) -> tuple[str, bytes] | None:
+        self._media_guard(cid)
+        mine = self.__dict__.get("_media_bytes", {}).get((str(cid), int(mid)))
+        if mine and mine[0].startswith("image/"):
+            return mine
+        m = self._find(cid, mid)
+        return ("image/png", demo_png_full()) if m and m.get("media") == "photo" else None
+
+    async def save_media(self, cid: str, mid: int, path: str, progress=None) -> None:
+        """Записать вложение в path в четыре шага (в окне видно ход и можно успеть нажать «Отмена»)."""
+        from .config import UserError
+        self._media_guard(cid)
+        self.save_calls.append((str(cid), int(mid)))
+        m = self._find(cid, mid)
+        if m is None:
+            raise UserError("Этого сообщения уже нет в Telegram")
+        if m.get("media") in ("video", "gif", "videonote"):
+            raise UserError("В демо-режиме видео не скачивается: роликов в демо нет")
+        data = self._media_data(cid, m)
+        if data is None:
+            raise UserError("В этом сообщении нечего скачивать")
+        body, total = data[1], len(data[1])
+        with open(path, "wb") as f:
+            for i in range(1, 5):
+                await asyncio.sleep(0.25)
+                f.write(body[(i - 1) * total // 4:i * total // 4])
+                f.flush()
+                if progress:
+                    progress(i * total // 4, total)
+
+    async def mark_listened(self, cid: str, mid: int) -> bool:
+        self._media_guard(cid)
+        m = self._find(cid, mid)
+        if m is None or m["out"] or m.get("media") not in ("voice", "videonote") or not m.get("unheard") \
+                or m.get("ttl"):
+            return False
+        m.pop("unheard", None)
+        self.listen_calls.append((str(cid), int(mid)))
+        return True
+
 
 
 # Демо-стикеры и гифки: id из одних цифр, как у настоящих документов Telegram
@@ -1386,6 +1577,24 @@ def _dress(chats: dict) -> dict:
         m.update(add)
     for cid, r in _DEMO_RIGHTS.items():
         chats[cid]["rights"] = dict(r)
+    return chats
+
+
+def _dress_media(chats: dict) -> dict:
+    """Одеть вложения демо: полный размер у фото, звук и волна у голосовых, кружок круглый, чужое голосовое и кружок
+    не прослушаны."""
+    for c in chats.values():
+        for m in c["msgs"]:
+            kind = m.get("media")
+            if kind == "photo" and "w" not in m:
+                m.update(w=1280, h=800, mime="image/png")
+            elif kind == "voice":
+                m["mime"] = "audio/wav"
+                m["wave"] = demo_wave(m.get("dur") or 7, m["id"])
+            elif kind == "videonote":
+                m["round"] = True
+            if kind in ("voice", "videonote") and not m["out"]:
+                m["unheard"] = True
     return chats
 
 

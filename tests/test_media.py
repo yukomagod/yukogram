@@ -5,13 +5,16 @@
 from __future__ import annotations
 
 import datetime as dt
+import io
+import struct
 import unittest
+import wave
 
 import test_safety as T  # noqa: F401 — пути к app/ и временная папка данных, до импорта yukogram
 from test_chats import TgCase  # noqa: E402 — настоящий tg.TG с поддельным клиентом Telethon
 from test_protect import FakeMsg  # noqa: E402 — только то, что читает tg.msg_dict
 
-from yukogram import tg  # noqa: E402
+from yukogram import demo, tg  # noqa: E402
 from yukogram.config import UserError  # noqa: E402
 
 NOW = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
@@ -288,3 +291,71 @@ class TgPlayback(TgCase):
         with self.assertRaises(UserError):
             await t.mark_listened("777000", 1)
         self.assertEqual(len(asked), 2)
+
+
+class DemoMedia(T.EngineCase):
+    def mid(self, cid, media):
+        return next(m["id"] for m in self.engine.tg._chats[cid]["msgs"] if m["media"] == media)
+
+    def test_demo_wav_wave_and_big_png(self):
+        data = demo.demo_wav(7, 5)
+        w = wave.open(io.BytesIO(data))
+        self.assertEqual((w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getnframes()), (1, 2, 8000, 56000))
+        self.assertEqual(data, demo.demo_wav(7, 5))                 # одно и то же голосовое — одни и те же байты
+        self.assertNotEqual(data, demo.demo_wav(7, 6))
+        self.assertEqual(wave.open(io.BytesIO(demo.demo_wav(20, 5, music=True))).getnframes(), 160000)
+        bars = demo.demo_wave(7, 5)
+        self.assertEqual((len(bars), max(bars)), (tg.WAVE_BARS, 31))
+        self.assertEqual(struct.unpack(">II", demo.demo_png_full()[16:24]), (1280, 800))
+
+    async def test_demo_messages_have_media_fields(self):
+        t = self.engine.tg
+        v = next(m for m in await t.history("102", 50) if m["media"] == "voice")
+        self.assertEqual((v["mime"], len(v["wave"]), v["unheard"]), ("audio/wav", tg.WAVE_BARS, True))
+        p = next(m for m in await t.history("101", 50) if m["media"] == "photo")
+        self.assertEqual((p["w"], p["h"], p["mime"]), (1280, 800, "image/png"))
+        friends = await t.history("-1005", 50)
+        music = next(m for m in friends if m["media"] == "audio")
+        self.assertEqual((music["title"], music["performer"], music["dur"]), ("Летняя", "Демо-группа", 20))
+        kinds = [m["media"] for m in friends if m["media"]]
+        self.assertEqual(kinds[:4], ["voice", "voice", "videonote", "audio"])    # два голосовых подряд, кружок ниже
+        self.assertTrue(next(m for m in friends if m["media"] == "videonote")["round"])
+        self.assertIn("gif", kinds)
+        self.assertTrue(any(m["media"] == "video" and m["text"] == "вот трейлер, глянь" for m in await t.history("101", 50)))
+
+    async def test_demo_stream_photo_save_and_listened(self):
+        t = self.engine.tg
+        vid = self.mid("102", "voice")
+        info = await t.media_info("102", vid)
+        self.assertEqual((info["kind"], info["mime"], info["stream"], info["ttl"]), ("voice", "audio/wav", True, False))
+        whole = b"".join([c async for c in t.stream("102", vid, 0, info["size"] - 1)])
+        self.assertEqual(whole, demo.demo_wav(7, vid))
+        self.assertEqual(b"".join([c async for c in t.stream("102", vid, 44, 143)]), whole[44:144])
+        self.assertEqual(t.stream_calls[-1], ("102", vid, 44, 143))
+        rnd = self.mid("-1005", "videonote")
+        self.assertEqual(((await t.media_info("-1005", rnd))["stream"], (await t.media_info("-1005", rnd))["mime"]),
+                         (True, "audio/wav"))                               # кружок в демо — звуком на обложке
+        self.assertFalse((await t.media_info("101", self.mid("101", "video")))["stream"])   # роликов в демо нет
+        mime, data = await t.photo_full("101", self.mid("101", "photo"))
+        self.assertEqual((mime, struct.unpack(">II", data[16:24])), ("image/png", (1280, 800)))
+        self.assertTrue(await t.mark_listened("102", vid))
+        self.assertFalse(await t.mark_listened("102", vid))                # второй раз — уже прослушано
+        self.assertEqual(t.listen_calls, [("102", vid)])
+        self.assertNotIn("unheard", (await t.messages("102", [vid]))[0])
+        folder = T.DATA / "save-test"
+        folder.mkdir(exist_ok=True)
+        got = []
+        await t.save_media("102", vid, str(folder / "v.part"), lambda a, b: got.append((a, b)))
+        self.assertEqual(((folder / "v.part").read_bytes(), got[-1]), (whole, (len(whole), len(whole))))
+        scr = self.mid("102", "file")                                       # «фото_с_дачи.scr»
+        await t.save_media("102", scr, str(folder / "s.part"))
+        self.assertIn("Учебный файл демо-режима", (folder / "s.part").read_text(encoding="utf-8"))
+        video = self.mid("101", "video")
+        with self.assertRaises(UserError) as cm:
+            await t.save_media("101", video, str(folder / "x.part"))
+        self.assertEqual(str(cm.exception), "В демо-режиме видео не скачивается: роликов в демо нет")
+        self.assertEqual(t.save_calls, [("102", vid), ("102", scr), ("101", video)])
+        self.assertIsNone(await t.media_info("102", 999999))
+        for call in (t.media_info("777000", 1), t.mark_listened("777000", 1)):
+            with self.assertRaises(UserError):
+                await call
