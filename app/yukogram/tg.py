@@ -210,6 +210,7 @@ def msg_dict(m, who: str = "") -> dict:
         d["dur"] = _duration(m)
     if kind == "file":
         d["file"] = file_brief(m)
+    d.update(media_fields(m, kind))
     try:  # ответ на сообщение этого же чата; сообщение в теме форума, ответ из другого чата и на историю — не ответ
         rt = getattr(m, "reply_to", None)  # у своего, собранного Telethon из короткого ответа, — из запроса (Input…)
         if type(rt).__name__ in ("MessageReplyHeader", "InputReplyToMessage") and getattr(rt, "reply_to_msg_id", None) \
@@ -481,6 +482,8 @@ class TG:
         # Контакты: что знаем о людях за этот запуск (id → запись; None — «не контакт») и чьё это (id аккаунта)
         self._contacts_known: dict[str, dict | None] = {}
         self._contacts_owner = ""
+        # Сообщения, которые окно проигрывает кусками: (чат, номер) → (когда спросили, сообщение Telethon или None)
+        self._media_cache: dict[tuple[str, int], tuple[float, object]] = {}
 
     # ---- состояние ----
 
@@ -608,6 +611,7 @@ class TG:
                 pass
         self.client = None
         self.me = None
+        self._media_cache.clear()
 
     async def _session_dead(self, e) -> None:
         """Вход больше не действует: отключаемся, откладываем файл входа и просим войти заново.
@@ -2612,6 +2616,148 @@ class TG:
         except Exception:
             log.exception("Не получилось разобрать закреп сообщений")
 
+    # ---- медиа: проигрывание, полный размер, скачивание ----
+
+    async def _media_msg(self, chat_id: str, msg_id: int, fresh: bool = False):
+        """Сообщение Telethon этого чата или None (такого здесь нет). Окно просит кусками много раз — сообщение помним
+        MEDIA_MSG_TTL секунд и не больше MEDIA_MSG_KEEP штук; fresh — спросить Telegram заново."""
+        self._check_chat(chat_id)
+        key = (str(chat_id), int(msg_id))
+        got = self._media_cache.get(key)
+        if got is not None and not fresh and time.monotonic() - got[0] < MEDIA_MSG_TTL:
+            return got[1]
+        peer = await self._peer(chat_id)
+        m = await self._run(self.client.get_messages(peer, ids=int(msg_id)), "показал сообщение")
+        self._media_cache.pop(key, None)  # свежее — в конец: первыми забываются самые давние
+        self._media_cache[key] = (time.monotonic(), m)
+        while len(self._media_cache) > MEDIA_MSG_KEEP:
+            self._media_cache.pop(next(iter(self._media_cache)))
+        return m
+
+    async def media_info(self, chat_id: str, msg_id: int) -> dict | None:
+        """Что во вложении — для проигрывания и скачивания: {"kind", "size", "mime", "name", "doc", "stream", "ttl"};
+        None — такого сообщения в этом чате нет. Сообщение — свежее из Telegram: удалённое не кажется живым."""
+        m = await self._media_msg(chat_id, msg_id, fresh=True)
+        if m is None:
+            return None
+        kind = media_kind(m)[0]
+        f = media_fields(m, kind)
+        doc = getattr(m, "document", None) if kind else None  # у превью ссылки документ — не вложение
+        if doc is not None:
+            size, mime = int(getattr(doc, "size", 0) or 0), str(getattr(doc, "mime_type", "") or "")
+        else:
+            size, mime = int(f.get("size") or 0), str(f.get("mime") or "")
+        name = ""
+        try:
+            name = (m.file.name or "") if kind and m.file else ""
+        except Exception:
+            pass
+        t = int(m.date.timestamp()) if getattr(m, "date", None) else int(time.time())
+        return {"kind": kind, "size": size, "mime": mime,
+                "name": save_name(kind, mime, t, name, f.get("title", ""), f.get("performer", "")),
+                "doc": str(doc.id) if doc is not None else "",
+                "stream": doc is not None and (kind in PLAY_KINDS or (kind == "sticker" and mime == "video/webm")),
+                "ttl": bool(getattr(getattr(m, "media", None), "ttl_seconds", None))}
+
+    async def stream(self, chat_id: str, msg_id: int, start: int, end: int):
+        """Байты вложения с start по end включительно — кусками по STREAM_PART, файл в памяти не держим. Telegram
+        отдаёт куски только с границ STREAM_PART (кусок не пересечёт границу 1 МБ) — лишнее в начале и в конце
+        отрезаем. Ссылка на файл устарела — один раз перечитываем сообщение и продолжаем с того же байта."""
+        from telethon import errors
+        pos, again = int(start), False
+        while pos <= end:
+            m = await self._media_msg(chat_id, msg_id, fresh=again)
+            doc = getattr(m, "document", None) if m is not None and not is_link_preview(m) else None
+            if doc is None:  # превью ссылки — не вложение: по ссылкам Yukogram не ходит
+                raise UserError("Этого сообщения уже нет в Telegram")
+            off = pos - pos % STREAM_PART
+            try:
+                async with self.client.iter_download(doc, offset=off, limit=(end - off) // STREAM_PART + 1,
+                                                     request_size=STREAM_PART, chunk_size=STREAM_PART,
+                                                     file_size=int(doc.size or 0)) as it:
+                    async for chunk in it:
+                        piece = bytes(chunk[max(0, pos - off):end - off + 1])
+                        off += len(chunk)
+                        if piece:
+                            pos += len(piece)
+                            yield piece
+                        if pos > end:
+                            return
+                return  # Telegram отдал меньше, чем обещал размер, — больше нечего
+            except errors.FileReferenceExpiredError:
+                if again:
+                    raise UserError("Telegram не отдал файл — открой чат ещё раз")
+                again = True
+            except UserError:
+                raise
+            except Exception as e:
+                if auth_dead(e):
+                    await asyncio.shield(self._session_dead(e))
+                    raise UserError(ACCOUNT_DEAD if _account_dead(e) else AUTH_DEAD) from e
+                raise
+
+    async def photo_full(self, chat_id: str, msg_id: int) -> tuple[str, bytes] | None:
+        """Фото в полный размер — для окна просмотра: самый большой размер не тяжелее PHOTO_FULL_MAX (тяжелее —
+        следующий); картинка, присланная файлом, — сам файл до PHOTO_FULL_MAX. (mime, байты) или None."""
+        m = await self._media_msg(chat_id, msg_id)
+        if m is None or is_link_preview(m):
+            return None
+        if getattr(m, "photo", None):
+            s = _largest_size(m.photo, PHOTO_FULL_MAX)
+            if s is None:
+                return None
+            # размер — буквой: объект PhotoSizeProgressive Telethon молча не скачает
+            data = await self._guard(self.client.download_media(m, bytes, thumb=s.type))
+            return ("image/jpeg", bytes(data)) if data else None
+        mime = _image_mime(m)
+        if mime and int(getattr(m.file, "size", 0) or 0) <= PHOTO_FULL_MAX:
+            data = await self._guard(self.client.download_media(m, bytes))
+            return (mime, bytes(data)) if data else None
+        return None
+
+    async def save_media(self, chat_id: str, msg_id: int, path: str, progress=None) -> None:
+        """Вложение — в файл path (движок даёт временный «.part» в папке загрузок); progress(получено, всего) — ход.
+        Фото — в самом большом размере. Документу Telethon сам обновит ссылку, если она устареет посреди скачивания.
+        Сообщение — свежее из Telegram: удалённое не скачивается."""
+        from telethon import errors
+        m = await self._media_msg(chat_id, msg_id, fresh=True)
+        if m is None:
+            raise UserError("Этого сообщения уже нет в Telegram")
+        if is_link_preview(m) or not (getattr(m, "photo", None) or getattr(m, "document", None)):
+            raise UserError("В этом сообщении нечего скачивать")
+        thumb = None
+        if getattr(m, "photo", None):
+            s = _largest_size(m.photo)
+            if s is None:
+                raise UserError("В этом сообщении нечего скачивать")
+            thumb = s.type  # буквой: объект PhotoSizeProgressive Telethon молча не скачает
+        try:
+            got = await self._guard(self.client.download_media(m, file=path, thumb=thumb, progress_callback=progress))
+        except errors.FloodWaitError as e:
+            raise _flood(e) from e
+        if not got:
+            raise UserError("Telegram не отдал файл — попробуй ещё раз")
+
+    async def mark_listened(self, chat_id: str, msg_id: int) -> bool:
+        """Сказать Telegram, что чужое голосовое или кружок прослушано, — как при включении в Telegram. Только
+        непрослушанное чужое голосовое или кружок этого чата и не исчезающее (отметка уничтожила бы его у обоих);
+        иначе False без запроса. Режим призрака проверяет движок."""
+        from telethon import functions, utils
+        kind = await self._kind_of(chat_id)
+        m = await self._media_msg(chat_id, msg_id, fresh=True)  # media_unread мог смениться с телефона
+        if m is None or is_link_preview(m) or getattr(m, "out", False) or not getattr(m, "media_unread", False) \
+                or not (getattr(m, "voice", None) or getattr(m, "video_note", None)) \
+                or getattr(getattr(m, "media", None), "ttl_seconds", None):
+            return False
+        peer = await self._peer(chat_id)
+        if kind in ("super", "channel"):
+            req = functions.channels.ReadMessageContentsRequest(channel=utils.get_input_channel(peer),
+                                                                id=[int(msg_id)])
+        else:  # личка и обычная группа: номера там общие на весь аккаунт, чей он — проверило сообщение выше
+            req = functions.messages.ReadMessageContentsRequest(id=[int(msg_id)])
+        await self._act(req, "отметил голосовое прослушанным")
+        return True
+
 
 SERVICE_CHAT_TEXT = "Со служебным чатом Telegram Yukogram ничего не делает"
 MUTE_FOREVER = 2 ** 31 - 1  # «без звука навсегда» в Telegram: mute_until на границе 32-битного времени
@@ -2869,3 +3015,116 @@ def _fwd_name(m) -> str:
         return name or getattr(m.fwd_from, "from_name", None) or ""
     except Exception:
         return ""
+
+
+# ---- медиа ----
+
+WAVE_BARS = 48                # столбиков в волне голосового
+STREAM_PART = 256 * 1024      # кусок для проигрывания: делит 1 МБ — запрос к Telegram не пересечёт его границу
+PHOTO_FULL_MAX = 10 * 2**20   # полное фото тяжелее — берём размер поменьше
+MEDIA_MSG_TTL = 600           # сек: столько помним сообщение, которое окно проигрывает кусками
+MEDIA_MSG_KEEP = 64           # и не больше стольких сообщений
+PLAY_KINDS = ("voice", "audio", "video", "gif", "videonote")
+SAVE_KINDS = ("photo", "video", "voice", "audio", "file", "gif", "videonote")
+
+# Расширение по типу файла — своё: реестр Windows на image/jpeg отвечает «.jfif»
+_EXT = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif", "video/mp4": ".mp4",
+        "video/webm": ".webm", "video/quicktime": ".mov", "audio/ogg": ".ogg", "audio/mpeg": ".mp3",
+        "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "audio/flac": ".flac", "audio/wav": ".wav", "audio/x-wav": ".wav",
+        "application/pdf": ".pdf"}
+_KIND_EXT = {"photo": ".jpg", "voice": ".ogg", "video": ".mp4", "videonote": ".mp4", "gif": ".mp4", "audio": ".mp3"}
+_KIND_NAME = {"photo": "photo", "video": "video", "voice": "voice", "videonote": "round", "gif": "gif",
+              "audio": "audio"}
+
+
+def wave_bars(raw: bytes | None, n: int = WAVE_BARS) -> list[int]:
+    """Волна голосового от Telegram (5 бит на отсчёт, младшие биты первыми) -> n столбиков 0–31: максимум в корзине,
+    нормировка на общий максимум (voice.waveform — та же, что при отправке). Пусто или тишина -> []."""
+    if not raw:
+        return []
+    from .voice import waveform
+    big = int.from_bytes(bytes(raw), "little")
+    vals = [(big >> (5 * i)) & 31 for i in range(len(raw) * 8 // 5)]
+    bars = waveform([float(v) for v in vals], n)
+    return list(bars) if any(bars) else []
+
+
+def _size_bytes(size) -> int:
+    """Сколько весит размер фото: у PhotoSize — size, у PhotoSizeProgressive — самая полная из его ступеней."""
+    return int(getattr(size, "size", 0) or max(getattr(size, "sizes", None) or [0]))
+
+
+def _largest_size(photo, max_bytes: int | None = None):
+    """Самый большой размер фото (по w × h) — только настоящие картинки (PhotoSize, PhotoSizeProgressive), не
+    миниатюры и не видео; max_bytes — не тяжелее этого. Нет такого — None."""
+    best = None
+    for s in getattr(photo, "sizes", None) or []:
+        if type(s).__name__ not in ("PhotoSize", "PhotoSizeProgressive") or not getattr(s, "w", None):
+            continue
+        if max_bytes is not None and _size_bytes(s) > max_bytes:
+            continue
+        if best is None or s.w * (s.h or 0) > best.w * (best.h or 0):
+            best = s
+    return best
+
+
+def save_name(kind: str, mime: str, t: int, name: str = "", title: str = "", performer: str = "") -> str:
+    """Имя для «Скачать»: имя файла из Telegram; у музыки без него — «исполнитель — название»; иначе — вид и время
+    отправки (местное), как у Telegram Desktop: photo_2026-11-26_14-30-05.jpg, у кружка — round_…. Запретные знаки
+    здесь не трогаем — их убирает движок (outbox.safe_name)."""
+    ext = _EXT.get((mime or "").lower(), _KIND_EXT.get(kind, ""))
+    if name:
+        return name
+    if kind == "audio" and (title or performer):
+        return " — ".join(x for x in (performer, title) if x) + ext
+    return f"{_KIND_NAME.get(kind, 'file')}_{dt.datetime.fromtimestamp(int(t)):%Y-%m-%d_%H-%M-%S}{ext}"
+
+
+def media_fields(m, kind: str) -> dict:
+    """Что ещё окну знать о вложении — только то, что известно: size и mime (у файла они — в file; у фото — его самого
+    большого размера), w и h, волна голосового (wave), title, performer и name музыки, round у кружка, unheard у
+    чужого непрослушанного голосового и кружка. Каждое — в своём try: странное вложение сообщение не ломает."""
+    if not kind:
+        return {}
+    out: dict = {}
+    doc = None
+    try:
+        doc = getattr(m, "document", None)
+        if doc is not None and kind != "file":
+            out["size"], out["mime"] = int(doc.size or 0), str(doc.mime_type or "")
+        elif getattr(m, "photo", None):
+            s = _largest_size(m.photo)
+            if s is not None:
+                out.update(size=_size_bytes(s), mime="image/jpeg", w=int(s.w), h=int(s.h or 0))
+    except Exception:
+        pass
+    try:
+        for a in getattr(doc, "attributes", None) or []:
+            name = type(a).__name__
+            if name in ("DocumentAttributeVideo", "DocumentAttributeImageSize") and getattr(a, "w", None):
+                out["w"], out["h"] = int(a.w), int(a.h or 0)
+            elif name == "DocumentAttributeAudio" and kind == "voice":
+                bars = wave_bars(getattr(a, "waveform", None))
+                if bars:
+                    out["wave"] = bars
+            elif name == "DocumentAttributeAudio" and kind == "audio":
+                for k in ("title", "performer"):
+                    if getattr(a, k, None):
+                        out[k] = str(getattr(a, k))
+    except Exception:
+        pass
+    if kind == "audio":
+        try:
+            if m.file and m.file.name:
+                out["name"] = str(m.file.name)
+        except Exception:
+            pass
+    if kind == "videonote":
+        out["round"] = True  # то же, что media == "videonote", — окну так проще
+    if kind in ("voice", "videonote"):
+        try:
+            if getattr(m, "media_unread", False) and not getattr(m, "out", False):
+                out["unheard"] = True
+        except Exception:
+            pass
+    return out
