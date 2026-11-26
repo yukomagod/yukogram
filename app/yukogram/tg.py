@@ -249,8 +249,7 @@ def msg_dict(m, who: str = "") -> dict:
         pass
     try:  # опрос: вопрос, варианты и итоги (poll_dict)
         if kind == "poll":
-            mp = getattr(m, "poll", None)
-            p = poll_dict(getattr(mp, "poll", None), getattr(mp, "results", None))
+            p = _poll_of(m)
             if p:
                 d["poll"] = p
     except Exception:
@@ -497,6 +496,7 @@ class TG:
         self._media_cache: dict[tuple[str, int], tuple[float, object]] = {}
         self.on_poll = None  # (чат, номер, опрос) — итоги опроса поменялись
         self._polls: dict[int, dict] = {}  # что видело окно: id → {"poll", "where", "chosen", "correct", "solution"}
+        self._bot_cache: dict[str, tuple[float, dict]] = {}  # команды и описание ботов: чат → (когда спросили, ответ)
 
     # ---- состояние ----
 
@@ -626,6 +626,7 @@ class TG:
         self.me = None
         self._media_cache.clear()
         self._polls.clear()
+        self._bot_cache.clear()
 
     async def _session_dead(self, e) -> None:
         """Вход больше не действует: отключаемся, откладываем файл входа и просим войти заново.
@@ -1909,12 +1910,7 @@ class TG:
             self._panel_cache = None  # «открой панель ещё раз» — и она спросит Telegram заново
             raise UserError("Не нашёл этот стикер — открой панель ещё раз")
         sticker = any(isinstance(a, types.DocumentAttributeSticker) for a in getattr(doc, "attributes", None) or [])
-        peer = await self._peer(chat_id)
-        if mark_read:
-            try:
-                await self.client.send_read_acknowledge(peer)
-            except Exception:
-                pass
+        peer = await self._send_peer(chat_id, mark_read)
         try:
             m = await self.client.send_file(peer, doc, reply_to=reply_to)
         except errors.FileReferenceExpiredError:
@@ -2842,6 +2838,131 @@ class TG:
         except Exception:
             log.exception("Не получилось разобрать итоги опроса")
 
+    async def vote(self, chat_id: str, mid: int, options: list[int]) -> dict:
+        """Голос в опросе — за варианты по номерам (место варианта в списке); опрос после голоса (poll_dict)."""
+        return await self._vote(chat_id, mid, list(options or ()))
+
+    async def retract_vote(self, chat_id: str, mid: int) -> dict:
+        """Отменить свой голос — тот же запрос с пустым списком вариантов; опрос после отмены."""
+        return await self._vote(chat_id, mid, None)
+
+    async def _vote(self, chat_id: str, mid: int, options: list[int] | None) -> dict:
+        """Голос (options — номера вариантов) или его отмена (None). Сообщение — свежее из Telegram: байты вариантов
+        берутся из него, а то, что Telegram не примет (опрос закрыт, ты уже голосовал, викторина, нет такого
+        варианта), — отказ без запроса (vote_problem / retract_problem). Чат прочитанным не отмечается."""
+        from telethon import functions
+        m = await self._media_msg(chat_id, mid, fresh=True)
+        p = _poll_of(m)
+        why = retract_problem(p) if options is None else vote_problem(p, options)
+        if why:
+            raise UserError(why)
+        self._note_poll(chat_id, m)
+        picks = [] if options is None else [m.poll.poll.answers[i].option for i in options]  # байты — не из окна
+        req = functions.messages.SendVoteRequest(peer=await self._peer(chat_id), msg_id=int(mid), options=picks)
+        r = await self._ask(req, "отменил голос" if options is None else "принял голос", POLL_ERRORS)
+        return await self._poll_after(chat_id, mid, m, r)
+
+    async def _poll_after(self, chat_id: str, mid: int, m, r) -> dict:
+        """Опрос после голоса или отмены: итоги — из ответа Telegram (UpdateMessagePoll этого опроса; _poll_update
+        заодно запомнит новые отметки); их там нет — перечитать сообщение. Его уже нет — POLL_GONE."""
+        from telethon import types
+        pid = m.poll.poll.id
+        for u in getattr(r, "updates", None) or []:
+            if isinstance(u, types.UpdateMessagePoll) and u.poll_id == pid:
+                got = self._poll_update(u)
+                if got is not None:
+                    return got[0]
+        m = await self._media_msg(chat_id, mid, fresh=True)
+        self._note_poll(chat_id, m)
+        p = _poll_of(m)
+        if p is None:
+            raise UserError(POLL_GONE)
+        return p
+
+    async def _send_peer(self, chat_id: str, mark_read: bool):
+        """Кому отправляем стикер, гифку (send_doc) или опрос (send_poll): чат проверен (_chat_peer — Telegram
+        подключён, это не служебный чат); mark_read — сначала «прочитано», как при ответе в Telegram (сбой отметки
+        отправку не ломает)."""
+        peer = await self._chat_peer(chat_id)
+        if mark_read:
+            try:
+                await self.client.send_read_acknowledge(peer)
+            except Exception:
+                pass
+        return peer
+
+    async def send_poll(self, chat_id: str, question: str, options: list[str], anonymous: bool = True,
+                        multiple: bool = False, quiz: bool = False, correct: int | None = None, solution: str = "",
+                        reply_to: int | None = None, mark_read: bool = True) -> dict:
+        """Новый опрос или викторина (quiz: correct — номер правильного варианта, solution — объяснение) — как есть:
+        пределы и «где можно» проверил движок. Ушедшее сообщение (msg_dict); Telegram его не вернул — {"media":
+        "poll"} (ушло, но показать нечего)."""
+        from telethon import functions, types
+        peer = await self._send_peer(chat_id, mark_read)
+        answers = [types.PollAnswer(text=types.TextWithEntities(text=str(t), entities=[]), option=str(i).encode())
+                   for i, t in enumerate(options)]
+        poll = types.Poll(id=0, question=types.TextWithEntities(text=str(question), entities=[]), answers=answers,
+                          public_voters=not anonymous, multiple_choice=bool(multiple), quiz=bool(quiz))
+        media = types.InputMediaPoll(poll, correct_answers=[answers[correct].option] if quiz else None,
+                                     solution=solution or None, solution_entities=[] if solution else None)
+        r = await self._ask(functions.messages.SendMediaRequest(
+            peer=peer, media=media, message="",
+            reply_to=types.InputReplyToMessage(reply_to_msg_id=int(reply_to)) if reply_to else None),
+            "отправил опрос", POLL_ERRORS)
+        self._dialogs_cache = (0.0, self._dialogs_cache[1])  # в списке чатов — новое последнее сообщение
+        for u in getattr(r, "updates", None) or []:
+            if isinstance(u, (types.UpdateNewMessage, types.UpdateNewChannelMessage)):
+                self._note_poll(chat_id, u.message)  # итоги своего опроса — тоже живые
+                return msg_dict(u.message)
+        return {"media": "poll"}
+
+    async def press(self, chat_id: str, mid: int, row: int, col: int, text: str) -> dict:
+        """Нажать кнопку бота под сообщением — по месту (ряд, столбец — как в msg_dict) и надписи; данные кнопки — из
+        свежего сообщения, окну они не нужны. Ответ бота — {"text", "alert", "url"} (адрес — только http(s), bot_url).
+        На этом месте уже другая кнопка — ButtonsChanged с этим свежим сообщением (движок отдаст окну кнопки как
+        сейчас, не спрашивая Telegram ещё раз); не обратный вызов (игра, оплата, с паролем, ссылка…) — BUTTON_PHONE;
+        бот молчит дольше PRESS_TIMEOUT — NO_ANSWER. Чат прочитанным не отмечается."""
+        from telethon import functions
+        m = await self._media_msg(chat_id, mid, fresh=True)
+        if m is None:
+            raise UserError("Этого сообщения уже нет в Telegram")
+        b = _button_at(m, int(row), int(col))
+        if b is None or str(getattr(b, "text", "") or "") != str(text):
+            raise ButtonsChanged(next(iter(self._msg_dicts(chat_id, [m])), None))
+        if button_dict(b).get("kind") != "callback":
+            raise UserError(BUTTON_PHONE)
+        req = functions.messages.GetBotCallbackAnswerRequest(peer=await self._peer(chat_id), msg_id=int(mid),
+                                                             data=b.data)
+        try:
+            r = await asyncio.wait_for(self._ask(req, "передал нажатие боту", BOT_ERRORS), PRESS_TIMEOUT)
+        except asyncio.TimeoutError:
+            raise UserError(NO_ANSWER) from None
+        return {"text": str(getattr(r, "message", None) or ""), "alert": bool(getattr(r, "alert", False)),
+                "url": bot_url(getattr(r, "url", None))}
+
+    async def bot_info(self, chat_id: str) -> dict:
+        """Команды и описание бота — для списка команд и «Запустить»: {"commands": [{"command", "description"}],
+        "about"}. Только чат с ботом (NOT_BOT); Telegram спрашиваем не чаще раза в BOT_INFO_TTL на бота. Команды —
+        только вида [A-Za-z0-9_]{1,32}, не больше BOT_COMMANDS_MAX; описание — до BOT_ABOUT_MAX знаков. Наружу —
+        копия."""
+        import copy
+        from telethon import functions
+        self._check_chat(chat_id)
+        cid = str(chat_id)
+        if not self.chat_info(cid).get("bot"):
+            raise UserError(NOT_BOT)
+        got = self._bot_cache.get(cid)
+        if got is None or time.monotonic() - got[0] >= BOT_INFO_TTL:
+            full = await self._ask(functions.users.GetFullUserRequest(await self._peer(cid)), "показал команды бота")
+            bi = getattr(getattr(full, "full_user", None), "bot_info", None)
+            cmds = [{"command": c.command, "description": str(getattr(c, "description", "") or "")}
+                    for c in getattr(bi, "commands", None) or []
+                    if isinstance(getattr(c, "command", None), str) and _BOT_COMMAND.fullmatch(c.command)]
+            got = (time.monotonic(), {"commands": cmds[:BOT_COMMANDS_MAX],
+                                      "about": str(getattr(bi, "description", "") or "")[:BOT_ABOUT_MAX]})
+            self._bot_cache[cid] = got
+        return copy.deepcopy(got[1])
+
 
 SERVICE_CHAT_TEXT = "Со служебным чатом Telegram Yukogram ничего не делает"
 MUTE_FOREVER = 2 ** 31 - 1  # «без звука навсегда» в Telegram: mute_until на границе 32-битного времени
@@ -3227,6 +3348,57 @@ def media_fields(m, kind: str) -> dict:
 POLL_KEEP = 500           # опросов помним для живых итогов, не больше: Telegram присылает итоги только по номеру опроса
 COPY_MAX = 256            # знаков текста кнопки «копировать» отдаём окну, не больше
 KB_PLACEHOLDER_MAX = 64   # знаков подсказки бота в поле ввода, не больше
+# Пределы нового опроса — в единицах UTF-16, как считает Telegram, и самые строгие из известных: в слое их нет, их
+# держит сервер Telegram, а проверяет движок
+POLL_Q_MAX = 255          # знаков в вопросе
+POLL_OPT_MAX = 100        # знаков в варианте ответа
+POLL_OPTS_MIN = 2         # вариантов — от
+POLL_OPTS_MAX = 10        # и до
+POLL_SOLUTION_MAX = 200   # знаков в объяснении викторины
+
+PRESS_TIMEOUT = 10.0      # сек ждём ответа бота на нажатие кнопки, дальше — «Бот не ответил»
+BOT_INFO_TTL = 600        # сек помним команды и описание бота: Telegram спрашиваем не чаще
+BOT_URL_MAX = 2048        # знаков в адресе из ответа бота, не больше
+BOT_COMMANDS_MAX = 100    # команд бота берём, не больше
+BOT_ABOUT_MAX = 1000      # знаков описания бота
+
+POLL_GONE = "Этого опроса уже нет в Telegram"
+BUTTONS_CHANGED = "Кнопки уже поменялись — посмотри на них ещё раз"
+BUTTON_PHONE = "Такую кнопку пока жми в Telegram на телефоне"
+NO_ANSWER = "Бот не ответил"
+NOT_BOT = "Это не чат с ботом"
+
+# Отказы Telegram при голосе, его отмене и новом опросе — по-русски (код ошибки → текст)
+POLL_ERRORS = {
+    **MSG_ERRORS,
+    "MESSAGE_POLL_CLOSED": "Опрос уже закрыт",
+    "REVOTE_NOT_ALLOWED": "Этот голос уже не поменять",
+    "OPTION_INVALID": "Такого варианта в опросе нет",
+    "OPTIONS_TOO_MUCH": "Столько вариантов сразу выбрать нельзя",
+    "POLL_VOTE_REQUIRED": "Сначала проголосуй",
+    "CHAT_SEND_POLL_FORBIDDEN": "В этом чате нельзя отправлять опросы",
+    "POLL_ANSWERS_INVALID": "Telegram не принял варианты: нужно от 2 до 10",
+    "POLL_OPTION_DUPLICATE": "Варианты не должны повторяться",
+    "POLL_OPTION_INVALID": "Telegram не принял вариант ответа — сократи его",
+    "POLL_ANSWER_INVALID": "Telegram не принял вариант ответа — сократи его",
+    "POLL_QUESTION_INVALID": "Telegram не принял вопрос — сократи его",
+    "POLL_UNSUPPORTED": "Здесь опросы не поддерживаются",
+    "QUIZ_MULTIPLE_INVALID": "В викторине ответ только один — выключи «Несколько ответов»",
+    "QUIZ_CORRECT_ANSWERS_EMPTY": "Выбери правильный ответ",
+    "QUIZ_CORRECT_ANSWER_INVALID": "Выбери правильный ответ",
+    "QUIZ_CORRECT_ANSWERS_TOO_MUCH": "Выбери правильный ответ",
+    "MEDIA_INVALID": "Здесь опрос отправить нельзя",
+}
+# Отказы Telegram при нажатии кнопки бота
+BOT_ERRORS = {
+    **MSG_ERRORS,
+    "BOT_RESPONSE_TIMEOUT": NO_ANSWER,
+    "DATA_INVALID": "Кнопка устарела — бот её больше не принимает",
+    "BUTTON_DATA_INVALID": "Кнопка устарела — бот её больше не принимает",
+    "MESSAGE_ID_INVALID": "Этого сообщения уже нет в Telegram",
+}
+_BOT_URL = re.compile(r"(?i)https?://[^\s/?#]+")
+_BOT_COMMAND = re.compile(r"[A-Za-z0-9_]{1,32}")  # только целиком (fullmatch): «$» пропустил бы перевод строки
 
 
 def poll_percents(counts: list[int], total: int) -> list[int]:
@@ -3337,3 +3509,68 @@ def keyboard_dict(markup) -> dict | None:
             "once": bool(getattr(markup, "single_use", False)),
             "persistent": bool(getattr(markup, "persistent", False)),
             "placeholder": str(getattr(markup, "placeholder", "") or "")[:KB_PLACEHOLDER_MAX]}
+
+
+def _poll_of(m) -> dict | None:
+    """Опрос сообщения Telethon для окна (poll_dict) — по его собственным итогам; нет сообщения или опроса — None."""
+    mp = getattr(m, "poll", None)
+    return poll_dict(getattr(mp, "poll", None), getattr(mp, "results", None))
+
+
+def vote_problem(p: dict | None, options: list) -> str:
+    """Почему Telegram этот голос не примет: p — опрос (poll_dict свежего сообщения), options — номера вариантов.
+    Текст отказа или "" — голосовать можно."""
+    if not p:
+        return POLL_GONE
+    if p.get("closed"):
+        return "Опрос уже закрыт"
+    if not options:
+        return "Выбери вариант"
+    n = len(p.get("opts") or [])
+    if any(isinstance(i, bool) or not isinstance(i, int) or not 0 <= i < n for i in options) \
+            or len(set(options)) != len(options):
+        return "Такого варианта в опросе нет"
+    if p.get("voted"):
+        return "В викторине отвечают один раз" if p.get("quiz") else "Ты уже голосовал — сначала отмени голос"
+    if len(options) > 1 and not p.get("multi"):
+        return "Здесь можно выбрать только один вариант"
+    return ""
+
+
+def retract_problem(p: dict | None) -> str:
+    """Почему Telegram отмену голоса не примет (p — опрос, как у vote_problem): текст отказа или "" — отменить можно."""
+    if not p:
+        return POLL_GONE
+    if p.get("quiz"):
+        return "В викторине голос не отменить — так устроен Telegram"
+    if p.get("closed"):
+        return "Опрос уже закрыт"
+    if not p.get("voted"):
+        return "Ты ещё не голосовал"
+    return ""
+
+
+def bot_url(url) -> str:
+    """Адрес из ответа бота на нажатие, который окно может открыть (через проверку ссылок): только http(s) с адресом
+    сайта и не длиннее BOT_URL_MAX; tg://, javascript: и прочее — ""."""
+    s = str(url or "").strip()
+    return s if len(s) <= BOT_URL_MAX and _BOT_URL.match(s) else ""
+
+
+def _button_at(m, row: int, col: int):
+    """Кнопка под сообщением (ReplyInlineMarkup) на месте (row, col) — ряды считаются, как в msg_dict (пустых рядов
+    там нет); такой нет — None. Отрицательные номера — тоже None: индекс Python с конца здесь не годится."""
+    markup = getattr(m, "reply_markup", None)
+    if type(markup).__name__ != "ReplyInlineMarkup" or row < 0 or col < 0:
+        return None
+    rows = [r.buttons for r in getattr(markup, "rows", None) or [] if getattr(r, "buttons", None)]
+    return rows[row][col] if row < len(rows) and col < len(rows[row]) else None
+
+
+class ButtonsChanged(UserError):
+    """Кнопки под сообщением уже другие (BUTTONS_CHANGED). msg — это сообщение как сейчас (msg_dict, данных кнопок в
+    нём нет), прочитанное перед нажатием: движок отдаст окну свежие кнопки, не спрашивая Telegram ещё раз."""
+
+    def __init__(self, msg: dict | None = None) -> None:
+        super().__init__(BUTTONS_CHANGED)
+        self.msg = msg

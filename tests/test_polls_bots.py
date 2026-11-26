@@ -297,3 +297,213 @@ class TgBotsAndLivePolls(BotTg):
             for pid in (101, 102, 103):
                 t._note_poll(FRIENDS, poll_msg(pid, pid=pid))
         self.assertEqual(sorted(t._polls), [102, 103])                   # помним не больше POLL_KEEP
+
+
+class TgPollBotActions(BotTg):
+    async def test_vote_by_index(self):
+        from telethon import functions, types
+        t, asked = await self._bot_tg({functions.messages.SendVoteRequest: self.upd(
+            types.UpdateMessagePoll(poll_id=77, results=results((2, 2, 0), chosen=(1,))))})
+        calls = self.store(t, [poll_msg(5), poll_msg(12, answers=("мясо", "овощи", "сок"), voters=(1, 0, 0), total=1,
+                                                     multi=True, pid=78)])
+        p = await t.vote(FRIENDS, 5, [1])
+        req = asked[-1]
+        self.assertEqual((type(req), req.peer, req.msg_id, req.options),
+                         (functions.messages.SendVoteRequest, types.InputPeerChannel(1000000002, 2), 5, [b"1"]))
+        self.assertEqual((p["voted"], p["opts"][1]["chosen"], [o["n"] for o in p["opts"]]), (True, True, [2, 2, 0]))
+        self.assertEqual(calls, [5])                                        # перед голосом — свежее сообщение
+        t.client.replies[functions.messages.SendVoteRequest] = self.upd()   # итогов не прислал — перечитываем
+        await t.vote(FRIENDS, 12, [0, 2])
+        self.assertEqual((asked[-1].options, calls[-2:]), ([b"0", b"2"], [12, 12]))
+
+    async def test_vote_refusals_never_reach_telegram(self):
+        from telethon import types
+        t, asked = await self._bot_tg()
+        self.store(t, [poll_msg(6, closed=True), poll_msg(7, chosen=(0,)), poll_msg(8),
+                       poll_msg(10, quiz=True, chosen=(0,), correct=(1,)),
+                       types.Message(id=11, peer_id=types.PeerChannel(1000000002), date=NOW, message="просто текст")])
+        for mid, picks, why in ((6, [0], "Опрос уже закрыт"), (7, [1], "Ты уже голосовал — сначала отмени голос"),
+                                (8, [3], "Такого варианта в опросе нет"), (8, [0, 0], "Такого варианта в опросе нет"),
+                                (8, [0, 1], "Здесь можно выбрать только один вариант"), (8, [], "Выбери вариант"),
+                                (10, [1], "В викторине отвечают один раз"), (11, [0], tg.POLL_GONE),
+                                (40, [0], tg.POLL_GONE)):
+            with self.assertRaises(UserError, msg=(mid, picks)) as cm:
+                await t.vote(FRIENDS, mid, picks)
+            self.assertEqual(str(cm.exception), why)
+        with self.assertRaises(UserError):
+            await t.vote("777000", 1, [0])
+        self.assertEqual(asked, [])
+
+    async def test_retract(self):
+        from telethon import errors, functions, types
+        t, asked = await self._bot_tg({functions.messages.SendVoteRequest: self.upd(
+            types.UpdateMessagePoll(poll_id=77, results=results((2, 1, 0))))})
+        self.store(t, [poll_msg(7, chosen=(0,)), poll_msg(10, quiz=True, chosen=(0,), correct=(1,)), poll_msg(8),
+                       poll_msg(6, closed=True, chosen=(0,))])
+        p = await t.retract_vote(FRIENDS, 7)
+        self.assertEqual((asked[-1].options, p["voted"]), ([], False))
+        for mid, why in ((10, "В викторине голос не отменить — так устроен Telegram"), (8, "Ты ещё не голосовал"),
+                         (6, "Опрос уже закрыт"), (40, tg.POLL_GONE)):
+            with self.assertRaises(UserError) as cm:
+                await t.retract_vote(FRIENDS, mid)
+            self.assertEqual(str(cm.exception), why)
+        self.assertEqual(len(asked), 1)
+        t.client.replies[functions.messages.SendVoteRequest] = errors.RevoteNotAllowedError(request=None)
+        with self.assertRaises(UserError) as cm:
+            await t.retract_vote(FRIENDS, 7)
+        self.assertEqual(str(cm.exception), "Этот голос уже не поменять")
+
+    async def test_send_poll_request(self):
+        from telethon import errors, functions, types
+        t, asked = await self._bot_tg({functions.messages.SendMediaRequest: self.upd(
+            types.UpdateNewChannelMessage(message=poll_msg(40, out=True), pts=1, pts_count=1))})
+        d = await t.send_poll(FRIENDS, "Во сколько?", ["в 12", "в 14"], anonymous=False, multiple=True, reply_to=7,
+                              mark_read=False)
+        req = asked[-1]
+        poll = req.media.poll
+        self.assertEqual((type(req), type(req.media), poll.id, poll.question.text, [a.text.text for a in poll.answers],
+                          [a.option for a in poll.answers]),
+                         (functions.messages.SendMediaRequest, types.InputMediaPoll, 0, "Во сколько?", ["в 12", "в 14"],
+                          [b"0", b"1"]))
+        self.assertEqual((poll.public_voters, poll.multiple_choice, poll.quiz, req.media.correct_answers,
+                          req.media.solution), (True, True, False, None, None))
+        self.assertEqual((req.reply_to.reply_to_msg_id, req.message, d["id"], d["media"]), (7, "", 40, "poll"))
+        self.assertNotIn(("read", req.peer), asked)                             # без «прочитано»
+        await t.send_poll(FRIENDS, "2 + 2 × 2?", ["8", "6", "4"], quiz=True, correct=1, solution="Сначала умножение")
+        m = asked[-1].media
+        self.assertEqual((m.poll.quiz, m.poll.public_voters, m.correct_answers, m.solution, m.solution_entities,
+                          asked[-1].reply_to), (True, False, [b"1"], "Сначала умножение", [], None))
+        self.assertTrue(m._bytes())                                             # Telegram примет: объяснение — с entities
+        self.assertIn(("read", types.InputPeerChannel(1000000002, 2)), asked)
+        t.client.replies[functions.messages.SendMediaRequest] = errors.ChatSendPollForbiddenError(request=None)
+        with self.assertRaises(UserError) as cm:
+            await t.send_poll(FRIENDS, "Ещё?", ["да", "нет"])
+        self.assertEqual(str(cm.exception), "В этом чате нельзя отправлять опросы")
+        n = len(asked)
+        with self.assertRaises(UserError):
+            await t.send_poll("777000", "?", ["а", "б"])
+        self.assertEqual(len(asked), n)
+
+    async def test_press_sends_the_data_of_the_fresh_button(self):
+        from telethon import functions, types
+        t, asked = await self._bot_tg({functions.messages.GetBotCallbackAnswerRequest:
+                                       types.messages.BotCallbackAnswer(cache_time=0, message="Привет из Демо-бота!",
+                                                                        alert=True)})
+        calls = self.store(t, [kb_msg(20)])
+        r = await t.press("555", 20, 0, 0, "👋 Тост")
+        req = asked[-1]
+        self.assertEqual((type(req), req.peer, req.msg_id, req.data, req.game, req.password),
+                         (functions.messages.GetBotCallbackAnswerRequest, types.InputPeerUser(555, 5), 20, b"toast",
+                          None, None))
+        self.assertEqual((r, calls), ({"text": "Привет из Демо-бота!", "alert": True, "url": ""}, [20]))
+        for url, kept in (("https://t.me/demo_bot?start=1", "https://t.me/demo_bot?start=1"), ("tg://resolve?domain=x", ""),
+                          ("javascript:alert(1)", ""), ("https://telegrarn.org/gift", "https://telegrarn.org/gift"),
+                          ("https://x.example/" + "a" * 3000, "")):
+            t.client.replies[functions.messages.GetBotCallbackAnswerRequest] = types.messages.BotCallbackAnswer(
+                cache_time=0, url=url)
+            self.assertEqual((await t.press("555", 20, 0, 0, "👋 Тост"))["url"], kept, url)
+
+    async def test_press_refusals_and_timeouts(self):
+        from telethon import errors, functions
+        t, asked = await self._bot_tg()
+        self.store(t, [kb_msg(20)])
+        for (row, col, text), why in (((0, 0, "Другая"), tg.BUTTONS_CHANGED), ((5, 0, "x"), tg.BUTTONS_CHANGED),
+                                      ((-1, 0, "x"), tg.BUTTONS_CHANGED), ((0, 1, "🔒 С паролем"), tg.BUTTON_PHONE),
+                                      ((1, 1, "🎮 Игра"), tg.BUTTON_PHONE), ((1, 0, "🌐 Сайт"), tg.BUTTON_PHONE),
+                                      ((1, 2, "📋 Промокод"), tg.BUTTON_PHONE)):
+            with self.assertRaises(UserError, msg=text) as cm:
+                await t.press("555", 20, row, col, text)
+            self.assertEqual(str(cm.exception), why)
+        with self.assertRaises(UserError) as cm:
+            await t.press("555", 40, 0, 0, "👋 Тост")
+        self.assertEqual(str(cm.exception), "Этого сообщения уже нет в Telegram")
+        self.assertEqual(asked, [])                                          # ни одного нажатия
+        t.client.replies[functions.messages.GetBotCallbackAnswerRequest] = errors.BotResponseTimeoutError(request=None)
+        with self.assertRaises(UserError) as cm:
+            await t.press("555", 20, 0, 0, "👋 Тост")
+        self.assertEqual(str(cm.exception), tg.NO_ANSWER)
+
+        async def slow(req, what, table=None):
+            await asyncio.sleep(1)
+        with mock.patch.object(tg, "PRESS_TIMEOUT", 0.05), mock.patch.object(t, "_ask", slow):
+            with self.assertRaises(UserError) as cm:
+                await t.press("555", 20, 0, 0, "👋 Тост")
+        self.assertEqual(str(cm.exception), tg.NO_ANSWER)
+        with self.assertRaises(UserError):
+            await t.press("777000", 1, 0, 0, "x")
+
+    async def test_bot_info_commands_cached(self):
+        from telethon import functions, types
+        full = types.users.UserFull(full_user=types.UserFull(
+            id=555, settings=types.PeerSettings(), notify_settings=types.PeerNotifySettings(), common_chats_count=0,
+            bot_info=types.BotInfo(user_id=555, description="Я Демо-бот", commands=[
+                types.BotCommand("start", "Начать"), types.BotCommand("help", "Помощь"),
+                types.BotCommand("плохая команда", "x")])), chats=[], users=[])
+        t, asked = await self._bot_tg({functions.users.GetFullUserRequest: full})
+        want = {"commands": [{"command": "start", "description": "Начать"}, {"command": "help", "description": "Помощь"}],
+                "about": "Я Демо-бот"}
+        self.assertEqual(await t.bot_info("555"), want)
+        self.assertEqual((await t.bot_info("555"), len(asked)), (want, 1))             # второй раз — из памяти
+        self.assertEqual((type(asked[0]), asked[0].id), (functions.users.GetFullUserRequest, types.InputPeerUser(555, 5)))
+        with self.assertRaises(UserError):
+            await t.bot_info("777000")
+        self.assertEqual(len(asked), 1)
+
+    async def test_press_counts_rows_like_the_window(self):
+        """Ряды — как их видит окно (пустой ряд msg_dict не показывает); «кнопки поменялись» несёт то же свежее
+        сообщение — движок отдаст окну кнопки как сейчас без второго запроса, данных кнопки в нём нет."""
+        from telethon import functions, types
+        t, asked = await self._bot_tg({functions.messages.GetBotCallbackAnswerRequest:
+                                       types.messages.BotCallbackAnswer(cache_time=0, message="ок")})
+        m = kb_msg(20)
+        m.reply_markup.rows.insert(0, types.KeyboardButtonRow([]))
+        calls = self.store(t, [m])
+        self.assertEqual(tg.msg_dict(m)["buttons"][0][0]["text"], "👋 Тост")
+        self.assertEqual(((await t.press("555", 20, 0, 0, "👋 Тост"))["text"], asked[-1].data), ("ок", b"toast"))
+        with self.assertRaises(tg.ButtonsChanged) as cm:
+            await t.press("555", 20, 0, 0, "Старая надпись")
+        msg = cm.exception.msg
+        self.assertEqual((str(cm.exception), msg["id"], msg["buttons"][0][0]["text"], calls, len(asked)),
+                         (tg.BUTTONS_CHANGED, 20, "👋 Тост", [20, 20], 1))
+        self.assertNotIn("toast", json.dumps(msg, ensure_ascii=False))
+
+    async def test_send_doc_goes_the_same_way_as_a_poll(self):
+        """Стикер и гифка (send_doc) идут к адресату тем же путём, что опрос: «прочитано» — только при mark_read,
+        служебный чат — отказ без единого запроса."""
+        from telethon import types
+        t, asked = await self._bot_tg()
+        sent = []
+
+        async def send_file(peer, doc, reply_to=None):
+            sent.append((peer, reply_to))
+            return types.Message(id=41, peer_id=types.PeerUser(101), date=NOW, message="", out=True)
+        t.client.send_file = send_file
+        t._docs_owner, t._docs = "1", {"9": SimpleNamespace(id=9, attributes=[])}
+        self.assertEqual((await t.send_doc("101", "9", reply_to=3, mark_read=False))["id"], 41)
+        self.assertEqual((sent, asked), ([(types.InputPeerUser(101, 1), 3)], []))
+        await t.send_doc("101", "9")
+        self.assertEqual(asked, [("read", types.InputPeerUser(101, 1))])
+        with self.assertRaises(UserError):
+            await t.send_doc("777000", "9")
+        self.assertEqual((len(sent), len(asked)), (2, 1))
+
+    async def test_bot_info_only_for_bots(self):
+        from telethon import functions, types
+        bi = types.BotInfo(description="я" * 1500, commands=[types.BotCommand("start\n", "не команда")]
+                           + [types.BotCommand(f"c{i}", "") for i in range(150)])
+        full = types.users.UserFull(full_user=types.UserFull(
+            id=555, settings=types.PeerSettings(), notify_settings=types.PeerNotifySettings(), common_chats_count=0,
+            bot_info=bi), chats=[], users=[])
+        t, asked = await self._bot_tg({functions.users.GetFullUserRequest: full})
+        with self.assertRaises(UserError) as cm:
+            await t.bot_info("101")                                         # человек — не бот: Telegram не спрашиваем
+        self.assertEqual((str(cm.exception), asked), (tg.NOT_BOT, []))
+        info = await t.bot_info("555")
+        self.assertEqual((len(info["commands"]), info["commands"][0]["command"], info["commands"][-1]["command"],
+                          len(info["about"])), (100, "c0", "c99", 1000))
+        info["commands"].clear()                                            # наружу — копия: память цела
+        self.assertEqual((len((await t.bot_info("555"))["commands"]), len(asked)), (100, 1))
+        full.full_user.bot_info = None
+        with mock.patch.object(tg, "BOT_INFO_TTL", 0):                      # срок вышел — спрашиваем снова
+            self.assertEqual(await t.bot_info("555"), {"commands": [], "about": ""})
+        self.assertEqual(len(asked), 2)
