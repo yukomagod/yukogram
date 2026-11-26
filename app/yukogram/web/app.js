@@ -253,6 +253,7 @@ function onEvent(ev) {
     case 'msg_patch': onMsgPatch(ev); break;
     case 'removed': onRemoved(ev); break;
     case 'pins': onPins(ev); break;
+    case 'download': onDownload(ev); break;
     case 'typing': onTyping(ev); break;
     case 'promises':
       if (S.state) S.state.promises = ev.summary;
@@ -886,7 +887,7 @@ function fileCard(m) {
   const ext = fileExt(f.name);
   return `<div class="fcard ${st}" data-act="fc-open" data-id="${esc(m.id)}" role="button" tabindex="0" title="${esc(b?.title || 'Проверить файл на вирусы')}">
     <span class="fico">${ext ? `<b>${esc(ext.slice(0, 4))}</b>` : ICON.file}<i class="scan"></i></span>
-    <span class="fmeta"><span class="fname">${esc(f.name)}</span><span class="fsub">${fmtSize(f.size)}<span class="fbadge ${st}">${shield(st)}${esc(label)}</span></span></span></div>`;
+    <span class="fmeta"><span class="fname">${esc(f.name)}</span><span class="fsub">${fmtSize(f.size)}<span class="fbadge ${st}">${shield(st)}${esc(label)}</span></span></span>${dlBtn(m)}</div>`;
 }
 const KIND_SHORT = {
   stealer: 'стиллер', rat: 'троян RAT', trojan: 'троян', downloader: 'загрузчик', ransomware: 'шифровальщик', miner: 'майнер',
@@ -2724,7 +2725,7 @@ function msgHtml(m, fresh) {
     ? `<span class="remind-opts">Напомнить: ${REMIND.map(([n, lbl]) => `<button class="chip" data-act="remind" data-id="${esc(m.id)}" data-m="${n}">${lbl}</button>`).join('')}<button class="linkbtn" data-act="remind-menu" data-id="">отмена</button></span>`
     : `<button class="rmbtn" data-act="remind-menu" data-id="${esc(m.id)}" title="Напомнить про это сообщение" aria-label="Напомнить">${ICON.alarm}</button>`) : '';
   const stickerOnly = m.media === 'sticker' && !m.text && !m.deleted ? ' sticker' : '';
-  return out + scamHtml(m) + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}${stickerOnly}" data-mid="${esc(m.id)}">${remind}${msgBtn(m)}${who}${fwdHtml(m)}${quoteHtml(m)}${photo}${playerHtml(m)}${media}${msgTextHtml(m)}${heard}${trHtml}${editsHtml(m)}${reactsHtml(m)}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : m.edit_t ? '<span class="editmark plain" title="Сообщение изменено">изменено</span> ' : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span>${kbdHtml(m)}</div>`;
+  return out + scamHtml(m) + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}${stickerOnly}" data-mid="${esc(m.id)}">${remind}${msgBtn(m)}${who}${fwdHtml(m)}${quoteHtml(m)}${photo}${playerHtml(m)}${media}${dlPill(m)}${msgTextHtml(m)}${heard}${trHtml}${editsHtml(m)}${reactsHtml(m)}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : m.edit_t ? '<span class="editmark plain" title="Сообщение изменено">изменено</span> ' : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span>${kbdHtml(m)}</div>`;
 }
 
 // Как было до правки — под сообщением, по кнопке «изменено»
@@ -4026,7 +4027,7 @@ const EDITABLE = new Set(['', 'photo', 'video', 'gif', 'audio', 'file']);
 const MSG_MENU = [['reply', 'Ответить', 'msg-reply', 'reply'], ['forward', 'Переслать', 'msg-forward', 'forward'],
   ['copy', 'Копировать текст', 'msg-copy', 'copy'], ['edit', 'Изменить', 'msg-edit', 'edit'],
   ['pin', 'Закрепить', 'msg-pin', 'pin'], ['select', 'Выбрать', 'msg-select', 'select'],
-  ['delete', 'Удалить', 'msg-delete', 'trash']];
+  ['save', 'Скачать', 'msg-save', 'download'], ['delete', 'Удалить', 'msg-delete', 'trash']];
 
 const msgById = (id) => S.view?.messages.find((x) => String(x.id) === String(id)) || null;
 
@@ -4052,6 +4053,7 @@ function msgCan(m) {
     edit: real && !!m.out && !m.fwd && !!String(m.text || '').trim() && EDITABLE.has(m.media || '')
       && (S.view.chat.kind === 'channel' || Date.now() / 1000 - m.t < EDIT_WINDOW) && canSendHere(),
     pin: real && !!rights.pin, select: real,
+    save: real && SAVE_KINDS.has(m.media || '') && !rights.noforwards && !m.ttl,
     delete: real && (rights.type === 'private' || rights.type === 'basic' || !!m.out || !!rights.delete_any),
     react: real && S.view.chat.joined !== false };
 }
@@ -4815,7 +4817,7 @@ function viewerBarHtml(m) {
   const who = m.out ? 'Ты' : (m.who || chatName(S.viewer ? S.viewer.cid : S.cur));
   const cap = String(m.text || '').trim() ? `<p class="vw-cap">${esc(m.text)}</p>` : '';
   return `<div class="vw-info"><b class="vw-who">${esc(who)}</b><span class="vw-when">${fullTime(m.t)}${m.deleted ? ' · удалено' : ''}</span>${cap}</div>`
-    + '<div class="vw-acts"><button class="btn small" data-act="vw-jump">Показать в чате</button>'
+    + `<div class="vw-acts">${vwDl(m)}<button class="btn small" data-act="vw-jump">Показать в чате</button>`
     + `${msgCan(m).forward ? '<button class="btn small" data-act="vw-forward">Переслать</button>' : ''}</div>`;
 }
 function vwNav(items) {
@@ -4962,6 +4964,110 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault(); e.stopImmediatePropagation();
   if (e.key === 'Escape') viewerClose(); else viewerGo(e.key === 'ArrowLeft' ? -1 : 1);
 });
+
+// ---- скачать: кнопки, ход, отмена, вопрос про опасные, «Показать в папке»
+// S.dl: "чат:номер" → {got, total, name, run} (идёт) или {done, name, path} (готово)
+const SAVE_KINDS = new Set(['photo', 'video', 'voice', 'audio', 'file', 'gif', 'videonote']);
+Object.assign(S, { dl: {} });
+
+const dlKey = (cid, id) => `${cid}:${id}`;
+function dlPct(d) { return d && d.total ? Math.min(100, Math.floor((d.got / d.total) * 100)) : 0; }
+function dangerAsk(name, title) {
+  return { title: 'Это похоже на вирус', text: `Антивирус Yukogram считает «${name}» опасным: ${title}. Всё равно скачать? Сам Yukogram его не откроет.`, ok: 'Всё равно скачать' };
+}
+// Разметка — без пробелов и переводов строк между тегами: у пузыря white-space: pre-wrap
+function dlBtn(m) {
+  if (!m || m.media !== 'file' || !m.id || !msgCan(m).save) return '';
+  const key = dlKey(S.cur, m.id), k = esc(key), d = S.dl[key];
+  if (d && d.run) return `<button class="fdl run" type="button" data-act="dl-cancel" data-id="${esc(m.id)}" data-dl="${k}" title="Отменить скачивание" aria-label="Отменить скачивание"><b>${dlPct(d)} %</b>${ICON.close}</button>`;
+  if (d && d.done && d.path) return `<button class="fdl ok" type="button" data-act="dl-show" data-path="${esc(d.path)}" data-dl="${k}" title="Сохранено: ${esc(d.name)} — показать в папке">✓</button>`;
+  return `<button class="fdl" type="button" data-act="media-save" data-id="${esc(m.id)}" data-dl="${k}" title="Скачать в «Загрузки\\Yukogram»" aria-label="Скачать файл">${ICON.download}</button>`;
+}
+function dlPill(m) {
+  if (!m || !m.id || m.media === 'file') return '';
+  const key = dlKey(S.cur, m.id), d = S.dl[key];
+  if (!d || !d.run) return '';
+  return `<div class="dlpill" data-dl="${esc(key)}">Скачиваю ${dlPct(d)} % · <button class="linkbtn" type="button" data-act="dl-cancel" data-id="${esc(m.id)}">Отмена</button></div>`;
+}
+function vwDl(m) {
+  if (!m || !m.id) return '';
+  const key = dlKey(S.viewer ? S.viewer.cid : S.cur, m.id), d = S.dl[key];
+  if (d && d.run) return `<span class="vw-dl" data-dl="${esc(key)}">Скачиваю ${dlPct(d)} % <button class="linkbtn" type="button" data-act="dl-cancel" data-id="${esc(m.id)}">Отмена</button></span>`;
+  if (msgCan(m).save || (m.deleted && m.saved_photo)) return `<button class="btn small vw-dl" type="button" data-act="media-save" data-id="${esc(m.id)}" data-dl="${esc(key)}">${ICON.download} Скачать</button>`;
+  return '';
+}
+// Ход меняет только свои кнопки на месте: пузырь целиком не перерисовывается (гифка и кружок не сбрасываются)
+function dlSync(key) {
+  const i = key.lastIndexOf(':'), m = S.cur === key.slice(0, i) ? msgById(key.slice(i + 1)) : null;
+  for (const el of $$(`[data-dl="${CSS.escape(key)}"]`)) {
+    const h = !m ? '' : el.classList.contains('fdl') ? dlBtn(m) : el.classList.contains('dlpill') ? dlPill(m) : vwDl(m);
+    if (!h) { el.remove(); continue; }
+    const t = document.createElement('template');
+    t.innerHTML = h;
+    el.replaceWith(t.content.firstElementChild);
+  }
+}
+async function mediaSave(mid, sure = false) {
+  const cid = S.cur, m = msgById(mid);
+  if (!cid || !m) return;
+  if (m.media === 'file' && !sure) {
+    const b = fcBadge(m);
+    if (b && b.status === 'danger') {
+      if (!(await askDanger(dangerAsk(m.file?.name || 'файл', b.title || 'в нём найдены признаки вируса')))) return;
+      sure = true;
+    }
+  }
+  let r;
+  try { r = await api(`/api/chats/${enc(cid)}/msgs/download`, { mid: Number(mid), sure }); } catch (e) { toast(e.message, 'err'); return; }
+  if (r.danger) {
+    if (!(await askDanger(dangerAsk(r.danger.name || 'файл', r.danger.title || 'в нём найдены признаки вируса')))) return;
+    return mediaSave(mid, true);
+  }
+  const key = dlKey(cid, m.id);
+  if (!S.dl[key] || !S.dl[key].run) S.dl[key] = { got: 0, total: r.total || 0, name: r.name, run: true }; // событие могло прийти раньше ответа
+  if (S.cur !== cid) return;
+  redrawMsg(m);
+  dlSync(key);
+}
+function dlCancel(mid) { return run(() => api(`/api/chats/${enc(S.cur)}/msgs/download_cancel`, { mid: Number(mid) })); }
+function toastAct(text, label, act, data = {}) {
+  const el = document.createElement('div');
+  el.className = 'toast act';
+  const sp = document.createElement('span');
+  sp.textContent = text;
+  const b = document.createElement('button');
+  b.className = 'btn small';
+  b.dataset.act = act;
+  for (const [k, v] of Object.entries(data)) b.dataset[k] = String(v);
+  b.textContent = label;
+  el.append(sp, b);
+  $('#toasts').append(el);
+  el.style.setProperty('--life', '9000ms');
+  setTimeout(() => el.classList.add('out'), 9000);
+  setTimeout(() => el.remove(), 9450);
+}
+function onDownload(ev) {
+  const cid = String(ev.chat_id), key = dlKey(cid, ev.id);
+  if (!ev.done) {
+    S.dl[key] = { got: ev.got || 0, total: ev.total || 0, name: ev.name, run: true };
+    dlSync(key);
+    return;
+  }
+  if (ev.path) {
+    S.dl[key] = { done: true, name: ev.name, path: ev.path };
+    toastAct(`Сохранено: ${ev.name}`, 'Показать в папке', 'dl-show', { path: ev.path });
+  } else {
+    delete S.dl[key];
+    if (ev.cancelled) toast('Скачивание отменено');
+    else toast(`Не скачалось «${ev.name}»: ${ev.error || 'ошибка'}`, 'err');
+  }
+  const m = S.cur === cid ? msgById(ev.id) : null;
+  if (m) redrawMsg(m);
+  dlSync(key);
+}
+function downloadsDirHtml() {
+  return `<div class="datadir"><span class="lbl">Папка загрузок</span><code>${esc((S.state && S.state.downloads_dir) || '')}</code><button class="btn small" data-act="downloads-open">Открыть</button></div><p class="help">Сюда Yukogram сохраняет фото, видео, голосовые и файлы по кнопке «Скачать». Сам он их не открывает.</p>`;
+}
 
 // ------------------------------------------------------------------ собеседник
 
@@ -6037,6 +6143,7 @@ function renderSettings() {
     <section class="sec" id="sec-files"><h2>Проверка файлов</h2>
       <p class="hint">Присланный файл Yukogram скачивает в память и разбирает: настоящий тип (не прячется ли программа под фото), что умеет программа (пароли браузеров, вход Telegram, кошельки, отправка в бота), сценарии, архивы, ярлыки, документы, приложения Android. Потом — Защитник Windows. У файла в переписке появляется щит: безопасно, осторожно или опасно и что это — стиллер, троян, шифровальщик. Сам файл никуда не отправляется.</p>
       <div class="actions" style="margin-bottom:10px"><button class="btn" data-act="fc-tool">${ICON.shield} Проверить файл с компьютера</button></div>
+      ${downloadsDirHtml()}
       ${field('filecheck_auto', 'Проверять присланные файлы сразу', sw('filecheck_auto'), 'Иначе — по щелчку по файлу.')}
       ${field('filecheck_where', 'Где', `<div class="seg">${[['private', 'Только лички'], ['groups', 'Лички и группы'], ['all', 'И каналы']].map(([v, n]) => `<button class="${s.filecheck_where === v ? 'on' : ''}" data-act="set-ui" data-k="filecheck_where" data-v="${v}">${n}</button>`).join('')}</div>`)}
       ${field('filecheck_max_mb', 'Скачивать для проверки', `<div class="pair">${num('filecheck_max_mb', 1, 200, 'МБ и меньше')}</div>`, 'Файлы больше проверяются по имени и началу файла. Фото, видео и музыка, присланные файлом, — только по началу (не прячется ли там программа).')}
@@ -7119,6 +7226,14 @@ Object.assign(ACT, {
   'vw-zoom': (a, e) => vwClick(e),
   'vw-jump': () => { const id = S.viewer && S.viewer.id; viewerClose(); if (id) jumpTo(id); },
   'vw-forward': () => { const id = S.viewer && S.viewer.id; viewerClose(); if (id) openForward([id]); },
+});
+// Скачать
+Object.assign(ACT, {
+  'msg-save': (a) => { closeMenu(); mediaSave(a.dataset.id); },
+  'media-save': (a) => mediaSave(a.dataset.id),
+  'dl-cancel': (a) => dlCancel(a.dataset.id),
+  'dl-show': (a) => run(() => api('/api/open-folder', { path: a.dataset.path })),
+  'downloads-open': () => run(() => api('/api/open-folder', {})),
 });
 // Панель закрывается щелчком мимо (поле ввода — не мимо: можно печатать и вставлять эмодзи) и по Esc
 document.addEventListener('click', (e) => {

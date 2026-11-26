@@ -1839,3 +1839,24 @@ body.send-dragging::after { content: "Отпусти — отправлю в э�
 }
 :root.streamer .vw-who, :root.streamer .vw-cap { filter: blur(6px); transition: filter .15s; }
 :root.streamer .vw-who:hover, :root.streamer .vw-cap:hover { filter: none; }
+
+/* ---- скачать ---- */
+.fcard .fdl { flex: none; margin-left: auto; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; gap: 2px;
+  background: color-mix(in srgb, var(--st) 14%, transparent); color: var(--ink-2); cursor: pointer; font: inherit; }
+.fcard .fdl:hover { background: color-mix(in srgb, var(--st) 28%, transparent); }
+.fcard .fdl svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.fcard .fdl.run { width: auto; min-width: 32px; padding: 0 9px; }
+.fcard .fdl.run b { font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.fcard .fdl.run svg { width: 13px; height: 13px; }
+.fcard .fdl.ok { color: var(--green); font-weight: 600; font-size: 15px; }
+.dlpill { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin-top: 4px; font-size: 12.5px; color: var(--muted); white-space: normal; font-variant-numeric: tabular-nums; }
+.dlpill .linkbtn { margin: 0; font-size: inherit; }
+.toast.act { display: flex; align-items: center; gap: 10px; }
+.toast.act > span { min-width: 0; overflow-wrap: anywhere; }
+.toast.act .btn { flex: none; background: color-mix(in srgb, var(--bg) 92%, transparent); color: var(--ink); border-color: transparent; }
+:root.streamer .toast.act > span { filter: blur(6px); transition: filter .15s; }
+:root.streamer .toast.act:hover > span { filter: none; }
+.vw-dl { font-variant-numeric: tabular-nums; }
+span.vw-dl { color: #fff; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
+.vw-dl .linkbtn { margin: 0; color: #fff; text-decoration: underline; font-size: inherit; }
+.vw-dl svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vertical-align: -3px; }
