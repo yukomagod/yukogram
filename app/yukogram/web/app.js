@@ -4838,6 +4838,7 @@ function vwButtons() {
 function renderViewer() {
   const V = S.viewer, m = V && msgById(V.id);
   if (!m) { viewerClose(); return; }
+  V.msg = m; // «Скачать» в окне работает и когда чат уже сменили
   if (S.play) playerStop();
   vwStopVideo();
   const items = viewItems();
@@ -4968,7 +4969,7 @@ document.addEventListener('keydown', (e) => {
 // ---- скачать: кнопки, ход, отмена, вопрос про опасные, «Показать в папке»
 // S.dl: "чат:номер" → {got, total, name, run} (идёт) или {done, name, path} (готово)
 const SAVE_KINDS = new Set(['photo', 'video', 'voice', 'audio', 'file', 'gif', 'videonote']);
-Object.assign(S, { dl: {} });
+Object.assign(S, { dl: {}, dlSeq: {} }); // dlSeq: сколько итогов скачивания пришло по ключу
 
 const dlKey = (cid, id) => `${cid}:${id}`;
 function dlPct(d) { return d && d.total ? Math.min(100, Math.floor((d.got / d.total) * 100)) : 0; }
@@ -4996,11 +4997,20 @@ function vwDl(m) {
   if (msgCan(m).save || (m.deleted && m.saved_photo)) return `<button class="btn small vw-dl" type="button" data-act="media-save" data-id="${esc(m.id)}" data-dl="${esc(key)}">${ICON.download} Скачать</button>`;
   return '';
 }
+// Чат и сообщение для скачивания: у открытого окна просмотра — его (оно может показывать сообщение не из S.view)
+function dlTarget(mid) {
+  const V = S.viewer;
+  if (V && String(V.id) === String(mid)) return { cid: V.cid, m: (S.cur === V.cid && msgById(mid)) || V.msg || null };
+  return { cid: S.cur, m: msgById(mid) };
+}
 // Ход меняет только свои кнопки на месте: пузырь целиком не перерисовывается (гифка и кружок не сбрасываются)
 function dlSync(key) {
-  const i = key.lastIndexOf(':'), m = S.cur === key.slice(0, i) ? msgById(key.slice(i + 1)) : null;
+  const i = key.lastIndexOf(':'), cid = key.slice(0, i), id = key.slice(i + 1);
+  const m = S.cur === cid ? msgById(id) : null, V = S.viewer;
+  const vm = V && V.cid === cid && String(V.id) === id ? (m || V.msg || null) : null;
   for (const el of $$(`[data-dl="${CSS.escape(key)}"]`)) {
-    const h = !m ? '' : el.classList.contains('fdl') ? dlBtn(m) : el.classList.contains('dlpill') ? dlPill(m) : vwDl(m);
+    const vw = el.classList.contains('vw-dl');
+    const h = vw ? (vm ? vwDl(vm) : '') : !m ? '' : el.classList.contains('fdl') ? dlBtn(m) : dlPill(m);
     if (!h) { el.remove(); continue; }
     const t = document.createElement('template');
     t.innerHTML = h;
@@ -5008,8 +5018,9 @@ function dlSync(key) {
   }
 }
 async function mediaSave(mid, sure = false) {
-  const cid = S.cur, m = msgById(mid);
+  const { cid, m } = dlTarget(mid);
   if (!cid || !m) return;
+  const key = dlKey(cid, m.id), seq = S.dlSeq[key] || 0;
   if (m.media === 'file' && !sure) {
     const b = fcBadge(m);
     if (b && b.status === 'danger') {
@@ -5023,13 +5034,12 @@ async function mediaSave(mid, sure = false) {
     if (!(await askDanger(dangerAsk(r.danger.name || 'файл', r.danger.title || 'в нём найдены признаки вируса')))) return;
     return mediaSave(mid, true);
   }
-  const key = dlKey(cid, m.id);
-  if (!S.dl[key] || !S.dl[key].run) S.dl[key] = { got: 0, total: r.total || 0, name: r.name, run: true }; // событие могло прийти раньше ответа
-  if (S.cur !== cid) return;
-  redrawMsg(m);
+  // событие могло прийти раньше ответа: итог (S.dlSeq вырос) или ход уже записаны — их не затираем
+  if ((S.dlSeq[key] || 0) === seq && !(S.dl[key] && S.dl[key].run)) S.dl[key] = { got: 0, total: r.total || 0, name: r.name, run: true };
+  if (S.cur === cid) { const cm = msgById(m.id); if (cm) redrawMsg(cm); }
   dlSync(key);
 }
-function dlCancel(mid) { return run(() => api(`/api/chats/${enc(S.cur)}/msgs/download_cancel`, { mid: Number(mid) })); }
+function dlCancel(mid) { return run(() => api(`/api/chats/${enc(dlTarget(mid).cid)}/msgs/download_cancel`, { mid: Number(mid) })); }
 function toastAct(text, label, act, data = {}) {
   const el = document.createElement('div');
   el.className = 'toast act';
@@ -5053,6 +5063,7 @@ function onDownload(ev) {
     dlSync(key);
     return;
   }
+  S.dlSeq[key] = (S.dlSeq[key] || 0) + 1;
   if (ev.path) {
     S.dl[key] = { done: true, name: ev.name, path: ev.path };
     toastAct(`Сохранено: ${ev.name}`, 'Показать в папке', 'dl-show', { path: ev.path });
