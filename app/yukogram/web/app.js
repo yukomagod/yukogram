@@ -241,6 +241,7 @@ function onEvent(ev) {
     case 'state': setState(ev.state); break;
     case 'tg': onTg(ev.status); break;
     case 'message': onMessage(ev); break;
+    case 'bot_keyboard': botOnKeyboard(ev); break;
     case 'chat_flags': onChatFlags(ev); break;
     case 'chats_changed': scheduleReloadChats(); break;
     case 'upload': onUpload(ev); break;
@@ -1901,6 +1902,7 @@ async function openChat(id) {
     enterMessages();
     $('#compose')?.focus();
     if (!v.chat.bot) loadPerson(id, personShown());
+    else loadBot(id);
     loadScheduled(id);
     loadPins(id);
   } catch (e) {
@@ -3114,6 +3116,7 @@ function onMessage(ev) {
     S.view.messages.push(m);
     appendMsg(m);
   }
+  botOnMessage(ev);
 }
 
 function onLive(ev) {
@@ -5477,11 +5480,138 @@ async function openAnswerUrl(url, verdict) {
 // ---- чаты с ботами
 // В чате с ботом ИИ не работает: ни подсказок, ни спора, и Enter — просто отправить
 function botChatAfterRender() {
-  if (!S.view?.chat?.bot) return;
+  if (!S.view?.chat?.bot) { S.cmds = null; return; }
   $$('#chat [data-act="suggest-hint"], #chat .argue-chip, #chat .kbd-hint').forEach((el) => el.remove());
-  const ta = $('#compose');
-  if (ta) ta.placeholder = 'Сообщение';
+  const main = $('#chat .composer-main');
+  if (main && !$('#botcmds')) {
+    main.insertAdjacentHTML('beforebegin', '<div class="botcmds" id="botcmds" role="listbox" aria-label="Команды бота" hidden></div>');
+    main.insertAdjacentHTML('afterend', '<div id="rkbd-host"></div>');
+    $('[data-act="send-raw"]', main)?.insertAdjacentHTML('beforebegin', `<button class="cbtn" id="rk-toggle" type="button" data-act="rk-toggle" title="Кнопки бота" aria-label="Кнопки бота" hidden>${ICON.kbd}</button>`);
+  }
+  botKbdSync();
+  cmdsSync();
 }
+
+// ---- чат с ботом: клавиатура под полем, «Запустить», команды по «/»
+Object.assign(ICON, { kbd: '<svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg>' });
+// bot: чат → {commands, about}; kbd: чат → {mid, open}; kbForced: чат → номер сообщения, из «ответь мне» на которое уже сделан ответ
+Object.assign(S, { bot: {}, kbd: {}, kbForced: {}, cmds: null });
+async function loadBot(cid) {
+  try { S.bot[cid] = await api(`/api/chats/${enc(cid)}/bot`); } catch (e) { S.bot[cid] = { commands: [], about: '' }; }
+  if (S.cur === cid && S.view?.chat?.bot) { botKbdSync(); cmdsSync(); }
+}
+// Открыта ли клавиатура: что выбрал сам (⌨), иначе — одноразовая после твоего ответа спрятана
+function botKbdOpen(cid, kb) {
+  const st = S.kbd[cid];
+  if (st && st.mid === kb.mid) return !!st.open;
+  return !(kb.used && !kb.persistent);
+}
+function botKbdHtml(kb) {
+  if (!kb || !Array.isArray(kb.rows) || !kb.rows.length) return '';
+  const rows = kb.rows.map((row, r) => `<div class="rk-row">${row.map((b, c) => {
+    const at = `type="button" data-act="rk-press" data-r="${r}" data-c="${c}"`;
+    return b.kind === 'text'
+      ? `<button class="rk-btn" ${at}>${esc(b.text)}</button>`
+      : `<button class="rk-btn other" ${at} title="${BUTTON_PHONE}">${esc(b.text)}</button>`;
+  }).join('')}</div>`).join('');
+  return `<div class="rkbd${kb.resize ? '' : ' tall'}" id="rkbd" role="group" aria-label="Кнопки бота">${rows}</div>`;
+}
+function botStartHtml() {
+  const about = String(S.bot[S.cur]?.about || '');
+  return `<div class="botstart" id="botstart"><p>${esc(about || 'Бот ещё не запущен. Нажми «Запустить» — он пришлёт приветствие.')}</p><button class="btn primary" type="button" data-act="bot-start">Запустить</button></div>`;
+}
+// Подсказка в поле — у клавиатуры бота, даже если кнопок нет («ответь мне» без кнопок)
+function botKbdPlaceholder(kb) { return (kb && kb.placeholder) || 'Сообщение'; }
+// Всё, что показано под полем, берётся из chat.keyboard — его решает сервер (событие bot_keyboard и chat_view)
+function botKbdSync() {
+  const v = S.view, comp = $('#chat .composer');
+  if (!v?.chat?.bot || !comp) return;
+  const cid = S.cur, kb = v.chat.keyboard || null, msgs = v.messages || [];
+  const fresh = !msgs.length;
+  comp.classList.toggle('bot-new', fresh);
+  const strip = $('#botstart');
+  if (!fresh) strip?.remove();
+  else if (strip) strip.outerHTML = botStartHtml();
+  else comp.insertAdjacentHTML('afterbegin', botStartHtml());
+  const rows = !!(kb && Array.isArray(kb.rows) && kb.rows.length);
+  const open = rows && botKbdOpen(cid, kb);
+  const tg = $('#rk-toggle');
+  if (tg) { tg.hidden = !rows; tg.classList.toggle('on', open); tg.setAttribute('aria-pressed', String(open)); }
+  const host = $('#rkbd-host');
+  if (host) host.innerHTML = open ? botKbdHtml(kb) : '';
+  const ta = $('#compose');
+  if (ta) ta.placeholder = botKbdPlaceholder(kb);
+  // «Ответь мне»: поле само становится ответом на это сообщение — один раз
+  const last = msgs.length ? msgs[msgs.length - 1] : null;
+  if (kb && kb.force && last && String(last.id) === String(kb.mid) && quoteFor(cid) == null && S.kbForced[cid] !== kb.mid) {
+    S.kbForced[cid] = kb.mid;
+    quoteSet(kb.mid);
+  }
+}
+function botOnKeyboard(ev) {
+  if (S.cur !== ev.chat_id || !S.view?.chat?.bot) return;
+  S.view.chat.keyboard = ev.keyboard || null;
+  botKbdSync();
+}
+// Сообщение в чате с ботом: клавиатуру решает сервер (bot_keyboard) — здесь только обновить «Запустить» и поле
+function botOnMessage(ev) {
+  if (S.cur !== ev.chat_id || !S.view?.chat?.bot) return;
+  botKbdSync();
+}
+
+// Команды по «/»
+function cmdMatch(cmds, text) {
+  const m = /^\/([A-Za-z0-9_]{0,32})$/.exec(String(text || ''));
+  if (!m || !Array.isArray(cmds)) return [];
+  const q = m[1].toLowerCase();
+  return cmds.filter((c) => String(c.command || '').toLowerCase().startsWith(q)).slice(0, 50);
+}
+function cmdsHtml() {
+  const { items, i } = S.cmds || { items: [], i: 0 };
+  return items.map((c, k) => `<button class="cmd-item${k === i ? ' on' : ''}" type="button" data-act="cmd-pick" data-i="${k}" role="option" aria-selected="${k === i}"><b>/${esc(c.command)}</b><span>${esc(c.description || '')}</span></button>`).join('');
+}
+function cmdsSync() {
+  const box = $('#botcmds');
+  if (!box) return;
+  const items = S.view?.chat?.bot ? cmdMatch(S.bot[S.cur]?.commands, $('#compose')?.value) : [];
+  if (!items.length) { S.cmds = null; box.hidden = true; box.innerHTML = ''; return; }
+  S.cmds = { items, i: Math.min(S.cmds ? S.cmds.i : 0, items.length - 1) };
+  box.innerHTML = cmdsHtml();
+  box.hidden = false;
+  $('.cmd-item.on', box)?.scrollIntoView({ block: 'nearest' });
+}
+function cmdPick(i, send) {
+  const c = S.cmds?.items[i], ta = $('#compose');
+  if (!c || !ta) return;
+  if (send) {
+    ta.value = '';
+    autoGrow(ta);
+    syncSendMic();
+    cmdsSync();
+    sendMessages([`/${c.command}`], replyToNow());
+  } else {
+    ta.value = `/${c.command} `;
+    autoGrow(ta);
+    syncSendMic();
+    ta.focus();
+    cmdsSync();
+  }
+}
+document.addEventListener('input', (e) => { if (e.target.id === 'compose' && S.view?.chat?.bot) cmdsSync(); });
+// Выше общего обработчика клавиш (он ниже по файлу и срабатывает позже): пока список открыт, он забирает ↓ ↑ Tab Enter Esc
+document.addEventListener('keydown', (e) => {
+  if (!S.cmds || e.target.id !== 'compose' || $('#botcmds')?.hidden || e.isComposing) return;
+  const n = S.cmds.items.length;
+  const go = (d) => { S.cmds.i = (S.cmds.i + d + n) % n; $('#botcmds').innerHTML = cmdsHtml(); $('.cmd-item.on', $('#botcmds'))?.scrollIntoView({ block: 'nearest' }); };
+  if (e.key === 'ArrowDown') go(1);
+  else if (e.key === 'ArrowUp') go(-1);
+  else if (e.key === 'Tab' && !e.shiftKey) cmdPick(S.cmds.i, false);
+  else if (e.key === 'Enter' && !e.shiftKey) cmdPick(S.cmds.i, true);
+  else if (e.key === 'Escape') { S.cmds = null; const b = $('#botcmds'); b.hidden = true; b.innerHTML = ''; }
+  else return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+});
 // Кого предлагать в списках: ботов — ни в новую группу, ни в обучение стилю
 function newChatCandidates(chats) { return chats.filter((c) => c.kind === 'private' && !c.bot); }
 function learnCandidates(chats) {
@@ -7681,6 +7811,23 @@ Object.assign(ACT, {
   'kbtn-press': (a) => botPress(a),
   'kbtn-copy': (a) => { const b = botBtnOf(a); if (b?.copy) copyText(b.copy); },
   'kbtn-other': () => toast(BUTTON_PHONE),
+  'rk-press': async (a) => {
+    const kb = S.view?.chat?.keyboard, b = kb?.rows?.[Number(a.dataset.r)]?.[Number(a.dataset.c)];
+    if (!b) return;
+    if (b.kind !== 'text') { toast(BUTTON_PHONE); return; }
+    const cid = S.cur;
+    const ok = await sendMessages([String(b.text ?? '')], replyToNow());
+    if (ok && S.cur === cid && kb.once && !kb.persistent) S.kbd[cid] = { mid: kb.mid, open: false };
+    botKbdSync();
+  },
+  'rk-toggle': () => {
+    const kb = S.view?.chat?.keyboard;
+    if (!kb?.rows?.length) return;
+    S.kbd[S.cur] = { mid: kb.mid, open: !botKbdOpen(S.cur, kb) };
+    botKbdSync();
+  },
+  'bot-start': () => sendMessages(['/start']),
+  'cmd-pick': (a) => cmdPick(Number(a.dataset.i), true),
 });
 // Панель закрывается щелчком мимо (поле ввода — не мимо: можно печатать и вставлять эмодзи) и по Esc
 document.addEventListener('click', (e) => {

@@ -1313,3 +1313,67 @@ class WebBots(NodeJS, unittest.TestCase):
         self.assertEqual([c["id"] for c in got["learn"]["pick"]], ["a", "c"])
         self.assertEqual(got["learn"]["sel"], ["a"])
         self.assertEqual([c["id"] for c in got["group"]], ["a"])
+
+
+class WebBotChat(NodeJS, unittest.TestCase):
+    NAMES = ("esc", "BUTTON_PHONE", "cmdMatch", "botKbdHtml", "botKbdOpen", "botKbdPlaceholder", "botOnKeyboard",
+             "botOnMessage", "cmdsHtml")
+
+    def test_commands_and_keyboard(self):
+        got = self.js("""({
+          m: [cmdMatch(C, '/st'), cmdMatch(C, '/'), cmdMatch(C, '/HE'), cmdMatch(C, '/start now'), cmdMatch(C, 'start'),
+              cmdMatch(null, '/'), cmdMatch(C, '/ст')].map((x) => x.map((c) => c.command)),
+          kb: botKbdHtml({rows: [[{text: '<b>Погода</b>', kind: 'text'}, {text: '📍 Где я', kind: 'other'}]], resize: false}),
+          small: botKbdHtml({rows: [[{text: 'a', kind: 'text'}]], resize: true}),
+          none: [botKbdHtml(null), botKbdHtml({force: true}), botKbdHtml({rows: []})],
+          open: [botKbdOpen('950', {mid: 4}), botKbdOpen('950', {mid: 4, used: true}),
+                 botKbdOpen('950', {mid: 4, used: true, persistent: true}),
+                 (S.kbd['950'] = {mid: 4, open: false}, botKbdOpen('950', {mid: 4})), botKbdOpen('950', {mid: 5})],
+        })""", prelude="const C = [{command: 'start', description: 'Начать'}, {command: 'help', description: 'Помощь'}, "
+                       "{command: 'stats', description: ''}];")
+        self.assertEqual(got["m"], [["start", "stats"], ["start", "help", "stats"], ["help"], [], [], [], []])
+        self.assertIn('<div class="rkbd tall" id="rkbd" role="group" aria-label="Кнопки бота">', got["kb"])
+        self.assertIn("&lt;b&gt;Погода&lt;/b&gt;", got["kb"])
+        self.assertIn('<button class="rk-btn other" type="button" data-act="rk-press" data-r="0" data-c="1" '
+                      'title="Такую кнопку пока жми в Telegram на телефоне">', got["kb"])
+        self.assertIn('<div class="rkbd" id="rkbd"', got["small"])
+        self.assertEqual(got["none"], ["", "", ""])
+        self.assertEqual(got["open"], [True, False, True, False, True])  # одноразовая, использованная, — спрятана
+
+    def test_keyboard_comes_from_the_server_only(self):
+        got = self.js("""(() => {
+          let synced = 0;
+          botKbdSync = () => { synced += 1; };
+          S.view = {chat: {bot: true, keyboard: null}, messages: []};
+          botOnKeyboard({chat_id: '-1005', keyboard: {mid: 3, rows: [[{text: 'a', kind: 'text'}]], placeholder: 'Твоё имя'}});
+          const set = JSON.stringify(S.view.chat.keyboard);
+          botOnKeyboard({chat_id: '-7', keyboard: null});             // чужой чат — не трогаем
+          const other = S.view.chat.keyboard !== null;
+          // сообщение с клавиатурой в JS ничего не меняет: только пересинхронизация
+          botOnMessage({chat_id: '-1005', msg: {id: 9, out: false, keyboard: {hide: true}}});
+          const kept = S.view.chat.keyboard !== null;
+          botOnMessage({chat_id: '-7', msg: {id: 10}});
+          const mid = synced;
+          botOnKeyboard({chat_id: '-1005', keyboard: null});
+          S.view.chat.bot = false;
+          botOnKeyboard({chat_id: '-1005', keyboard: {mid: 1}});
+          return {set, other, kept, mid, after: S.view.chat.keyboard, synced};
+        })()""")
+        self.assertIn('"placeholder":"Твоё имя"', got["set"])
+        self.assertTrue(got["other"])
+        self.assertTrue(got["kept"])                 # «скрыть» из сообщения окно само не применяет — это решает сервер
+        self.assertEqual(got["mid"], 2)              # синхронизация: событие клавиатуры и сообщение этого чата, чужой чат — нет
+        self.assertIsNone(got["after"])
+        self.assertEqual(got["synced"], 3)           # не-бот: ни присвоения, ни синхронизации
+
+    def test_placeholder_even_without_rows(self):
+        got = self.js("[botKbdPlaceholder(null), botKbdPlaceholder({force: true, placeholder: 'Твоё имя'}), "
+                      "botKbdPlaceholder({rows: [], placeholder: ''}), botKbdPlaceholder({rows: [[{}]], placeholder: 'Выбери кнопку'})]")
+        self.assertEqual(got, ["Сообщение", "Твоё имя", "Сообщение", "Выбери кнопку"])
+
+    def test_command_list_markup(self):
+        got = self.js("(S.cmds = {items: [{command: 'start', description: 'Начать <и>'}, {command: 'help', description: ''}], i: 1}, cmdsHtml())")
+        self.assertIn('<button class="cmd-item" type="button" data-act="cmd-pick" data-i="0" role="option" '
+                      'aria-selected="false"><b>/start</b><span>Начать &lt;и&gt;</span></button>', got)
+        self.assertIn('<button class="cmd-item on" type="button" data-act="cmd-pick" data-i="1" role="option" '
+                      'aria-selected="true"><b>/help</b><span></span></button>', got)
