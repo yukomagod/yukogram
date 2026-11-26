@@ -1235,6 +1235,8 @@ class TG:
                                                        reply_to=reply_to if not sent else None)
             except errors.FloodWaitError as e:
                 raise _flood(e)
+            except errors.SlowModeWaitError as e:
+                raise _slow_mode(e) from e
             except errors.RPCError as e:
                 if auth_dead(e):
                     await self._session_dead(e)

@@ -261,6 +261,20 @@ class TgMessages(TgCase):
                          ("В этом чате медленный режим: следующее можно отправить через 25 сек",
                           errors.SlowModeWaitError, False))
 
+    async def test_slow_mode_on_a_text_message_too(self):
+        """Обычный текст (send, у него свои отказы) — тем же русским текстом, что действия через _run и файлы."""
+        from telethon import errors
+        t, _ = await self._tg()
+
+        async def send_message(peer, text, **kw):
+            raise errors.SlowModeWaitError(request=None, capture=25)
+        t.client.send_message = send_message
+        with self.assertRaises(UserError) as cm:
+            await t.send("-1001000000002", ["ещё одно"], mark_read=False)
+        self.assertEqual((str(cm.exception), type(cm.exception.__cause__), isinstance(cm.exception, tg.FloodWait)),
+                         ("В этом чате медленный режим: следующее можно отправить через 25 сек",
+                          errors.SlowModeWaitError, False))
+
     async def test_pin_unpin_and_pinned_list(self):
         from telethon import functions, types
         left = [types.messages.AffectedHistory(pts=1, pts_count=1, offset=3),
