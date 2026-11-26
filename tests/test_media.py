@@ -481,6 +481,34 @@ class EngineMedia(T.EngineCase):
         await first.aclose()                                           # окно ушло посреди ответа
         self.assertEqual(e._stream_slots._value, e.STREAM_SLOTS)
 
+    async def test_autoplay_streams_have_their_own_pool(self):
+        e = self.engine
+        kinds = {1: "gif", 2: "gif", 3: "gif", 4: "voice"}
+
+        async def info(cid, mid, fresh=False):
+            return {"kind": kinds[mid], "size": 10, "mime": "video/mp4", "stream": True}
+
+        async def stream(cid, mid, start, end):
+            yield b"x"
+            await asyncio.sleep(30)                                    # ответ идёт, слот занят
+        with mock.patch.object(e.tg, "media_info", info), mock.patch.object(e.tg, "stream", stream):
+            held = []
+            for mid in (1, 2):
+                body = e.stream_body("102", mid, 0, 9)
+                self.assertEqual(await body.__anext__(), b"x")
+                held.append(body)
+            self.assertEqual(e._autoplay_slots._value, 0)
+            self.assertEqual(e._stream_slots._value, e.STREAM_SLOTS)   # гифки основной пул не трогают
+            voice = e.stream_body("102", 4, 0, 9)
+            self.assertEqual(await asyncio.wait_for(voice.__anext__(), 2), b"x")   # ▶ не ждёт гифки
+            third = e.stream_body("102", 3, 0, 9)
+            with self.assertRaises(asyncio.TimeoutError):               # третья гифка ждёт своего слота
+                await asyncio.wait_for(third.__anext__(), 0.3)
+            await held[0].aclose()
+            await voice.aclose()
+            await held[1].aclose()
+        self.assertEqual((e._autoplay_slots._value, e._stream_slots._value), (e.AUTOPLAY_SLOTS, e.STREAM_SLOTS))
+
     async def test_stream_lets_telegram_go_at_once_and_survives_a_cut(self):
         e = self.engine
         vid = self.mid("102", "voice")

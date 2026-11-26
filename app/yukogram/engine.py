@@ -419,6 +419,7 @@ class Engine:
         self._fc_slots = asyncio.Semaphore(2)
         # Медиа: проигрывание кусками и скачивание на диск — у каждого свои слоты; задания скачивания по сообщениям
         self._stream_slots = asyncio.Semaphore(self.STREAM_SLOTS)
+        self._autoplay_slots = asyncio.Semaphore(self.AUTOPLAY_SLOTS)
         self._dl_slots = asyncio.Semaphore(self.DOWNLOAD_SLOTS)
         self._downloads: dict[tuple[str, int], dict] = {}  # (чат, номер) → задание скачивания
         self._dl_dir: Path | None = None  # папка загрузок — при первом обращении
@@ -4691,6 +4692,7 @@ class Engine:
     # ---- медиа: проигрывание, просмотр, скачивание
 
     STREAM_SLOTS = 4  # проигрывание кусками: ответов окну сразу (у окна 6 соединений, одно занято событиями)
+    AUTOPLAY_SLOTS = 2  # гифки и видеостикеры, что играют сами: свой пул — щелчок по ▶ не ждёт их
     DOWNLOAD_SLOTS = 2  # скачиваний на диск сразу, остальные ждут
     DL_EVERY = 0.25  # сек: ход скачивания — в окно не чаще
     DL_SPARE = 2**20  # запас на диске сверх самого файла
@@ -4725,7 +4727,12 @@ class Engine:
         """Байты [start, end] вложения — ответ окну кусками. Слот (STREAM_SLOTS) держится, пока идёт ответ; окно ушло
         (генератор закрыли) — слот свободен, а куски Telegram отпускаются сразу (aclosing), не сборщиком мусора.
         Telegram оборвал посреди — строка в лог, ответ просто кончается."""
-        async with self._stream_slots:
+        try:  # что играет само (гифка, видеостикер) — свой пул; всё, что запустил человек, — основной
+            info = await self.tg.media_info(str(cid), int(mid))
+        except Exception:
+            info = None
+        auto = bool(info) and info.get("kind") in ("gif", "sticker")
+        async with (self._autoplay_slots if auto else self._stream_slots):
             try:
                 async with contextlib.aclosing(self.tg.stream(str(cid), int(mid), int(start), int(end))) as parts:
                     async for chunk in parts:

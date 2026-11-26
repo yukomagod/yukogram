@@ -4628,9 +4628,8 @@ function playerStart(mid, frac = 0) {
   el.defaultPlaybackRate = el.playbackRate = S.rate; // новый src сбрасывает скорость
   S.play = { cid: S.cur, mid: String(m.id), kind: m.media, el, on: false, want: true };
   if (frac > 0) {
-    el.addEventListener('loadedmetadata', () => {
-      if (S.play && S.play.el === el) el.currentTime = frac * playerDur(m, el);
-    }, { once: true });
+    S.play.onMeta = () => { if (S.play && S.play.el === el) el.currentTime = frac * playerDur(m, el); };
+    el.addEventListener('loadedmetadata', S.play.onMeta, { once: true });
   }
   el.play().catch(() => {});
   markHeard(m);
@@ -4659,6 +4658,7 @@ function playerStop() {
   const p = S.play;
   if (!p) return;
   S.play = null;
+  if (p.onMeta) p.el.removeEventListener('loadedmetadata', p.onMeta);
   p.el.pause();
   p.el.removeAttribute('src');
   p.el.load(); // соединение закрывается, слот сервера свободен
@@ -4730,7 +4730,8 @@ function mediaAfterRender() {
   const p = S.play;
   if (p && p.kind === 'videonote' && p.cid === S.cur) {
     const box = roundBox(p.mid);
-    if (box && p.el.parentNode !== box) {
+    if (!box) { playerStop(); return; } // пузыря в новой переписке нет — не держим кружок без окна
+    if (p.el.parentNode !== box) {
       roundPlace(p.el, box);
       if (p.want && p.el.paused) p.el.play().catch(() => {}); // Chromium останавливает вынутое из страницы
     }
