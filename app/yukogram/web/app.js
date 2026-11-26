@@ -4538,7 +4538,15 @@ Object.assign(ICON, {
   pause: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4.2" height="14" rx="1.2"/><rect x="13.8" y="5" width="4.2" height="14" rx="1.2"/></svg>',
 });
 const RATES = [1, 1.5, 2];
-Object.assign(S, { play: null, rate: RATES.includes(Number(store.get('yk-rate'))) ? Number(store.get('yk-rate')) : 1, gifIO: null });
+// Гифка и видеостикер до 8 МБ — целиком в память окна (fetch → blob:): соединение не висит, перерисовка переписки берёт
+// тот же ролик. Загрузок сразу — не больше двух (у сервера для них тоже 2), помним 40 последних роликов
+const GIF_MAX = 8 * 2 ** 20;
+const GIF_LOADS = 2;
+const GIF_KEEP = 40;
+// gifBlob: "чат:номер" → blob: (порядок — давность: первым забывается самое давнее); gifWait — очередь видимых гифок
+// без ролика; gifBusy — что качается сейчас; gifFail — когда не загрузилось (минуту не просим снова)
+Object.assign(S, { play: null, rate: RATES.includes(Number(store.get('yk-rate'))) ? Number(store.get('yk-rate')) : 1, gifIO: null,
+  gifBlob: new Map(), gifWait: [], gifBusy: new Set(), gifFail: new Map() });
 
 const streamUrl = (cid, id) => `/api/stream/${enc(cid)}/${enc(id)}?token=${enc(window.DV_TOKEN || '')}`;
 const rateLabel = () => String(S.rate).replace('.', ',') + '×';
@@ -4569,13 +4577,16 @@ function vboxExtra(m) {
     return '<svg class="rring" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="48" pathLength="100"/></svg>'
       + (m.unheard && !m.out ? '<b class="vdot" title="Не просмотрено"></b>' : '');
   }
-  if (m.media === 'gif') return `<video class="gifv" data-gif="${esc(m.id)}" muted loop playsinline preload="none" disablepictureinpicture aria-hidden="true"></video>`;
+  if (m.media === 'gif' && gifFits(m)) return `<video class="gifv" data-gif="${esc(m.id)}" muted loop playsinline preload="none" disablepictureinpicture aria-hidden="true"></video>`;
   return '';
 }
 function stickerVideo(m) {
-  return m.media === 'sticker' && m.mime === 'video/webm'
+  return m.media === 'sticker' && m.mime === 'video/webm' && gifFits(m)
     ? `<video class="stk gifv" data-gif="${esc(m.id)}" muted loop playsinline preload="none" disablepictureinpicture aria-hidden="true"></video>` : '';
 }
+// Двигается сама — только та, что целиком поместится в память окна; больше 8 МБ или размер неизвестен — обложка (гифку
+// щелчок откроет в окне просмотра)
+function gifFits(m) { return Number(m.size) > 0 && Number(m.size) <= GIF_MAX; }
 
 let _pAudio = null, _pVideo = null;
 function playerBind(el, kind) {
@@ -4754,12 +4765,88 @@ function gifWatch() {
   document.querySelectorAll('#msgs video.gifv:not([data-watched])').forEach((v) => { v.dataset.watched = '1'; S.gifIO.observe(v); });
 }
 function gifSeen(v, on) {
-  if (!v.isConnected) { S.gifIO?.unobserve(v); return; }
-  if (on) {
-    if (S.state?.demo) return; // в демо роликов нет — остаётся обложка
-    if (!v.getAttribute('src')) v.src = streamUrl(S.cur, v.dataset.gif);
-    v.play().catch(() => {});
-  } else v.pause();
+  if (!v.isConnected) { S.gifIO?.unobserve(v); gifUnqueue(v); return; }
+  v.dataset.seen = on ? '1' : '';
+  if (!on) { gifUnqueue(v); v.pause(); return; } // ушла из вида до загрузки — из очереди
+  if (S.state?.demo || !S.cur) return; // в демо роликов нет — остаётся обложка
+  if (!v.getAttribute('src')) {
+    const key = `${S.cur}:${v.dataset.gif}`, url = gifCached(key);
+    if (!url) {
+      if (Date.now() - (S.gifFail.get(key) || 0) > 60000) gifQueue(v); // не загрузилось только что — обложка
+      return;
+    }
+    v.src = url;
+  }
+  v.play().catch(() => {});
+}
+// Ролик из памяти окна; взятый — самый свежий: забывается последним
+function gifCached(key) {
+  const url = S.gifBlob.get(key);
+  if (!url) return '';
+  S.gifBlob.delete(key);
+  S.gifBlob.set(key, url);
+  return url;
+}
+function gifQueue(v) {
+  if (!S.gifWait.includes(v)) S.gifWait.push(v);
+  gifPump();
+}
+function gifUnqueue(v) {
+  const i = S.gifWait.indexOf(v);
+  if (i >= 0) S.gifWait.splice(i, 1);
+}
+function gifPump() {
+  while (S.gifBusy.size < GIF_LOADS && S.gifWait.length) {
+    const v = S.gifWait.shift();
+    if (!v.isConnected || v.dataset.seen !== '1' || !S.cur) continue;
+    const key = `${S.cur}:${v.dataset.gif}`;
+    if (S.gifBlob.has(key)) gifSeen(v, true);
+    else if (!S.gifBusy.has(key)) gifLoad(key); // её уже качают — получит ролик, когда докачается
+  }
+}
+// Ролик целиком (до GIF_MAX) — в blob:. Ушла гифка из вида, пока качалась, — ролик всё равно ложится в память
+async function gifLoad(key) {
+  S.gifBusy.add(key);
+  const i = key.lastIndexOf(':'), cid = key.slice(0, i), id = key.slice(i + 1);
+  let url = '';
+  try {
+    const r = await fetch(streamUrl(cid, id));
+    const n = Number(r.headers.get('content-length')) || 0;
+    if (r.ok && n > 0 && n <= GIF_MAX) {
+      const b = await r.blob();
+      if (b.size > 0 && b.size <= GIF_MAX) url = URL.createObjectURL(b);
+    } else r.body?.cancel().catch(() => {});
+  } catch (_) { /* нет связи или сообщение удалили — остаётся обложка */ }
+  S.gifBusy.delete(key);
+  if (url) { S.gifFail.delete(key); gifKeep(key, url, cid, id); } else S.gifFail.set(key, Date.now());
+  gifPump();
+}
+function gifKeep(key, url, cid, id) {
+  S.gifBlob.set(key, url);
+  if (S.cur === cid) {
+    for (const v of $$(`#msgs video.gifv[data-gif="${CSS.escape(id)}"]`)) {
+      if (v.dataset.seen === '1' && !v.getAttribute('src')) gifSeen(v, true);
+    }
+  }
+  // больше GIF_KEEP — забываем самые давние; что сейчас видно (в переписке или в окне просмотра) — не трогаем
+  const inUse = new Set($$('#msgs video.gifv[data-seen="1"], #viewmodal video').map((v) => v.getAttribute('src')));
+  for (const [k, u] of S.gifBlob) {
+    if (S.gifBlob.size <= GIF_KEEP) break;
+    if (k === key || inUse.has(u)) continue;
+    S.gifBlob.delete(k);
+    gifForget(u);
+  }
+}
+// Забытый ролик: у гифок в переписке — снова обложка (станет видна — загрузится заново), сам blob: освобождается
+function gifForget(url) {
+  for (const v of $$('#msgs video.gifv')) {
+    if (v.getAttribute('src') !== url) continue;
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+    v.classList.remove('on');
+  }
+  URL.revokeObjectURL(url);
 }
 document.addEventListener('playing', (e) => {
   if (e.target.classList?.contains('gifv')) e.target.classList.add('on');
@@ -4789,9 +4876,10 @@ function labelAct(m) {
   return S.state?.settings?.ui_media === false && m.id && !m.deleted && VW_KINDS.includes(m.media)
     ? ` data-act="view-open" data-id="${esc(m.id)}" role="button" tabindex="0" aria-label="Открыть"` : '';
 }
+// Листание ← / → — фото и видео; гифка открывается одна, без листания (как в Telegram Desktop)
 function viewItems() {
   return (S.view?.messages || []).filter((m) => m.id && !(m.filtered && !S.unfiltered.has(String(m.id)))
-    && ((m.media === 'photo' && (!m.deleted || m.saved_photo)) || ((m.media === 'video' || m.media === 'gif') && !m.deleted)));
+    && ((m.media === 'photo' && (!m.deleted || m.saved_photo)) || (m.media === 'video' && !m.deleted)));
 }
 function vwStopVideo() {
   const v = $('#viewmodal video');
@@ -4847,7 +4935,7 @@ function renderViewer() {
   let att;
   if (m.media === 'photo') att = `<img class="vw-img" alt="" draggable="false" data-act="vw-zoom" src="${url(m.id)}">`;
   else if (S.state?.demo) att = '<p class="vw-err">В демо видео не проигрывается</p>';
-  else if (m.media === 'gif') att = `<video class="vw-video" autoplay loop muted playsinline src="${streamUrl(V.cid, m.id)}"></video>`;
+  else if (m.media === 'gif') att = `<video class="vw-video" autoplay loop muted playsinline src="${esc(gifCached(`${V.cid}:${m.id}`) || streamUrl(V.cid, m.id))}"></video>`; // уже в памяти окна — без нового запроса
   else att = `<video class="vw-video" controls autoplay playsinline src="${streamUrl(V.cid, m.id)}"></video>`;
   const host = modalHost('viewmodal', 'viewmodal');
   host.innerHTML = '<div class="sm-back vw-back" data-act="vw-back"></div>'
@@ -4974,8 +5062,15 @@ Object.assign(S, { dl: {}, dlSeq: {} }); // dlSeq: сколько итогов �
 const dlKey = (cid, id) => `${cid}:${id}`;
 function dlPct(d) { return d && d.total ? Math.min(100, Math.floor((d.got / d.total) * 100)) : 0; }
 function dangerAsk(name, title) {
-  return { title: 'Это похоже на вирус', text: `Антивирус Yukogram считает «${name}» опасным: ${title}. Всё равно скачать? Сам Yukogram его не откроет.`, ok: 'Всё равно скачать' };
+  return { title: 'Это похоже на вирус', text: `Антивирус Yukogram считает «${dlShowName(name)}» опасным: ${title}. Всё равно скачать? Сам Yukogram его не откроет.`, ok: 'Всё равно скачать' };
 }
+// Рискованное, которое антивирус проверить не смог (Telegram просит подождать, нет связи, проверка сломалась), — не молча
+function uncheckedAsk(why) {
+  return { title: 'Файл не проверен', text: `Проверить файл антивирусом не вышло: ${why}. Всё равно скачать?`, ok: 'Всё равно скачать' };
+}
+// Имя в вопросе — как на диске (downloads.safe_name): без управляющих знаков и знаков направления текста — с U+202E
+// перед «gpj.scr» имя «фото…gpj.scr» выглядело бы как «фотоrcs.jpg»
+function dlShowName(name) { return String(name || '').replace(/[\x00-\x1f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '') || 'файл'; }
 // Разметка — без пробелов и переводов строк между тегами: у пузыря white-space: pre-wrap
 function dlBtn(m) {
   if (!m || m.media !== 'file' || !m.id || !msgCan(m).save) return '';
@@ -5028,12 +5123,19 @@ async function mediaSave(mid, sure = false) {
       sure = true;
     }
   }
-  let r;
-  try { r = await api(`/api/chats/${enc(cid)}/msgs/download`, { mid: Number(mid), sure }); } catch (e) { toast(e.message, 'err'); return; }
-  if (r.danger) {
-    if (!(await askDanger(dangerAsk(r.danger.name || 'файл', r.danger.title || 'в нём найдены признаки вируса')))) return;
-    return mediaSave(mid, true);
+  // вопросы и повтор — про тот же чат и то же сообщение: пока ждал ответа, окно могли переключить на другой чат
+  let r, unchecked = false;
+  for (;;) {
+    try { r = await api(`/api/chats/${enc(cid)}/msgs/download`, { mid: Number(mid), sure, unchecked }); } catch (e) { toast(e.message, 'err'); return; }
+    if (r.danger && !sure) {
+      if (!(await askDanger(dangerAsk(r.danger.name || 'файл', r.danger.title || 'в нём найдены признаки вируса')))) return;
+      sure = true;
+    } else if (r.unchecked && !sure && !unchecked) {
+      if (!(await askDanger(uncheckedAsk(r.unchecked.why || 'ошибка')))) return;
+      unchecked = true; // согласие — только на непроверенное: найдёт проверка опасное — спросит снова
+    } else break;
   }
+  if (!r.job) return;
   // событие могло прийти раньше ответа: итог (S.dlSeq вырос) или ход уже записаны — их не затираем
   if ((S.dlSeq[key] || 0) === seq && !(S.dl[key] && S.dl[key].run)) S.dl[key] = { got: 0, total: r.total || 0, name: r.name, run: true };
   if (S.cur === cid) { const cm = msgById(m.id); if (cm) redrawMsg(cm); }
