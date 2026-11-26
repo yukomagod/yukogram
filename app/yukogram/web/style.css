@@ -696,7 +696,6 @@ input[type="color"] { width: 44px; height: 30px; border: 1px solid var(--line); 
   .app.with-rail .ftabs { display: flex; }
   .chats { grid-template-columns: 1fr; }
   .back { display: inline-grid; }
-  .chead .tone-sel { display: none; }
   .chead-top .seg button { padding: 4px 7px; }
 }
 /* тёмные темы: оттенки берутся от выбранного главного цвета, текст на нём — белый */
@@ -1860,3 +1859,56 @@ body.send-dragging::after { content: "Отпусти — отправлю в э�
 span.vw-dl { color: #fff; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
 .vw-dl .linkbtn { margin: 0; color: #fff; text-decoration: underline; font-size: inherit; }
 .vw-dl svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vertical-align: -3px; }
+
+/* 2.8.1 — окно чата в сжатом виде. Заголовок смотрит на свою ширину (а не окна): имя и подпись всегда читаются,
+   кнопки уходят в меню «⋮» по очереди: 👤, 👁, ≡, 📷, ☆; потом выбор тона становится значком, режим — буквами */
+.chead-top { container-type: inline-size; container-name: chh; }
+.chead-top .chead-row > .chead-who { flex: 1 1 200px; min-width: 200px; }
+.chead-top .chead-row > .hx-search, .chead-top .seg, .chead-top .iconbtn { flex: none; }
+.chead-top .csub { min-width: 0; }
+.chead-top .seg .ms, .tone-em { display: none; }
+.tone-wrap { display: contents; }
+@container chh (max-width: 929px) { .hx-person { display: none; } }
+@container chh (max-width: 879px) { .hx-eye { display: none; } }
+@container chh (max-width: 829px) { .hx-summary { display: none; } }
+@container chh (max-width: 779px) { .hx-shot { display: none; } }
+@container chh (max-width: 729px) { .hx-star { display: none; } }
+@container chh (max-width: 699px) { .chead-top .chead-row > .chead-who { min-width: 140px; flex-basis: 140px; } }
+@container chh (max-width: 679px) {
+  .tone-wrap { display: inline-grid; place-items: center; position: relative; flex: none; width: 40px; height: 36px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  .tone-wrap:hover { border-color: var(--double); }
+  .tone-wrap .tone-em { display: block; font-size: 17px; line-height: 1; pointer-events: none; }
+  .tone-wrap .tone-sel { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; padding: 0; }
+}
+@container chh (max-width: 589px) {
+  .chead-top .seg .ml { display: none; }
+  .chead-top .seg .ms { display: inline; }
+  .chead-top .seg.seg-sm button { padding: 4px 9px; font-weight: 600; }
+}
+@container chh (max-width: 469px) { .tone-wrap { display: none; } }
+@container chh (max-width: 419px) {
+  .chead-top .chead-row { gap: 6px; }
+  .chead-top .chead-row > .chead-who { min-width: 110px; flex-basis: 110px; }
+  .chead-who .ava { display: none; }
+}
+
+/* липкая плашка дня — выше всего, что есть в пузырях (кнопки ⋯ и 🔔, реакции, цитаты), и плотнее */
+.msgs .day, .look-preview .day { z-index: 4; background: rgba(0, 0, 0, .5); isolation: isolate; }
+:root[data-wall="none"] .msgs .day { background: var(--panel-2); box-shadow: 0 0 0 1px var(--line); }
+
+/* поле ввода: подсказка про Enter прячется первой, поле не уже ~200 px, кнопки не наезжают */
+.composer { container-type: inline-size; container-name: cmp; }
+.composer-main textarea { min-width: 200px; }
+.composer-row .argue-chip, .composer-row .btn { flex: none; }
+@container cmp (max-width: 900px) { .kbd-hint { display: none; } }
+@container cmp (max-width: 560px) {
+  .composer .composer-main { flex-wrap: wrap; }
+  .composer .composer-main textarea { order: -1; flex: 1 1 100%; }
+  .composer .composer-main .cbtn:first-of-type { margin-right: auto; }
+  .composer-row { justify-content: flex-start; }
+}
+
+/* список чатов: имя сжимается первым (с многоточием), время и значки остаются на месте */
+.cname > .cn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cname > :not(.cn) { flex: none; }
+.cline .ctime, .cline .cflags { flex: none; }

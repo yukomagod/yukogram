@@ -1791,7 +1791,7 @@ function renderChatList() {
       : `${c.last_out ? '<span class="you">Ты: </span>' : ''}${esc(c.last || '')}`;
     return `<div class="citem ${S.cur === c.id ? 'on' : ''}" data-act="open-chat" data-id="${esc(c.id)}" role="button" tabindex="0">
       ${avatar(c.name, c.id, c.mode)}
-      <div class="cbody"><div class="cline"><span class="cname">${c.kind === 'channel' ? `<span class="gicon">${ICON.megaphone}</span>` : c.kind === 'group' ? `<span class="gicon">${ICON.group}</span>` : ''}${esc(c.name)}${c.star ? '<span class="cstar" title="Важный чат">★</span>' : ''}${muted ? '<span class="cmute" title="Без звука">🔕</span>' : ''}</span><span class="ctime">${listTime(c.t)}</span></div>
+      <div class="cbody"><div class="cline"><span class="cname">${c.kind === 'channel' ? `<span class="gicon">${ICON.megaphone}</span>` : c.kind === 'group' ? `<span class="gicon">${ICON.group}</span>` : ''}<span class="cn">${esc(c.name)}</span>${c.star ? '<span class="cstar" title="Важный чат">★</span>' : ''}${muted ? '<span class="cmute" title="Без звука">🔕</span>' : ''}</span><span class="ctime">${listTime(c.t)}</span></div>
       <div class="cline"><span class="clast">${last}</span><span class="cflags">${flag}${unread}</span></div></div>
     </div>`;
   }).join('') + (q.length >= 2 ? `<div class="hits" id="glob-hits">${globHtml()}</div>` : '')
@@ -2634,20 +2634,21 @@ function renderChatHead() {
   if (!el || !S.view) return;
   const c = S.view.chat;
   const dv = dvChat(c);
+  const tone = S.state.tones.find((t) => t.id === c.tone);
   el.innerHTML = `<div class="chead-row">
       <button class="iconbtn back" data-act="close-chat" aria-label="Назад к чатам">${ICON.back}</button>
       <button class="chead-who" data-act="profile" data-id="${esc(c.id)}" title="Профиль">${avatar(c.name, c.id)}
       <div class="ctitle-wrap"><div class="ctitle">${esc(c.name)}${isMuted(chatOf(c.id)) ? '<span class="cmute" title="Без звука">🔕</span>' : ''}${repChip(repOf(entityOfChat(c)))}</div><div class="csub" id="csub">${chatSub(c)}</div></div></button>
       <span class="spacer"></span>
-      <button class="iconbtn" data-act="chat-search" title="Поиск в этом чате" aria-label="Поиск в чате">${ICON.search}</button>
-      ${dv ? `<div class="seg seg-sm" role="group" aria-label="Что делает Yukogram в этом чате" title="${esc(modeHint(c.mode, c.tone))}">${MODES.map((m) => `<button data-act="set-mode" data-v="${m.id}" aria-pressed="${c.mode === m.id}" class="${c.mode === m.id ? 'on ' + m.id : ''}">${m.name}</button>`).join('')}</div>
-      <select class="inp tone-sel" id="tone-sel" aria-label="Режим ответа в этом чате">${S.state.tones.map((t) => `<option value="${esc(t.id)}" ${t.id === c.tone ? 'selected' : ''}>${esc(t.emoji)} ${esc(t.name)}</option>`).join('')}</select>` : ''}
-      <button class="iconbtn starbtn ${c.star ? 'on' : ''}" data-act="star" title="${c.star ? 'Важный чат: уведомления о сообщениях всегда, даже в тихие часы. Нажми, чтобы снять' : 'Сделать важным: уведомления о сообщениях всегда, даже в тихие часы'}" aria-label="Важный чат">${ICON.star}</button>
-      <button class="iconbtn" data-act="shot" title="Скриншот сообщений: выбери сообщения и сохрани картинку" aria-label="Скриншот">${ICON.camera}</button>
-      <button class="iconbtn" data-act="summary" title="Что я пропустил: Claude коротко перескажет последние сообщения" aria-label="Кратко">${ICON.brief}</button>
-      ${S.state.settings.ghost ? `<button class="iconbtn" data-act="mark-read" title="Отметить прочитанным (в режиме призрака Yukogram сам не отмечает)" aria-label="Прочитать">${ICON.eye}</button>` : ''}
-      ${dv ? `<button class="iconbtn pbtn" id="pbtn" data-act="person-toggle" aria-controls="person" aria-expanded="false"
+      ${dv ? `<div class="seg seg-sm" role="group" aria-label="Что делает Yukogram в этом чате" title="${esc(modeHint(c.mode, c.tone))}">${MODES.map((m) => `<button data-act="set-mode" data-v="${m.id}" aria-pressed="${c.mode === m.id}" aria-label="${m.name}" title="${m.name}" class="${c.mode === m.id ? 'on ' + m.id : ''}"><span class="ml">${m.name}</span><span class="ms" aria-hidden="true">${m.name[0]}</span></button>`).join('')}</div>
+      <span class="tone-wrap" title="Режим ответа: ${esc(tone ? tone.name : '')}"><span class="tone-em" aria-hidden="true">${esc(tone ? tone.emoji : '')}</span><select class="inp tone-sel" id="tone-sel" aria-label="Режим ответа в этом чате">${S.state.tones.map((t) => `<option value="${esc(t.id)}" ${t.id === c.tone ? 'selected' : ''}>${esc(t.emoji)} ${esc(t.name)}</option>`).join('')}</select></span>` : ''}
+      <button class="iconbtn hx hx-star starbtn ${c.star ? 'on' : ''}" data-act="star" title="${c.star ? 'Важный чат: уведомления о сообщениях всегда, даже в тихие часы. Нажми, чтобы снять' : 'Сделать важным: уведомления о сообщениях всегда, даже в тихие часы'}" aria-label="Важный чат">${ICON.star}</button>
+      <button class="iconbtn hx hx-shot" data-act="shot" title="Скриншот сообщений: выбери сообщения и сохрани картинку" aria-label="Скриншот">${ICON.camera}</button>
+      <button class="iconbtn hx hx-summary" data-act="summary" title="Что я пропустил: Claude коротко перескажет последние сообщения" aria-label="Кратко">${ICON.brief}</button>
+      ${S.state.settings.ghost ? `<button class="iconbtn hx hx-eye" data-act="mark-read" title="Отметить прочитанным (в режиме призрака Yukogram сам не отмечает)" aria-label="Прочитать">${ICON.eye}</button>` : ''}
+      ${dv ? `<button class="iconbtn hx hx-person pbtn" id="pbtn" data-act="person-toggle" aria-controls="person" aria-expanded="false"
           title="Собеседник: какой это человек, его портрет и то, как он пишет">${ICON.person}</button>` : ''}
+      <button class="iconbtn hx-search" data-act="chat-search" title="Поиск в этом чате" aria-label="Поиск в чате">${ICON.search}</button>
       <button class="iconbtn" data-act="chat-menu" title="Ещё" aria-label="Действия с чатом">${ICON.more}</button>
     </div>
     ${S.csearch ? `<div class="csearch"><span class="search">${ICON.search}<input id="csearch-q" placeholder="Поиск в этом чате" value="${esc(S.csearch.q)}" autocomplete="off"></span><button class="iconbtn" data-act="chat-search" aria-label="Закрыть поиск">${ICON.close}</button></div>
@@ -3298,6 +3299,24 @@ function muteNote(c) {
   const same = new Date(t * 1000).toDateString() === new Date().toDateString();
   return 'выключен до ' + (same ? hhmm(t) : fullTime(t));
 }
+// Кнопки заголовка, которые сузившееся окно спрятало, переезжают в меню «⋮» — те же действия
+function headMenuItems(s, c) {
+  const gone = (cls) => { const b = document.querySelector('#chead-top .' + cls); return !!b && b.offsetParent === null; };
+  const it = (ic, text, to) => `<button class="ctx-item ic" role="menuitem" data-act="head-act" data-to="${to}">${ICON[ic]}<span>${esc(text)}</span></button>`;
+  let h = '';
+  const sel = document.querySelector('#chead-top #tone-sel');
+  if (sel && sel.offsetParent === null) {
+    const cur = S.state.tones.find((t) => t.id === (S.view?.chat?.tone ?? c.tone));
+    h += `<button class="ctx-item" role="menuitem" data-act="head-tone-open" aria-expanded="${!!s.toneOpen}">Режим ответа ▸${cur ? `<em>${esc(cur.emoji + ' ' + cur.name)}</em>` : ''}</button>`;
+    if (s.toneOpen) h += `<div class="ctx-sub">${S.state.tones.map((t) => `<button class="ctx-item" role="menuitem" data-act="head-tone" data-v="${esc(t.id)}">${esc(t.emoji)} ${esc(t.name)}${t.id === cur?.id ? '<em>сейчас</em>' : ''}</button>`).join('')}</div>`;
+  }
+  if (gone('hx-star')) h += it('star', c.star ? 'Важный чат: снять' : 'Сделать важным', 'star');
+  if (gone('hx-shot')) h += it('camera', 'Скриншот сообщений', 'shot');
+  if (gone('hx-summary')) h += it('brief', 'Что я пропустил', 'summary');
+  if (gone('hx-eye')) h += it('eye', 'Отметить прочитанным', 'mark-read');
+  if (gone('hx-person')) h += it('person', 'Собеседник', 'person-toggle');
+  return h;
+}
 function renderChatMenu(focusAct) {
   const s = S.menu, m = $('#ctxmenu');
   if (!s || !m) return;
@@ -3329,9 +3348,11 @@ function renderChatMenu(focusAct) {
     if (s.contact) danger.push(item('Удалить из контактов', 'contact-del', `data-name="${esc(chatName(s.cid))}"`, '', 'danger'));
     else safe.push(item('Добавить в контакты', 'contact-add', `data-name="${esc(chatName(s.cid))}"`));
   }
-  m.innerHTML = safe.length + danger.length
+  const head = s.from === 'head' ? headMenuItems(s, c) : '';
+  m.innerHTML = head + (head && safe.length + danger.length ? '<hr class="ctx-sep">' : '')
+    + (safe.length + danger.length
     ? safe.join('') + (safe.length && danger.length ? '<hr class="ctx-sep">' : '') + danger.join('')
-    : '<div class="ctx-empty">Здесь с этим чатом ничего не сделать</div>';
+    : (head ? '' : '<div class="ctx-empty">Здесь с этим чатом ничего не сделать</div>'));
   placeMenu(m, s.x, s.y, s.right);
   (focusAct && m.querySelector(`[data-act="${focusAct}"]`) || m.querySelector('.ctx-item'))?.focus();
 }
@@ -7228,6 +7249,9 @@ Object.assign(ACT, {
     if (S.cur) openChatMenu(S.cur, r.right, r.bottom + 4, 'head');
   },
   'chat-do': (a) => chatDo(a.dataset.id, a.dataset.do, a.dataset.do === 'mute' ? Number(a.dataset.s) : undefined),
+  'head-act': (a) => { closeMenu(); ACT[a.dataset.to]?.(a); },
+  'head-tone-open': () => { if (S.menu) { S.menu.toneOpen = !S.menu.toneOpen; renderChatMenu('head-tone-open'); } },
+  'head-tone': (a) => { closeMenu(); setChatField('tone', a.dataset.v); },
   'chat-mute-open': () => { if (S.menu) { S.menu.muteOpen = !S.menu.muteOpen; renderChatMenu('chat-mute-open'); } },
   'dgr-yes': () => answerDanger({ both: !!$('#dgr-both')?.checked }),
   'dgr-no': () => answerDanger(null),
