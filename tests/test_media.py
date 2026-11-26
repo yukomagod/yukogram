@@ -7,7 +7,9 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import io
+import json
 import os
+import re
 import struct
 import tempfile
 import threading
@@ -22,7 +24,7 @@ import test_safety as T  # noqa: F401 — пути к app/ и временная
 from test_chats import TgCase  # noqa: E402 — настоящий tg.TG с поддельным клиентом Telethon
 from test_protect import FakeMsg  # noqa: E402 — только то, что читает tg.msg_dict
 
-from yukogram import demo, downloads, filecheck, tg  # noqa: E402
+from yukogram import demo, downloads, filecheck, server, tg  # noqa: E402
 from yukogram.config import UserError  # noqa: E402
 
 NOW = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
@@ -778,3 +780,165 @@ class EngineMedia(T.EngineCase):
 
     def test_state_has_downloads_dir(self):
         self.assertEqual(self.engine.state()["downloads_dir"], str(T.DATA / "downloads"))
+
+
+class RangeHeader(unittest.TestCase):
+    def test_byte_range(self):
+        br = server.byte_range
+        self.assertEqual((br(None, 1000), br("", 1000)), (None, None))
+        self.assertEqual(br("bytes=0-", 1000), (0, 999))
+        self.assertEqual(br("bytes=100-199", 1000), (100, 199))
+        self.assertEqual(br("bytes=-500", 1000), (500, 999))
+        self.assertEqual(br("bytes=-5000", 1000), (0, 999))
+        self.assertEqual(br("bytes=900-5000", 1000), (900, 999))
+        self.assertEqual(br("Bytes=1-2", 1000), (1, 2))
+        for bad in ("bytes=0-1,5-6", "items=0-5", "bytes=9-5", "bytes=-", "bytes=a-b", "bytes=²-5", "bytes 0-5"):
+            self.assertIsNone(br(bad, 1000), bad)                 # такое — отдать весь файл
+        for over in ("bytes=1000-", "bytes=5000-6000", "bytes=-0"):
+            with self.assertRaises(server.RangeNotSatisfiable, msg=over):
+                br(over, 1000)
+        with self.assertRaises(server.RangeNotSatisfiable):
+            br("bytes=0-", 0)
+
+
+class MediaRoutes(T.EngineCase):
+    PORT = 8794
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.app = server.create_app(self.engine, self.PORT)
+        self.token = ""
+        _, _, html = await self.call("GET", "/")
+        self.token = re.search(r'DV_TOKEN = "([^"]+)"', html.decode("utf-8")).group(1)
+
+    async def call(self, method, path, headers=None, body=b"", query=b"", token=True, leave_after=None):
+        """Запрос прямо в ASGI. Окно «на связи», пока не получило leave_after байт тела, — тогда уходит.
+        Ответ — (код, заголовки строчными буквами, тело)."""
+        heads = {"host": f"127.0.0.1:{self.PORT}", **({"x-token": self.token} if token else {}), **(headers or {})}
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
+                 "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": query, "root_path": "",
+                 "headers": [(k.encode(), str(v).encode()) for k, v in heads.items()],
+                 "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", self.PORT)}
+        inbox = [{"type": "http.request", "body": body, "more_body": False}]
+        gone, out = asyncio.Event(), []
+
+        async def receive():
+            if inbox:
+                return inbox.pop(0)
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(m):
+            out.append(m)
+            if leave_after is not None and sum(len(x.get("body", b"")) for x in out
+                                               if x["type"] == "http.response.body") >= leave_after:
+                gone.set()
+
+        await self.app(scope, receive, send)
+        start = next(m for m in out if m["type"] == "http.response.start")
+        heads = {k.decode().lower(): v.decode() for k, v in start["headers"]}
+        return start["status"], heads, b"".join(m.get("body", b"") for m in out if m["type"] == "http.response.body")
+
+    def mid(self, cid, media):
+        return next(m["id"] for m in self.engine.tg._chats[cid]["msgs"] if m["media"] == media)
+
+    def safe(self, h, msg=None):
+        self.assertEqual((h["x-content-type-options"], h["content-security-policy"]), ("nosniff", "sandbox"), msg)
+
+    async def test_stream_ranges(self):
+        e = self.engine
+        vid = self.mid("102", "voice")
+        url = f"/api/stream/102/{vid}"
+        st, h, whole = await self.call("GET", url)
+        size = len(whole)
+        self.assertEqual((st, h["accept-ranges"], h["content-length"], h["content-type"], h["cache-control"]),
+                         (200, "bytes", str(size), "audio/wav", "private, max-age=3600"))
+        self.safe(h)
+        self.assertEqual(whole, demo.demo_wav(7, vid))
+        for rng, part, cr in (("bytes=0-", whole, f"bytes 0-{size - 1}/{size}"),
+                              ("bytes=100-199", whole[100:200], f"bytes 100-199/{size}"),
+                              ("bytes=-500", whole[-500:], f"bytes {size - 500}-{size - 1}/{size}"),
+                              ("bytes=100-99999999", whole[100:], f"bytes 100-{size - 1}/{size}")):
+            st, h, body = await self.call("GET", url, {"range": rng})
+            self.assertEqual((st, h["content-range"], h["content-length"], body), (206, cr, str(len(part)), part), rng)
+            self.safe(h, rng)
+        for rng in (f"bytes={size}-", "bytes=-0"):
+            st, h, body = await self.call("GET", url, {"range": rng})
+            self.assertEqual((st, h["content-range"], body), (416, f"bytes */{size}", b""), rng)
+            self.safe(h, rng)
+        for rng in ("bytes=0-1,5-6", "items=0-5", "bytes=9-5"):
+            st, _, body = await self.call("GET", url, {"range": rng})
+            self.assertEqual((st, body), (200, whole), rng)
+        n = len(e.tg.stream_calls)
+        st, h, body = await self.call("HEAD", url, {"range": "bytes=0-9"})
+        self.assertEqual((st, h["content-length"], h["content-range"], body), (206, "10", f"bytes 0-9/{size}", b""))
+        self.safe(h)
+        # HEAD не просит у Telegram байты файла (сведения о сообщении — может)
+        self.assertEqual(len(e.tg.stream_calls), n)
+
+    async def test_second_concurrent_range(self):
+        vid = self.mid("102", "voice")
+        url = f"/api/stream/102/{vid}"
+        _, _, whole = await self.call("GET", url)
+        a, b = await asyncio.gather(self.call("GET", url, {"range": "bytes=0-99"}),
+                                    self.call("GET", url, {"range": "bytes=200-299"}))
+        self.assertEqual((a[0], a[2], b[0], b[2]), (206, whole[:100], 206, whole[200:300]))
+        self.assertTrue(await T.until(lambda: self.engine._stream_slots._value == self.engine.STREAM_SLOTS))
+
+    async def test_stream_token_closed_chats_and_missing(self):
+        e = self.engine
+        vid = self.mid("102", "voice")
+        st, _, _ = await self.call("GET", f"/api/stream/102/{vid}", token=False, query=f"token={self.token}".encode())
+        self.assertEqual(st, 200)                                            # <audio> шлёт токен только в адресе
+        for kw in ({"token": False}, {"token": False, "query": b"token=wrong"}, {"headers": {"host": "evil.example:8794"}}):
+            st, _, _ = await self.call("GET", f"/api/stream/102/{vid}", **kw)
+            self.assertEqual(st, 403, kw)
+        text = next(m["id"] for m in e.tg._chats["102"]["msgs"] if not m["media"])
+        for path in ("/api/stream/777000/1", f"/api/stream/102/{text}", "/api/stream/102/999999",
+                     f"/api/stream/101/{self.mid('101', 'video')}"):
+            st, _, _ = await self.call("GET", path)
+            self.assertEqual(st, 404, path)
+
+    async def test_window_leaving_mid_stream_frees_the_slot(self):
+        e = self.engine
+        st, h, body = await self.call("GET", f"/api/stream/-1005/{self.mid('-1005', 'audio')}", leave_after=1)
+        self.assertEqual(st, 200)
+        self.assertLess(len(body), int(h["content-length"]))
+        self.assertTrue(await T.until(lambda: e._stream_slots._value == e.STREAM_SLOTS))
+
+    async def test_full_photo_route(self):
+        pid = self.mid("101", "photo")
+        st, h, body = await self.call("GET", f"/api/media/101/{pid}", query=b"full=1")
+        self.assertEqual((st, h["content-type"], struct.unpack(">II", body[16:24])), (200, "image/png", (1280, 800)))
+        self.safe(h)
+        st, _, body = await self.call("GET", f"/api/media/101/{pid}")
+        self.assertEqual((st, struct.unpack(">II", body[16:24])), (200, (320, 200)))
+        st, _, _ = await self.call("GET", "/api/media/777000/1", query=b"full=1")
+        self.assertEqual(st, 404)
+
+    async def test_download_listened_and_folder_routes(self):
+        e = self.engine
+        js = {"content-type": "application/json"}
+
+        async def post(path, b):
+            st, _, body = await self.call("POST", path, js, json.dumps(b).encode())
+            return st, json.loads(body)
+        vid = self.mid("102", "voice")
+        st, r = await post("/api/chats/102/msgs/download", {"mid": vid})
+        self.assertEqual((st, r["job"]), (200, f"102:{vid}"))
+        self.assertTrue(await T.until(lambda: not e._downloads))
+        path = e.downloads_dir() / r["name"]
+        self.assertEqual(path.read_bytes(), demo.demo_wav(7, vid))
+        calls = []
+        with mock.patch.object(downloads, "reveal", lambda p, select=True: calls.append((Path(p), select))):
+            self.assertEqual(await post("/api/open-folder", {"path": str(path)}), (200, {"path": str(path)}))
+            st, bad = await post("/api/open-folder", {"path": str(T.DATA / "settings.json")})
+            self.assertEqual((st, bad["error"]), (400, "Показать можно только файлы из папки загрузок Yukogram"))
+            self.assertEqual(await post("/api/open-folder", {}), (200, {"path": str(e.downloads_dir())}))
+        self.assertEqual(calls, [(path, True), (e.downloads_dir(), False)])
+        self.assertEqual(await post("/api/chats/102/msgs/download_cancel", {"mid": vid}), (200, {"ok": False}))
+        self.assertEqual(await post("/api/chats/102/msgs/listened", {"mid": vid}), (200, {"marked": True}))
+        st, r = await post("/api/chats/777000/msgs/download", {"mid": 1})
+        self.assertEqual((st, r["error"]), (400, "Служебный чат Telegram Yukogram не открывает: туда приходят коды входа"))
+        st, r = await post("/api/chats/102/msgs/download", {"mid": "все"})
+        self.assertEqual((st, r["error"]), (400, "Не понял, какое сообщение"))

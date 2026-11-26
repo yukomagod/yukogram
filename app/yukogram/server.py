@@ -10,6 +10,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import secrets
 import urllib.parse
 import webbrowser
@@ -70,6 +71,36 @@ def msg_ref(body: dict) -> tuple[str, int]:
     if not cid or mid is None:
         raise UserError("Не понял, какое сообщение")
     return cid, mid
+
+
+class RangeNotSatisfiable(Exception):
+    """Начало куска за концом файла — ответ 416."""
+
+
+_RANGE = re.compile(r"bytes=(\d*)-(\d*)", re.ASCII | re.IGNORECASE)
+
+
+def byte_range(header: str | None, size: int) -> tuple[int, int] | None:
+    """Range: bytes=a-b → (a, b) включительно, конец — не дальше файла. None — отдать весь файл: заголовка нет, он не
+    про байты, кусков несколько или он кривой (так можно по RFC 9110). Начало за концом, bytes=-0 — 416."""
+    m = _RANGE.fullmatch((header or "").strip())
+    if not m or not (m[1] or m[2]):
+        return None
+    if not m[1]:                                     # bytes=-n: последние n байт
+        n = int(m[2])
+        if n == 0 or size == 0:
+            raise RangeNotSatisfiable
+        return max(0, size - n), size - 1
+    start, end = int(m[1]), int(m[2]) if m[2] else size - 1
+    if m[2] and end < start:                          # bytes=9-5 — кривой, не 416
+        return None
+    if start >= size:
+        raise RangeNotSatisfiable
+    return start, min(end, size - 1)
+
+
+# вложение чужого человека не должно ни исполняться, ни «угадываться» браузером по содержимому
+MEDIA_SAFE = {"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"}
 
 
 def asset_version() -> str:
@@ -394,6 +425,48 @@ def create_app(engine: Engine, port: int) -> Starlette:
     async def chat_pins(request, body):
         return await engine.chat_pins(cid(request))
 
+    async def msg_download(request, body):
+        return await engine.msg_download(cid(request), body.get("mid"), body.get("sure") is True)
+
+    async def msg_download_cancel(request, body):
+        return engine.msg_download_cancel(cid(request), body.get("mid"))
+
+    async def msg_listened(request, body):
+        return await engine.media_listened(cid(request), body.get("mid"))
+
+    async def open_folder(request, body):
+        return engine.open_folder(str(body.get("path") or ""))
+
+    async def stream_get(request: Request):
+        """Проигрывание вложения кусками: <audio> и <video> просят Range, перематывают и бросают ответ на полпути."""
+        if not allowed(request):
+            return Response(status_code=403)
+        c, m = request.path_params["cid"], request.path_params["mid"]
+        try:
+            info = await engine.stream_open(c, m)
+        except (ValueError, UserError):
+            return Response(status_code=404)
+        except Exception:
+            log.exception("Не получилось начать проигрывание")
+            return Response(status_code=500)
+        if not info:
+            return Response(status_code=404)
+        size = info["size"]
+        heads = {"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600", **MEDIA_SAFE}
+        try:
+            got = byte_range(request.headers.get("range"), size)
+        except RangeNotSatisfiable:
+            return Response(status_code=416, headers={**heads, "Content-Range": f"bytes */{size}"})
+        start, end = got or (0, size - 1)
+        if got:
+            heads["Content-Range"] = f"bytes {start}-{end}/{size}"
+        heads["Content-Length"] = str(end - start + 1)
+        code = 206 if got else 200
+        if request.method == "HEAD":                 # без тела и без байтов у Telegram
+            return Response(status_code=code, headers=heads, media_type=info["mime"])
+        return StreamingResponse(engine.stream_body(c, m, start, end), status_code=code, headers=heads,
+                                 media_type=info["mime"])
+
     async def chat_dismiss(request, body):
         engine.dismiss(cid(request))
         return {"ok": True}
@@ -462,7 +535,8 @@ def create_app(engine: Engine, port: int) -> Starlette:
             return Response(status_code=403)
         try:
             mid = int(request.path_params["mid"])
-            got = await engine.media_photo(request.path_params["cid"], mid)
+            got = await engine.media_photo(request.path_params["cid"], mid,
+                                           full=request.query_params.get("full") == "1")
         except (ValueError, UserError):
             return Response(status_code=404)
         except Exception:
@@ -471,7 +545,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         if not got:
             return Response(status_code=404)
         mime, data = got
-        return Response(data, media_type=mime, headers={"Cache-Control": "private, max-age=3600"})
+        return Response(data, media_type=mime, headers={"Cache-Control": "private, max-age=3600", **MEDIA_SAFE})
 
     async def avatar_get(request: Request):
         """Фото профиля чата для списка (нет фото — 404, окно покажет буквы)."""
@@ -849,11 +923,15 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/chats/{cid}/msgs/unpin", msg_unpin, P),
         r("/api/chats/{cid}/msgs/react", msg_react, P),
         r("/api/chats/{cid}/pins", chat_pins),
+        r("/api/chats/{cid}/msgs/download", msg_download, P),
+        r("/api/chats/{cid}/msgs/download_cancel", msg_download_cancel, P),
+        r("/api/chats/{cid}/msgs/listened", msg_listened, P),
         r("/api/stickers", stickers_get),
         r("/api/stickers/{sid}", sticker_set_get),
         r("/api/gifs", gifs_get),
         Route("/api/thumb/{doc}", thumb_get),
         Route("/api/voice/{cid}/{mid:int}", voice_get),
+        Route("/api/stream/{cid}/{mid:int}", stream_get, methods=["GET", "HEAD"]),
         r("/api/chats/{cid}/menu", chat_menu),
         r("/api/chats/{cid}/do", chat_do, P),
         r("/api/new_chat", new_chat, P),
@@ -915,6 +993,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/ui/wall/save", wall_post, P),
         r("/api/restore", restore, P),
         r("/api/data/open", data_open, P),
+        r("/api/open-folder", open_folder, P),
         r("/api/autostart", autostart_set, P),
         r("/api/shortcuts", shortcuts_make, P),
         r("/api/migrated/ack", migrated_ack, P),
