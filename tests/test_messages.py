@@ -248,6 +248,19 @@ class TgMessages(TgCase):
             await t.forward_messages("-4", [5], "102")
         self.assertEqual(str(cm.exception), "В этом чате запрещено пересылать сообщения — так решили его админы")
 
+    async def test_slow_mode_is_said_in_russian(self):
+        """Медленный режим группы у любого действия через _run — по-русски и со временем: код SLOWMODE_WAIT_N Telethon
+        узнаёт по шаблону, и таблицы кодов его не находят. Причина — прежняя ошибка Telethon; это не «подожди» Telegram
+        для всего аккаунта (FloodWait)."""
+        from telethon import errors, functions
+        t, asked = await self._tg({functions.messages.ForwardMessagesRequest:
+                                   errors.SlowModeWaitError(request=None, capture=25)})
+        with self.assertRaises(UserError) as cm:
+            await t.forward_messages("101", [5], "-1001000000002")
+        self.assertEqual((str(cm.exception), type(cm.exception.__cause__), isinstance(cm.exception, tg.FloodWait)),
+                         ("В этом чате медленный режим: следующее можно отправить через 25 сек",
+                          errors.SlowModeWaitError, False))
+
     async def test_pin_unpin_and_pinned_list(self):
         from telethon import functions, types
         left = [types.messages.AffectedHistory(pts=1, pts_count=1, offset=3),

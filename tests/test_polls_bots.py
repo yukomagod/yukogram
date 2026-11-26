@@ -507,3 +507,15 @@ class TgPollBotActions(BotTg):
         with mock.patch.object(tg, "BOT_INFO_TTL", 0):                      # срок вышел — спрашиваем снова
             self.assertEqual(await t.bot_info("555"), {"commands": [], "about": ""})
         self.assertEqual(len(asked), 2)
+
+    async def test_send_poll_in_slow_mode(self):
+        """Медленный режим группы — по-русски и со временем, тем же текстом, что у файлов и стикеров (_send_failed)."""
+        from telethon import errors, functions
+        slow = errors.SlowModeWaitError(request=None, capture=25)
+        t, asked = await self._bot_tg({functions.messages.SendMediaRequest: slow})
+        with self.assertRaises(UserError) as cm:
+            await t.send_poll(FRIENDS, "Во сколько?", ["в 12", "в 14"], mark_read=False)
+        self.assertEqual(str(cm.exception), "В этом чате медленный режим: следующее можно отправить через 25 сек")
+        with self.assertRaises(UserError) as same:
+            await t._send_failed(slow)
+        self.assertEqual(str(same.exception), str(cm.exception))

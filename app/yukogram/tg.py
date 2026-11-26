@@ -398,6 +398,12 @@ def _flood(e) -> FloodWait:
     return FloodWait(getattr(e, "seconds", 0) or 0)
 
 
+def _slow_mode(e) -> UserError:
+    """Медленный режим группы (SlowModeWaitError): следующее сообщение Telegram примет через e.seconds сек. Это не
+    «подожди» для всего аккаунта (FloodWait) — только для этого чата."""
+    return UserError(f"В этом чате медленный режим: следующее можно отправить через {e.seconds} сек")
+
+
 AUTH_DEAD = ("Telegram завершил вход Yukogram: сеанс отключили на телефоне, он устарел или им пользуются "
              "с двух компьютеров сразу. Войди заново: Настройки → Telegram.")
 ACCOUNT_DEAD = "Telegram пишет, что аккаунт удалён или заблокирован — Yukogram отключился от него."
@@ -1694,7 +1700,7 @@ class TG:
         if code == "USER_BANNED_IN_CHANNEL":
             raise UserError("Тебе запретили писать в этот чат") from e
         if isinstance(e, errors.SlowModeWaitError):
-            raise UserError(f"В этом чате медленный режим: следующее можно отправить через {e.seconds} сек") from e
+            raise _slow_mode(e) from e
         if isinstance(e, errors.ForbiddenError):
             raise UserError("В этом чате нельзя отправлять такое") from e
         raise UserError(f"Telegram не отправил файл: {e}") from e
@@ -2049,12 +2055,15 @@ class TG:
             raise UserError(SERVICE_CHAT_TEXT)
 
     async def _run(self, coro, what: str):
-        """Выполняет запрос к Telegram; отказы Telegram — по-русски («Telegram не {what}»)."""
+        """Выполняет запрос к Telegram; отказы Telegram — по-русски («Telegram не {what}»), медленный режим группы — со
+        временем (_slow_mode: код SLOWMODE_WAIT_N Telethon узнаёт по шаблону, таблицы _ask его не найдут)."""
         from telethon import errors
         try:
             return await self._guard(coro)
         except errors.FloodWaitError as e:
             raise _flood(e) from e
+        except errors.SlowModeWaitError as e:
+            raise _slow_mode(e) from e
         except errors.UserCreatorError as e:
             raise UserError("Ты создатель — Telegram не даёт создателю просто выйти. Удали группу или канал "
                             "в Telegram на телефоне или передай права владельца") from e
