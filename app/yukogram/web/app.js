@@ -5242,7 +5242,7 @@ function pollHtml(m) {
     if (show) {
       const pct = Math.max(0, Math.min(100, Number(o.pct) || 0));
       const cls = `${o.chosen ? ' mine' : ''}${p.quiz && o.correct ? ' right' : ''}${p.quiz && o.chosen && !o.correct ? ' wrong' : ''}`;
-      return `<div class="popt res${cls}"><span class="pp">${pct}%</span><span class="pt">${esc(o.text)}${o.chosen ? '<b class="pmark">✓</b>' : ''}</span><i class="pbar" style="width:${pct}%"></i></div>`;
+      return `<div class="popt res${cls}"><span class="ppct">${pct}%</span><span class="pt">${esc(o.text)}${o.chosen ? '<b class="pmark">✓</b>' : ''}</span><i class="pbar" style="width:${pct}%"></i></div>`;
     }
     if (p.multi) return `<label class="popt pick"><input type="checkbox" data-poll-pick="${id}" value="${i}"${picks.has(i) ? ' checked' : ''}${dis}><span class="pt">${esc(o.text)}</span></label>`;
     return `<button class="popt vote" type="button" data-act="poll-vote" data-id="${id}" data-i="${i}"${dis}><span class="pt">${esc(o.text)}</span></button>`;

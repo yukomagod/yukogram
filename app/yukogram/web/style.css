@@ -1928,8 +1928,8 @@ span.vw-dl { color: #fff; display: inline-flex; align-items: center; gap: 6px; f
 .popt.pick { display: flex; gap: 8px; cursor: pointer; background: color-mix(in srgb, var(--double) 10%, transparent); }
 .popt.pick input { accent-color: var(--double); }
 .popt.res { display: flex; gap: 8px; }
-.popt.res .pp { font-weight: 600; min-width: 40px; font-variant-numeric: tabular-nums; }
-.popt.res .pt, .popt.res .pp { position: relative; z-index: 1; }
+.popt.res .ppct { font-weight: 600; min-width: 40px; font-variant-numeric: tabular-nums; }
+.popt.res .pt, .popt.res .ppct { position: relative; z-index: 1; }
 .pbar { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--double) 16%, transparent); transition: width .3s; }
 .popt.mine .pbar { background: color-mix(in srgb, var(--double) 28%, transparent); }
 .popt.right .pbar { background: var(--green-soft); }
