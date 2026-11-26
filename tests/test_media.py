@@ -4,17 +4,25 @@
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import io
+import os
 import struct
+import tempfile
+import threading
+import time
 import unittest
 import wave
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import test_safety as T  # noqa: F401 — пути к app/ и временная папка данных, до импорта yukogram
 from test_chats import TgCase  # noqa: E402 — настоящий tg.TG с поддельным клиентом Telethon
 from test_protect import FakeMsg  # noqa: E402 — только то, что читает tg.msg_dict
 
-from yukogram import demo, tg  # noqa: E402
+from yukogram import demo, downloads, filecheck, tg  # noqa: E402
 from yukogram.config import UserError  # noqa: E402
 
 NOW = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
@@ -359,3 +367,364 @@ class DemoMedia(T.EngineCase):
         for call in (t.media_info("777000", 1), t.mark_listened("777000", 1)):
             with self.assertRaises(UserError):
                 await call
+
+
+class DownloadHelpers(unittest.TestCase):
+    def test_unique_name_and_finish(self):
+        d = Path(tempfile.mkdtemp(prefix="yukogram-dl-"))
+        self.assertEqual(downloads.unique_name(d, "отчёт.pdf"), "отчёт.pdf")
+        (d / "отчёт.pdf").write_bytes(b"old")
+        self.assertEqual(downloads.unique_name(d, "отчёт.pdf"), "отчёт (2).pdf")
+        self.assertEqual(downloads.unique_name(d, "ОТЧЁТ.pdf", ["отчёт (2).pdf"]), "ОТЧЁТ (3).pdf")  # без регистра, как Windows
+        self.assertEqual(downloads.unique_name(d, "фото"), "фото")
+        tmp = d / "x.part"
+        tmp.write_bytes(b"new")
+        got = downloads.finish(tmp, d, "отчёт.pdf")                 # имя заняли, пока качали, — следующее
+        self.assertEqual((got.name, got.read_bytes(), (d / "отчёт.pdf").read_bytes()), ("отчёт (2).pdf", b"new", b"old"))
+        self.assertFalse(tmp.exists())
+
+    def test_folder_and_zone(self):
+        self.assertEqual(downloads.folder(False), filecheck.downloads_dir() / "Yukogram")
+        self.assertEqual(downloads.folder(True), T.DATA / "downloads")
+        if os.name == "nt":
+            p = Path(tempfile.mkdtemp(prefix="yukogram-zone-")) / "a.txt"
+            p.write_text("x")
+            downloads.mark_of_web(p)
+            self.assertEqual(filecheck.zone(str(p))["zone"], "3")
+
+    def test_safe_name_keeps_slashes_inside_the_name(self):
+        # знаки пути — « - », а не обрезка по ним: «24/7» не становится «7.mp3»; выйти из папки по-прежнему нельзя
+        sn = downloads.safe_name
+        self.assertEqual(sn("Группа — 24/7.mp3"), "Группа — 24 - 7.mp3")
+        self.assertEqual(sn("a\\b/c.txt"), "a - b - c.txt")
+        self.assertEqual(sn("..\\..\\a<b>:c?.txt"), "abc.txt")
+        self.assertEqual(sn("../../../Windows/win.ini"), "Windows - win.ini")
+        self.assertEqual(sn("/<>/x.pdf "), "x.pdf")
+        self.assertEqual(sn("CON.txt"), "CON_.txt")
+        self.assertEqual(sn("photo\u202egpj.exe"), "photogpj.exe")       # «разворот» текста не прячет .exe за .jpg
+        self.assertEqual((sn(""), sn(".."), sn("\\/")), ("файл", "файл", "файл"))
+        self.assertLessEqual(len(sn("я" * 500 + ".txt")), 200)
+
+
+class EngineMedia(T.EngineCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.seen: list[dict] = []
+
+    def mid(self, cid, media):
+        return next(m["id"] for m in self.engine.tg._chats[cid]["msgs"] if m["media"] == media)
+
+    async def finished(self, cid, mid, timeout=5.0) -> dict:
+        """Итог скачивания — событие download с done; остальные события копятся в self.seen."""
+        end = time.monotonic() + timeout
+        while True:
+            for ev in self.seen:
+                if ev["type"] == "download" and ev["chat_id"] == cid and ev["id"] == mid and ev["done"]:
+                    return ev
+            self.seen.append(await asyncio.wait_for(self.q.get(), max(0.01, end - time.monotonic())))
+
+    async def test_stream_open_and_body(self):
+        e = self.engine
+        vid = self.mid("102", "voice")
+        info = await e.stream_open("102", vid)
+        self.assertEqual(info, {"size": len(demo.demo_wav(7, vid)), "mime": "audio/wav"})
+        whole = b"".join([c async for c in e.stream_body("102", vid, 0, info["size"] - 1)])
+        self.assertEqual(whole, demo.demo_wav(7, vid))
+        self.assertEqual(b"".join([c async for c in e.stream_body("102", vid, 100, 199)]), whole[100:200])
+        for cid, mid in (("101", self.mid("101", "photo")), ("101", self.mid("101", "video")), ("102", 999999)):
+            self.assertIsNone(await e.stream_open(cid, mid))     # фото кусками не отдаём, роликов в демо нет, нет такого
+        with self.assertRaises(UserError):
+            await e.stream_open("777000", 1)
+
+    async def test_two_streams_at_once_and_client_leaving(self):
+        e = self.engine
+        mus = self.mid("-1005", "audio")
+        size = (await e.stream_open("-1005", mus))["size"]
+        whole = demo.demo_wav(20, mus, music=True)
+        first = e.stream_body("-1005", mus, 0, size - 1)
+        head = await first.__anext__()                                # первый ответ ещё идёт
+        second = b"".join([c async for c in e.stream_body("-1005", mus, 1000, 1999)])
+        self.assertEqual((head, second), (whole[:len(head)], whole[1000:2000]))
+        self.assertEqual(e._stream_slots._value, e.STREAM_SLOTS - 1)
+        await first.aclose()                                           # окно ушло посреди ответа
+        self.assertEqual(e._stream_slots._value, e.STREAM_SLOTS)
+
+    async def test_stream_lets_telegram_go_at_once_and_survives_a_cut(self):
+        e = self.engine
+        vid = self.mid("102", "voice")
+        closed = []
+
+        async def stream(cid, mid, start, end):
+            try:
+                yield b"a"
+                yield b"b"
+                raise RuntimeError("Telegram оборвал")
+            finally:
+                closed.append(mid)
+        with mock.patch.object(e.tg, "stream", stream):
+            body = e.stream_body("102", vid, 0, 9)
+            self.assertEqual(await body.__anext__(), b"a")
+            await body.aclose()                                         # окно ушло
+            self.assertEqual(closed, [vid])                             # Telegram отпущен сразу, не сборщиком мусора
+            with self.assertLogs("yukogram", "INFO") as logs:
+                self.assertEqual(b"".join([c async for c in e.stream_body("102", vid, 0, 9)]), b"ab")   # ответ кончился
+        self.assertIn("Проигрывание оборвалось: RuntimeError", "\n".join(logs.output))
+        self.assertEqual(e._stream_slots._value, e.STREAM_SLOTS)
+
+    async def test_full_photo_and_preview(self):
+        e = self.engine
+        pid = self.mid("101", "photo")
+        mime, full = await e.media_photo("101", pid, full=True)
+        self.assertEqual((mime, struct.unpack(">II", full[16:24])), ("image/png", (1280, 800)))
+        _, small = await e.media_photo("101", pid)
+        self.assertEqual(struct.unpack(">II", small[16:24]), (320, 200))   # окно чата — прежнее превью
+
+    async def test_download_saves_into_the_folder_with_progress(self):
+        e = self.engine
+        pid = self.mid("101", "photo")
+        name = tg.save_name("photo", "image/png", next(m["t"] for m in e.tg._chats["101"]["msgs"] if m["id"] == pid))
+        r = await e.msg_download("101", pid)
+        self.assertEqual(r, {"job": f"101:{pid}", "name": name, "total": len(demo.demo_png_full())})
+        self.assertTrue((await e.msg_download("101", pid))["running"])          # второй щелчок — то же задание
+        done = await self.finished("101", pid)
+        path = Path(done["path"])
+        self.assertEqual((path.parent, path.name, done["name"], done["got"]), (e.downloads_dir(), name, name, done["total"]))
+        self.assertTrue(path.read_bytes().startswith(b"\x89PNG"))
+        self.assertTrue(any(x["type"] == "download" and not x["done"] and x["id"] == pid for x in self.seen))  # был ход
+        self.assertEqual((list(e.downloads_dir().glob("*.part")), e.tg.save_calls), ([], [("101", pid)]))
+        self.assertEqual(e.downloads_dir(), T.DATA / "downloads")               # демо — не настоящие «Загрузки»
+
+    async def test_download_names_never_clash_or_escape(self):
+        e = self.engine
+        folder = e.downloads_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "отчёт.pdf").write_bytes(b"old")
+
+        def file(name, doc):
+            return e.tg._own_msg("101", "file", "", file={"name": name, "size": 10, "mime": "application/pdf", "doc": doc})["id"]
+        a, b, c = file("отчёт.pdf", "d1"), file("отчёт.pdf", "d2"), file("..\\..\\a<b>:c?.txt", "d3")
+        ra, rb, rc = await e.msg_download("101", a), await e.msg_download("101", b), await e.msg_download("101", c)
+        self.assertEqual((ra["name"], rb["name"], rc["name"]), ("отчёт (2).pdf", "отчёт (3).pdf", "abc.txt"))
+        for mid in (a, b, c):
+            self.assertIn("path", await self.finished("101", mid))
+        self.assertEqual((folder / "отчёт.pdf").read_bytes(), b"old")           # чужой файл цел
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["abc.txt", "отчёт (2).pdf", "отчёт (3).pdf", "отчёт.pdf"])
+
+    async def test_slash_in_a_track_name_stays_in_the_name(self):
+        e = self.engine
+        mid = e.tg._own_msg("101", "audio", "", dur=3, title="24/7", performer="Группа")["id"]
+        r = await e.msg_download("101", mid)
+        self.assertEqual(r["name"], "Группа — 24 - 7.wav")                     # не «7.wav» и не папка «Группа — 24»
+        self.assertEqual(Path((await self.finished("101", mid))["path"]), e.downloads_dir() / "Группа — 24 - 7.wav")
+
+    async def test_two_clicks_at_once_make_one_job(self):
+        # второй щелчок пришёл, пока первый ещё спрашивает Telegram, — задание всё равно одно
+        e = self.engine
+        vid = self.mid("102", "voice")
+        real, gate = e.tg.media_info, asyncio.Event()
+
+        async def slow(cid, mid, fresh=False):
+            await gate.wait()
+            return await real(cid, mid, fresh=fresh)
+        with mock.patch.object(e.tg, "media_info", slow):
+            both = asyncio.gather(e.msg_download("102", vid), e.msg_download("102", vid))
+            await asyncio.sleep(0.05)                                    # оба ждут Telegram
+            gate.set()
+            a, b = await both
+        self.assertEqual((a["job"], a["name"], a.get("running"), b["job"], b["name"], b.get("running")),
+                         (f"102:{vid}", a["name"], None, f"102:{vid}", a["name"], True))
+        self.assertIn("path", await self.finished("102", vid))
+        self.assertEqual((e.tg.save_calls, [p.name for p in e.downloads_dir().iterdir()]),
+                         ([("102", vid)], [a["name"]]))
+
+    async def test_download_asks_telegram_afresh_playing_does_not(self):
+        # перед скачиванием — свежее сообщение (удалённое минуту назад не кажется живым); проигрыванию хватает памяти
+        e = self.engine
+        vid = self.mid("102", "voice")
+        real, asked = e.tg.media_info, []
+
+        async def spy(cid, mid, fresh=False):
+            asked.append(fresh)
+            return await real(cid, mid, fresh=fresh)
+        with mock.patch.object(e.tg, "media_info", spy):
+            await e.stream_open("102", vid)
+            await e.msg_download("102", vid)
+        self.assertEqual(asked, [False, True])
+        await self.finished("102", vid)
+
+    async def test_cancel_leaves_nothing(self):
+        e = self.engine
+        vid = self.mid("102", "voice")
+        await e.msg_download("102", vid)
+        self.assertEqual(e.msg_download_cancel("102", vid), {"ok": True})
+        done = await self.finished("102", vid)
+        self.assertEqual((done.get("cancelled"), done["error"]), (True, "Скачивание отменено"))
+        self.assertEqual(list(e.downloads_dir().iterdir()), [])
+        self.assertEqual(e.msg_download_cancel("102", vid), {"ok": False})
+
+    async def test_cancel_or_failure_midway_leaves_no_part_file(self):
+        e = self.engine
+        vid = self.mid("102", "voice")
+        await e.msg_download("102", vid)
+        self.assertTrue(await T.until(lambda: any(e.downloads_dir().glob("*.part"))))   # демо уже пишет по четверти
+        self.assertEqual(e.msg_download_cancel("102", vid), {"ok": True})
+        self.assertTrue((await self.finished("102", vid))["cancelled"])
+        self.assertEqual(list(e.downloads_dir().iterdir()), [])                 # недокачанное стёрто
+
+        async def broken(cid, mid, path, progress=None):                      # Telegram оборвал посреди
+            Path(path).write_bytes(b"half")
+            progress(4, 8)
+            raise RuntimeError(f"оборвалось: {path}")
+        locked = PermissionError(13, "Отказано в доступе", "voice_x.wav")       # перенести на место не дали
+        for patch, why, got in ((mock.patch.object(e.tg, "save_media", broken), "Не получилось скачать файл", 4),
+                                (mock.patch.object(downloads, "finish", side_effect=locked),
+                                 "Не получилось сохранить файл: Отказано в доступе", None)):
+            self.seen.clear()
+            with patch, self.assertLogs("yukogram", "INFO") as logs:
+                await e.msg_download("102", vid)
+                done = await self.finished("102", vid)
+            self.assertEqual((done["error"], "path" in done), (why, False))
+            if got is not None:
+                self.assertEqual(done["got"], got)                              # ход — последний известный
+            self.assertEqual(list(e.downloads_dir().iterdir()), [])
+            text = "\n".join(logs.output)
+            self.assertIn("ok=False", text)                                     # в log.txt — вид ошибки и шаг, без
+            self.assertNotIn("voice_", text)                                    # имени файла, пути и трассировки
+            self.assertNotIn("Traceback", text)
+
+    async def test_cancel_comes_too_late_while_the_file_is_put_in_place(self):
+        e = self.engine
+        vid = self.mid("102", "voice")
+        reached, hold, mark = threading.Event(), threading.Event(), downloads.mark_of_web
+
+        def slow_mark(p):
+            reached.set()
+            hold.wait(5)
+            mark(p)
+        with mock.patch.object(downloads, "mark_of_web", slow_mark):
+            await e.msg_download("102", vid)
+            self.assertTrue(await T.until(reached.is_set))
+            self.assertEqual(e.msg_download_cancel("102", vid), {"ok": False})  # файл уже переносится — поздно
+            hold.set()
+            done = await self.finished("102", vid)
+        self.assertEqual(Path(done["path"]).read_bytes(), demo.demo_wav(7, vid))
+        if os.name == "nt":
+            self.assertEqual(filecheck.zone(done["path"])["zone"], "3")         # с пометкой «из интернета»
+
+    async def test_dangerous_file_asks_first(self):
+        e = self.engine
+        scr = self.mid("102", "file")                                  # «фото_с_дачи.scr», ещё не проверен
+        r = await e.msg_download("102", scr)
+        self.assertEqual((set(r), r["danger"]["name"], bool(r["danger"]["title"])), ({"danger"}, "фото_с_дачи.scr", True))
+        self.assertEqual(e.fchecks.get(e._fc_key("102", scr))["status"], "danger")   # сначала — та же проверка
+        self.assertEqual(e.tg.save_calls, [])
+        await e.msg_download("102", scr, sure=True)
+        done = await self.finished("102", scr)
+        self.assertIn("Учебный файл демо-режима", Path(done["path"]).read_text(encoding="utf-8"))
+        self.assertEqual(self.journal("info")[-1]["text"], "Сохранён файл, который антивирус счёл опасным — по твоему решению")
+
+    async def test_journal_line_only_for_a_dangerous_file_you_kept(self):
+        e = self.engine
+        vid = self.mid("102", "voice")
+        await e.msg_download("102", vid, sure=True)                    # не опасное — «уверен» в журнал не пишет
+        self.assertIn("path", await self.finished("102", vid))
+        scr = self.mid("102", "file")
+        self.assertIn("danger", await e.msg_download("102", scr))
+        await e.msg_download("102", scr, sure=True)
+        self.assertTrue(e.msg_download_cancel("102", scr)["ok"])       # передумал — не сохранён, и строки нет
+        self.assertTrue((await self.finished("102", scr))["cancelled"])
+        self.assertEqual([j for j in self.journal("info") if j["text"].startswith("Сохранён файл")], [])
+
+    async def test_download_refusals(self):
+        e = self.engine
+        work = self.mid("-1004", "file")
+        ttl = e.tg._own_msg("101", "photo", "", ttl=10)["id"]
+        for (cid, mid), why in ((("-1004", work), "В этом чате нельзя сохранять — так решили его админы"),
+                                (("101", self.mid("101", "sticker")), "В этом сообщении нечего скачивать"),
+                                (("101", ttl), "Исчезающие фото и видео сохранить нельзя"),
+                                (("101", 999999), "Этого сообщения уже нет в Telegram"),
+                                (("777000", 1), "Служебный чат Telegram Yukogram не открывает: туда приходят коды входа"),
+                                (("101", "abc"), "Не понял, какое сообщение")):
+            with self.assertRaises(UserError, msg=why) as cm:
+                await e.msg_download(cid, mid)
+            self.assertEqual(str(cm.exception), why)
+        vid = self.mid("102", "voice")
+        need = -(-(len(demo.demo_wav(7, vid)) + e.DL_SPARE - 10) // 2**20)
+        with mock.patch("shutil.disk_usage", return_value=SimpleNamespace(free=10)):
+            with self.assertRaises(UserError) as cm:
+                await e.msg_download("102", vid)
+        self.assertEqual(str(cm.exception), f"На диске не хватает места: нужно ещё {need} МБ")
+        self.assertEqual(e.tg.save_calls, [])
+
+    async def test_deleted_message_media(self):
+        e = self.engine
+        pid = self.mid("101", "photo")
+        e.archive.add("101", [dict(next(m for m in e.tg._chats["101"]["msgs"] if m["id"] == pid))])
+        await asyncio.to_thread(e.archive.set_photo, "101", pid, "image/png", demo.demo_png())
+        await e.tg.simulate_delete("101", [pid])                       # Telegram его больше не отдаёт
+        mime, data = await e.media_photo("101", pid, full=True)
+        self.assertEqual(struct.unpack(">II", data[16:24]), (320, 200))  # копия из своей копии
+        await e.msg_download("101", pid)
+        self.assertTrue(Path((await self.finished("101", pid))["path"]).read_bytes().startswith(b"\x89PNG"))
+        self.assertEqual(e.tg.save_calls, [])                           # из своей копии — без Telegram
+        vid = self.mid("102", "voice")
+        await e.tg.simulate_delete("102", [vid])
+        self.assertIsNone(await e.stream_open("102", vid))
+        with self.assertRaises(UserError) as cm:
+            await e.msg_download("102", vid)
+        self.assertEqual(str(cm.exception), "Этого сообщения уже нет в Telegram")
+        self.assertEqual((await e.media_listened("102", vid), e.tg.listen_calls), ({"marked": False}, []))
+
+    async def test_deleted_disappearing_photo_is_not_saved_from_the_copy_either(self):
+        # своя копия хранит и исчезающие фото (их видно в окне), но на диск их не сохранить — как в Telegram
+        e = self.engine
+        m = e.tg._own_msg("101", "photo", "", ttl=10)
+        e.archive.add("101", [dict(m)])
+        await asyncio.to_thread(e.archive.set_photo, "101", m["id"], "image/png", demo.demo_png())
+        await e.tg.simulate_delete("101", [m["id"]])
+        with self.assertRaises(UserError) as cm:
+            await e.msg_download("101", m["id"])
+        self.assertEqual(str(cm.exception), "Исчезающие фото и видео сохранить нельзя")
+
+    async def test_listened_respects_ghost_mode_and_own(self):
+        e = self.engine
+        vid = self.mid("102", "voice")
+        e.settings.update({"ghost": True, "ghost_read": True})
+        self.assertEqual(await e.media_listened("102", vid), {"marked": False})
+        self.assertEqual(e.tg.listen_calls, [])                         # призрак: Telegram ничего не узнал
+        e.settings.update({"ghost": False})
+        self.assertEqual(await e.media_listened("102", vid), {"marked": True})
+        self.assertEqual(await e.media_listened("102", vid), {"marked": False})
+        own = e.tg._own_msg("102", "voice", "", dur=3)["id"]
+        self.assertEqual(await e.media_listened("102", own), {"marked": False})
+        self.assertEqual(e.tg.listen_calls, [("102", vid)])
+        with self.assertRaises(UserError):
+            await e.media_listened("777000", 1)
+
+    async def test_telegram_refusals_do_not_break_listened_and_full_photo(self):
+        e = self.engine
+        vid, pid = self.mid("102", "voice"), self.mid("101", "photo")
+
+        async def wait_please(*a):
+            raise tg.FloodWait(30)
+        with mock.patch.object(e.tg, "mark_listened", wait_please), mock.patch.object(e.tg, "photo_full", wait_please):
+            self.assertEqual(await e.media_listened("102", vid), {"marked": False})     # «подожди» — без ошибки
+            _, data = await e.media_photo("101", pid, full=True)
+        self.assertEqual(struct.unpack(">II", data[16:24]), (320, 200))                 # полного нет — превью
+
+    async def test_open_folder_only_inside_downloads(self):
+        e = self.engine
+        calls = []
+        with mock.patch.object(downloads, "reveal", lambda p, select=True: calls.append((Path(p), select))):
+            self.assertEqual(e.open_folder(), {"path": str(e.downloads_dir())})
+            f = e.downloads_dir() / "a.txt"
+            f.write_text("x")
+            self.assertEqual(e.open_folder(str(f)), {"path": str(f)})
+            for bad in (str(T.DATA / "settings.json"), str(e.downloads_dir() / ".." / "x.txt"), str(e.downloads_dir() / "нет.txt")):
+                with self.assertRaises(UserError) as cm:
+                    e.open_folder(bad)
+                self.assertEqual(str(cm.exception), "Показать можно только файлы из папки загрузок Yukogram")
+        self.assertEqual(calls, [(e.downloads_dir(), False), (f, True)])
+
+    def test_state_has_downloads_dir(self):
+        self.assertEqual(self.engine.state()["downloads_dir"], str(T.DATA / "downloads"))

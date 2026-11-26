@@ -7,9 +7,11 @@ import datetime as dt
 import hashlib
 import heapq
 import logging
+import math
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -23,7 +25,7 @@ from . import chatexport
 from .promises import Promises, detect as promise_detect
 from . import reacts
 from . import power
-from . import outbox, voice
+from . import downloads, outbox, voice
 from . import demo, feeds, filecheck, learning, threatdb
 from . import links, scam
 from .brain import Brain, format_history, neutral, query_from, sandbox_history
@@ -415,6 +417,11 @@ class Engine:
         self._send_jobs: dict[str, dict] = {}
         self._fc_tasks: dict[str, asyncio.Task] = {}
         self._fc_slots = asyncio.Semaphore(2)
+        # Медиа: проигрывание кусками и скачивание на диск — у каждого свои слоты; задания скачивания по сообщениям
+        self._stream_slots = asyncio.Semaphore(self.STREAM_SLOTS)
+        self._dl_slots = asyncio.Semaphore(self.DOWNLOAD_SLOTS)
+        self._downloads: dict[tuple[str, int], dict] = {}  # (чат, номер) → задание скачивания
+        self._dl_dir: Path | None = None  # папка загрузок — при первом обращении
         # Анализатор учится: свежие базы abuse.ch и выученное на своих файлах (threats.db), ±реп отправителей
         try:
             self.threats = threatdb.ThreatDB(data_path("threats.db"))
@@ -638,6 +645,7 @@ class Engine:
         tasks = list(self._debounce.values()) + list(self._tasks) + list(self._gen.values())
         tasks += [j["task"] for j in self._jobs.values() if j.get("task")]
         tasks += [j["task"] for j in self._send_jobs.values()]
+        tasks += [j["task"] for j in self._downloads.values() if j.get("task")]
         for t in tasks:
             t.cancel()
         await asyncio.to_thread(claude_code.drop_warm)
@@ -687,6 +695,7 @@ class Engine:
             "windows": os.name == "nt",
             "learning": self.learning,
             "data_dir": str(DATA_DIR),
+            "downloads_dir": str(self.downloads_dir()),
             "autostart": self.autostart,
             "migrated": self._migrated_public(),
             "promises": self.promises_summary(),
@@ -3240,8 +3249,9 @@ class Engine:
             log.exception("Не получилось подготовить фото и голосовые для ИИ")
             return {"images": [], "photos": 0, "voices": 0, "voice_errors": [], "videos": 0, "video_errors": []}
 
-    async def media_photo(self, cid: str, mid: int) -> tuple[str, bytes] | None:
-        """Фото для окна чата. Сообщение удалили — показываем сохранённое в своей копии."""
+    async def media_photo(self, cid: str, mid: int, full: bool = False) -> tuple[str, bytes] | None:
+        """Фото для окна чата; full — в полный размер, для окна просмотра (нет его — прежнее превью). Сообщение
+        удалили — показываем сохранённое в своей копии."""
         self._closed(cid)
         saved = await asyncio.to_thread(self.archive.photo, cid, mid)
         row = None
@@ -3253,6 +3263,14 @@ class Engine:
             if saved:
                 return saved
             raise UserError("Telegram не подключён")
+        if full:
+            try:
+                got = await self.tg.photo_full(cid, mid)
+            except Exception as e:  # noqa: BLE001 — полного не дали: показываем превью
+                got = None
+                log.info("Полное фото не открылось: %s", type(e).__name__)
+            if got:
+                return got
         row = row if saved else self.archive.get(cid, mid)
         try:
             got = await self.media.preview_raw(cid, mid, (row or {}).get("media") or "")  # фото, стикер, обложка
@@ -4669,6 +4687,246 @@ class Engine:
         reactions, mine = got
         self.bus.emit("msg_patch", chat_id=cid, id=mid, patch={"reactions": reactions, "my_reaction": mine})
         return {"reactions": reactions, "my_reaction": mine}
+
+    # ---- медиа: проигрывание, просмотр, скачивание
+
+    STREAM_SLOTS = 4  # проигрывание кусками: ответов окну сразу (у окна 6 соединений, одно занято событиями)
+    DOWNLOAD_SLOTS = 2  # скачиваний на диск сразу, остальные ждут
+    DL_EVERY = 0.25  # сек: ход скачивания — в окно не чаще
+    DL_SPARE = 2**20  # запас на диске сверх самого файла
+
+    def downloads_dir(self) -> Path:
+        """Папка загрузок: «Загрузки\\Yukogram», в демо — downloads в данных демо. Создаёт её тот, кто в неё пишет."""
+        if self._dl_dir is None:
+            self._dl_dir = downloads.folder(self.demo)
+        return self._dl_dir
+
+    async def stream_open(self, cid, mid) -> dict | None:
+        """Можно ли играть вложение кусками: {"size", "mime"}; None — играть нечего (фото, текст) или сообщения нет.
+        Сведения — из памяти tg: окно спрашивает на каждый Range и перемотку."""
+        cid = str(cid)
+        self._closed(cid)
+        mid = self._mid(mid)
+        if not self.tg.ready():
+            raise UserError("Telegram не подключён")
+        info = await self.tg.media_info(cid, mid)
+        if info and info["stream"] and info["size"]:
+            return {"size": int(info["size"]), "mime": info["mime"] or "application/octet-stream"}
+        return None
+
+    async def stream_body(self, cid, mid, start: int, end: int):
+        """Байты [start, end] вложения — ответ окну кусками. Слот (STREAM_SLOTS) держится, пока идёт ответ; окно ушло
+        (генератор закрыли) — слот свободен, а куски Telegram отпускаются сразу (aclosing), не сборщиком мусора.
+        Telegram оборвал посреди — строка в лог, ответ просто кончается."""
+        async with self._stream_slots:
+            try:
+                async with contextlib.aclosing(self.tg.stream(str(cid), int(mid), int(start), int(end))) as parts:
+                    async for chunk in parts:
+                        yield chunk
+            except Exception as e:  # CancelledError и GeneratorExit — не Exception: их не глотаем
+                log.info("Проигрывание оборвалось: %s", type(e).__name__)
+
+    async def msg_download(self, cid, mid, sure=False) -> dict:
+        """«Скачать»: вложение — в папку загрузок фоновым заданием, ход и итог — событие download. Одно сообщение —
+        одно задание (второй щелчок — то же задание, с "running"). Опасный по антивирусу файл без sure — сначала
+        вопрос: {"danger": {"title", "name"}}, задания нет. Удалённое фото, сохранённое своей копией, — из неё."""
+        from .tg import SAVE_KINDS, save_name
+        cid = str(cid)
+        self._closed(cid)
+        mid = self._mid(mid)
+        if (cid, mid) in self._downloads:
+            return self._dl_running(self._downloads[(cid, mid)])
+        if self.tg.rights(cid)["noforwards"]:
+            raise UserError("В этом чате нельзя сохранять — так решили его админы")
+        data, danger = None, False
+        row = self.archive.get(cid, mid)
+        if row and row["deleted"]:  # Telegram его уже не отдаст — только сохранённое фото, без Telegram
+            if row.get("ttl"):
+                raise UserError("Исчезающие фото и видео сохранить нельзя")
+            saved = await asyncio.to_thread(self.archive.photo, cid, mid)
+            if not saved:
+                raise UserError("Этого сообщения уже нет в Telegram")
+            mime, data = saved
+            kind, raw, total = "photo", save_name("photo", mime, row["t"]), len(data)
+        else:
+            if not self.tg.ready():
+                raise UserError("Telegram не подключён")
+            # свежее из Telegram: удалённое минуту назад не должно казаться живым (проигрыванию хватает памяти)
+            info = await self._ask_tg(self.tg.media_info(cid, mid, fresh=True))
+            if info is None:
+                raise UserError("Этого сообщения уже нет в Telegram")
+            kind, raw, total = info["kind"], info["name"], int(info["size"] or 0)
+            if kind not in SAVE_KINDS:
+                raise UserError("В этом сообщении нечего скачивать")
+            if info["ttl"]:
+                raise UserError("Исчезающие фото и видео сохранить нельзя")
+            if kind == "file":
+                verdict = await self._dl_verdict(cid, mid, info)
+                danger = (verdict or {}).get("status") == "danger"
+                if danger and not sure:
+                    return {"danger": {"title": verdict.get("title") or "", "name": info["name"]}}
+        folder = self.downloads_dir()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            free = shutil.disk_usage(folder).free
+        except OSError as e:
+            raise UserError(f"Не получилось сохранить файл: {e.strerror or e}") from None
+        if free < total + self.DL_SPARE:
+            need = math.ceil((total + self.DL_SPARE - free) / 2**20)
+            raise UserError(f"На диске не хватает места: нужно ещё {need} МБ")
+        if (cid, mid) in self._downloads:  # пока спрашивали Telegram и антивирус, задание начал второй щелчок
+            return self._dl_running(self._downloads[(cid, mid)])
+        # отсюда до записи задания — ни одного await: одно сообщение — одно задание, и имена двух заданий не совпадут
+        name = downloads.unique_name(folder, downloads.safe_name(raw), [j["name"] for j in self._downloads.values()])
+        job = {"id": uuid.uuid4().hex[:10], "cid": cid, "mid": mid, "name": name, "total": total, "kind": kind,
+               "danger": danger, "got": 0, "stage": "очередь", "task": None}
+        self._downloads[(cid, mid)] = job
+        self.bus.emit("download", chat_id=cid, id=mid, got=0, total=total, done=False, name=name)
+        job["task"] = asyncio.create_task(self._download_run(job, data))
+        job["task"].add_done_callback(lambda t: self._download_done(job, t))
+        return {"job": f"{cid}:{mid}", "name": name, "total": total}
+
+    @staticmethod
+    def _dl_running(job: dict) -> dict:
+        return {"job": f"{job['cid']}:{job['mid']}", "name": job["name"], "total": job["total"], "running": True}
+
+    async def _dl_verdict(self, cid: str, mid: int, info: dict) -> dict | None:
+        """Вердикт антивируса перед скачиванием файла: уже известный (по сообщению или по тому же документу); ещё не
+        проверенный «рискованный» (программа, сценарий, установщик, ярлык, архив…) — сначала та же проверка, что по
+        щелчку на карточку. Проверить не вышло — без вердикта."""
+        r = self.fchecks.get(self._fc_key(cid, mid)) or self.fchecks.by_doc(info["doc"])
+        risky = filecheck.RISKY_CATEGORIES | {"archive", "other-risky"}
+        names = (info["name"], downloads.safe_name(info["name"]))  # и под каким именем файл ляжет на диск
+        if r is None and any(filecheck.category_of(filecheck.ext_of(n), "") in risky for n in names):
+            try:
+                r = await self.file_check(cid, mid)
+            except UserError:
+                r = None
+        return r
+
+    async def _download_run(self, job: dict, data: bytes | None) -> Path:
+        """Задание скачивания: ждёт слот (DOWNLOAD_SLOTS), пишет в «имя.<задание>.part» в той же папке, потом переносит
+        под готовое имя с пометкой «из интернета». Ошибка или отмена — «.part» стирается: недокачанное не лежит."""
+        folder = self.downloads_dir()
+        tmp = folder / f"{job['name']}.{job['id']}.part"
+        last = float("-inf")
+
+        def progress(got, total) -> None:
+            nonlocal last
+            job["got"], job["total"] = int(got or 0), job["total"] or int(total or 0)
+            if time.monotonic() - last >= self.DL_EVERY:
+                last = time.monotonic()
+                self.bus.emit("download", chat_id=job["cid"], id=job["mid"], got=job["got"], total=job["total"],
+                              done=False, name=job["name"])
+
+        def place() -> Path:  # перенос и пометка — одним шагом: отмена посреди их не разделит
+            final = downloads.finish(tmp, folder, job["name"])
+            downloads.mark_of_web(final)
+            return final
+
+        try:
+            async with self._dl_slots:
+                job["stage"] = "скачивание"
+                if data is not None:
+                    await self._dl_step(tmp.write_bytes, data)
+                    progress(len(data), len(data))
+                else:
+                    await self.tg.save_media(job["cid"], job["mid"], str(tmp), progress)
+                job["stage"] = "перенос"  # отсюда отменить уже нельзя: файл почти на месте
+                return await self._dl_step(place)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+            raise
+
+    @staticmethod
+    async def _dl_step(fn, *args):
+        """Шаг скачивания в потоке (запись, перенос). Отмена дожидается конца шага: иначе поток дописал бы «.part» или
+        перенёс файл уже после уборки."""
+        step = asyncio.ensure_future(asyncio.to_thread(fn, *args))
+        try:
+            return await asyncio.shield(step)
+        except asyncio.CancelledError:
+            while not step.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.wait([step])
+            raise
+
+    def _download_done(self, job: dict, task: asyncio.Task) -> None:
+        """Итог задания — и тогда, когда его отменили ещё до начала: событие download с done. В log.txt — только вид,
+        размер и итог, у неудачи — вид ошибки и шаг: ни трассировки, ни текста ошибки (там путь «.part» с чужим
+        именем файла)."""
+        cid, mid = job["cid"], job["mid"]
+        if self._downloads.get((cid, mid)) is job:
+            del self._downloads[(cid, mid)]
+        err = None if task.cancelled() else task.exception()
+        got, name, extra = job["got"], job["name"], {}
+        if task.cancelled():
+            extra = {"error": "Скачивание отменено", "cancelled": True}
+        elif err is None:
+            final = task.result()
+            got, name, extra = job["total"], final.name, {"path": str(final)}
+        elif isinstance(err, FloodWait):
+            extra = {"error": f"Telegram просит подождать {err.seconds} сек — попробуй позже"}
+        elif isinstance(err, UserError):
+            extra = {"error": str(err)}
+        elif isinstance(err, OSError):
+            extra = {"error": f"Не получилось сохранить файл: {err.strerror or err}"}
+        else:
+            extra = {"error": "Не получилось скачать файл"}
+        ok = "path" in extra
+        if ok and job["danger"]:  # сохранил опасное после вопроса — строка в журнале, без имени
+            self._log("info", cid, "Сохранён файл, который антивирус счёл опасным — по твоему решению", "")
+        self.bus.emit("download", chat_id=cid, id=mid, got=got, total=job["total"], done=True, name=name, **extra)
+        why = {} if ok else {"error": type(err).__name__ if err else "CancelledError", "stage": job["stage"]}
+        self._event("download", cid, kind=job["kind"], size=job["total"], ok=ok, **why)
+
+    def msg_download_cancel(self, cid, mid) -> dict:
+        """Отменить скачивание; недокачанное стирается. Файл уже переносится на место — поздно: {"ok": False}."""
+        cid = str(cid)
+        self._closed(cid)
+        mid = self._mid(mid)
+        job = self._downloads.get((cid, mid))
+        return {"ok": bool(job) and job["stage"] != "перенос" and job["task"].cancel()}
+
+    def open_folder(self, path: str = "") -> dict:
+        """«Показать в папке»: без пути — сама папка загрузок; с путём — Проводник с выделенным файлом, только если
+        файл лежит в папке загрузок Yukogram. Сам файл не открывается никогда."""
+        folder = self.downloads_dir()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise UserError(f"Не получилось открыть папку: {e}") from None
+        target = folder
+        if path:
+            target = Path(path)
+            try:
+                inside = target.is_file() and target.resolve().is_relative_to(folder.resolve())
+            except (OSError, ValueError):
+                inside = False
+            if not inside:
+                raise UserError("Показать можно только файлы из папки загрузок Yukogram")
+        try:
+            downloads.reveal(target, select=bool(path))  # через модуль: тесты его подменяют
+        except OSError as e:
+            raise UserError(f"Не получилось открыть папку: {e}") from None
+        return {"path": str(target)}
+
+    async def media_listened(self, cid, mid) -> dict:
+        """Чужое голосовое или кружок включили — Telegram узнаёт, что прослушано. Режим призрака, нет Telegram,
+        «подожди» или отказ — {"marked": False} без ошибки; своё, прослушанное, исчезающее проверяет tg. Точку окно
+        убирает само, события нет."""
+        cid = str(cid)
+        self._closed(cid)
+        mid = self._mid(mid)
+        if self._ghost("read") or not self.tg.ready():
+            return {"marked": False}
+        try:
+            marked = await self.tg.mark_listened(cid, mid)
+        except UserError as e:  # FloodWait — тоже UserError
+            log.info("«Прослушано» не отметилось: %s", type(e).__name__)
+            marked = False
+        return {"marked": bool(marked)}
 
     def job_action(self, job_id: str, action: str) -> None:
         job = self._jobs.get(job_id)
