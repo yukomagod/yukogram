@@ -409,7 +409,7 @@ class Engine:
         self._prompts: OrderedDict[str, dict] = OrderedDict()  # id ответа → что ушло в ИИ
         self._tg_state = ""
         self.learning: dict | None = None
-        self.cc: dict = {"found": None, "logged_in": None, "path": "", "method": "", "account": ""}
+        self.cc: dict = {"found": None, "logged_in": None, "path": "", "method": "", "account": "", "plan": ""}
         # Проверка файлов: итоги проверок, проверки, которые идут сейчас, и не больше двух одновременно
         self.fchecks = filecheck.Checks(data_path("filecheck.json"))
         # Отправка вложений: загрузки окна лежат во временной папке, в чате идёт не больше одной отправки

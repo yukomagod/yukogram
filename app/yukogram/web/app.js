@@ -565,8 +565,7 @@ function limitsTip(L, M) {
   if (!M) return 'Лимиты ИИ появятся после первого ответа';
   if (M.local) return 'Модель на этом компьютере — без лимитов';
   if (M.w) {
-    const est = M.w.many ? ' · хватит надолго' : M.w.replies_left != null ? ` · ≈ ${M.w.replies_left} ${plural(M.w.replies_left, 'ответ', 'ответа', 'ответов')}` : '';
-    return `Claude: осталось ${pct(M.left)}% (${M.w.name.toLowerCase()})${M.w.resets ? ` · обнулится через ${fmtUntil(M.w.resets)}` : ''}${est}`;
+    return `Claude: осталось ${pct(M.left)}% (${M.w.name.toLowerCase()})${M.w.resets ? ` · обнулится через ${fmtUntil(M.w.resets)}` : ''}`;
   }
   return `${M.counter.name}: осталось ${fmtNum(Math.round(M.counter.left))} из ${fmtNum(Math.round(M.counter.limit))}`;
 }
@@ -655,6 +654,11 @@ async function openLimits() {
   if (S.limOpen) { renderLimits(); renderNav(); }
 }
 
+function limProvName(L, ai) {
+  const plan = L.provider === 'claude_code' && ai.cc && ai.cc.plan;
+  return plan ? `Claude ${plan} по подписке` : (LIM_PROV[L.provider] || 'ИИ');
+}
+
 function limSubHtml(L) {
   const wins = L.windows || [];
   if (!wins.length) {
@@ -669,8 +673,8 @@ function limSubHtml(L) {
   const cards = wins.map((w, i) => {
     const left = 1 - Math.min(1, w.used), from = S.limPrevW[w.id] ?? 0;
     S.limPrevW[w.id] = left;
-    const est = w.many ? 'хватит надолго' : w.replies_left != null
-      ? `хватит примерно на ${fmtNum(w.replies_left)} ${plural(w.replies_left, 'ответ', 'ответа', 'ответов')}` : '';
+    const n = w.requests || 0;
+    const est = `Yukogram за это окно: ${fmtNum(n)} ${plural(n, 'запрос', 'запроса', 'запросов')}`;
     return `<div class="lim-card ${limLevel(left)} ${w.id === L.main ? 'main' : ''}" style="--i:${i}">
       ${liquidHtml(left, from)}
       <div class="lim-info"><span class="lim-name">${esc(w.name)}${w.id === L.main ? '<em>сейчас главное</em>' : ''}</span>
@@ -681,7 +685,7 @@ function limSubHtml(L) {
   const ov = L.overage || {};
   const ovText = ov.using ? 'Сейчас идёт доплата за сверхлимит.' : ov.status === 'rejected' && ov.reason
     ? `Доплата за сверхлимит: ${LIM_OVERAGE[ov.reason] || 'недоступна'}. Когда лимит кончится — авто-ответы подождут сброса.` : '';
-  return banner + `<div class="lim-cards">${cards}</div>` + (ovText ? `<p class="lim-note muted">${esc(ovText)}</p>` : '');
+  return banner + `<div class="lim-cards">${cards}</div><p class="lim-note muted">Лимит общий: Claude Code, claude.ai и Yukogram</p>` + (ovText ? `<p class="lim-note muted">${esc(ovText)}</p>` : '');
 }
 
 function limApiHtml(L) {
@@ -714,7 +718,7 @@ function renderLimits() {
   const daily = L.daily_max ? ` из ${fmtNum(L.daily_max)} в день` : '';
   m.innerHTML = `<div class="sm-back" data-act="limits-close"></div>
     <div class="sm-panel lim-panel" role="dialog" aria-label="Лимиты ИИ">
-      <header class="sm-head"><div class="lim-title"><b>Лимиты ИИ</b><span class="muted">${esc(LIM_PROV[L.provider] || 'ИИ')}${ai.model ? ' · ' + esc(ai.model) : ''}</span></div>
+      <header class="sm-head"><div class="lim-title"><b>Лимиты ИИ</b><span class="muted">${esc(limProvName(L, ai))}${ai.model ? ' · ' + esc(ai.model) : ''}</span></div>
         <span class="spacer"></span><button class="iconbtn" data-act="limits-close" aria-label="Закрыть">${ICON.close}</button></header>
       <div class="sm-body lim-body">${body}</div>
       <footer class="lim-foot"><span class="muted">${L.updated ? 'Обновлено ' + esc(ago(L.updated)) : 'Ещё не обновлялось'} · сегодня ${fmtNum(L.calls_today || 0)} ${plural(L.calls_today || 0, 'запрос', 'запроса', 'запросов')} к ИИ${daily}</span>
@@ -6438,7 +6442,7 @@ function renderAiBlock() {
     else if (cc.logged_in === false) status = 'Claude Code установлен, но <b>не вошёл в аккаунт</b>.';
     else {
       const viaKey = cc.method && !['claude.ai', 'oauth_token'].includes(cc.method);
-      status = `Claude Code готов${cc.account ? ': ' + esc(cc.account) : ''}.${viaKey ? ` <span class="err">Сейчас он вошёл не по подписке (${esc(cc.method)}) — нажми «Войти в Claude».</span>` : ''}`;
+      status = `Claude Code готов${cc.account ? ': ' + esc(cc.account) : ''}${cc.plan ? ` · подписка ${esc(cc.plan)}` : ''}.${viaKey ? ` <span class="err">Сейчас он вошёл не по подписке (${esc(cc.method)}) — нажми «Войти в Claude».</span>` : ''}`;
     }
     body = `
       <div class="row"><label>Claude Code</label><div>

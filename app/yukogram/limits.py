@@ -8,7 +8,8 @@ Claude API и OpenAI-совместимые сервисы присылают о
 (сколько запросов и токенов ещё можно в текущую минуту). OpenRouter и DeepSeek по ключу говорят, сколько
 денег осталось на счету. Модель на этом компьютере (Ollama, LM Studio) — без лимитов.
 
-Из того, как растёт расход от ответа к ответу, считаем, на сколько примерно ответов хватит остатка.
+Подписка общая с Claude Code и claude.ai, поэтому «на сколько ответов хватит» по ней не считаем: рост расхода
+нельзя честно приписать ответам Yukogram. Вместо этого считаем, сколько запросов сделал сам Yukogram в этом окне.
 """
 from __future__ import annotations
 
@@ -33,10 +34,6 @@ WINDOWS = {  # окно → как назвать его по-русски
     "overage": "Доплата",
 }
 ORDER = list(WINDOWS)
-POINTS = 60           # сколько последних замеров держим для оценки «на сколько ответов хватит»
-MIN_SPAN = 4          # оценка — не меньше чем по стольким ответам…
-MIN_RISE = 0.02       # …и когда расход вырос хотя бы на 2 процентных пункта
-MANY = 1000           # «хватит надолго» — больше стольких ответов
 BALANCE_EVERY = 300   # остаток денег на счету спрашиваем не чаще раза в 5 минут
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1", "0.0.0.0", "[::1]")
 
@@ -129,15 +126,16 @@ class Limits:
         with self.lock:
             cc = self.data.setdefault("claude_code", {})
             calls = int(cc.get("calls") or 0) + 1
+            windows_old = cc.get("windows") if isinstance(cc.get("windows"), dict) else {}
             est = cc.get("est") if isinstance(cc.get("est"), dict) else {}
             for wid, w in windows.items():
                 e = est.get(wid) if isinstance(est.get(wid), dict) else {}
-                pts = e.get("points") if isinstance(e.get("points"), list) else []
-                # новое окно (обнулилось) или расход вдруг стал меньше — считаем заново
-                if e.get("resets") != w["resets"] or (pts and w["used"] < pts[-1][1] - 1e-9):
-                    pts = []
-                pts.append([calls, w["used"]])
-                est[wid] = {"resets": w["resets"], "points": pts[-POINTS:]}
+                n = self._requests(e)
+                prev = (windows_old.get(wid) or {}).get("used")
+                # новое окно (обнулилось) или расход вдруг стал меньше — считаем запросы заново
+                if e.get("resets") != w["resets"] or (_num(prev) is not None and w["used"] < prev - 1e-9):
+                    n = 0
+                est[wid] = {"resets": w["resets"], "n": n + 1}
             for wid in list(est):
                 if wid not in windows and (est[wid].get("resets") or 0) < now:
                     est.pop(wid)  # окно давно обнулилось и больше не приходит
@@ -154,17 +152,15 @@ class Limits:
         self._changed()
 
     @staticmethod
-    def per_reply(points: list) -> tuple[float | None, bool]:
-        """Сколько окна в среднем уходит на один ответ (доля) и «почти не тратится» (True — хватит надолго)."""
-        if len(points) < 2:
-            return None, False
-        span = points[-1][0] - points[0][0]
-        rise = points[-1][1] - points[0][1]
-        if span >= MIN_SPAN and rise >= MIN_RISE:
-            return rise / span, False
-        if span >= 25 and rise < 0.01:
-            return None, True  # 25 ответов, а расход не сдвинулся и на процент
-        return None, False
+    def _requests(e: dict) -> int:
+        """Сколько запросов Yukogram уже сделал в этом окне (старый файл хранил замеры [номер ответа, расход])."""
+        if isinstance(e.get("n"), int):
+            return max(0, e["n"])
+        pts = e.get("points")
+        try:
+            return int(pts[-1][0] - pts[0][0] + 1) if isinstance(pts, list) and pts else 0
+        except (TypeError, ValueError, IndexError):
+            return 0
 
     # ---------------------------------------------------------------- Claude API и OpenAI-совместимые
 
@@ -219,22 +215,19 @@ class Limits:
         out: dict = {"provider": prov, "kind": "subscription" if prov == "claude_code" else "api",
                      "updated": slot.get("t")}
         if prov == "claude_code":
-            wins, best = [], None
+            wins = []
             for wid in sorted(slot.get("windows") or {}, key=lambda w: ORDER.index(w) if w in ORDER else 99):
                 w = slot["windows"][wid]
                 resets = w.get("resets")
                 used = w.get("used") or 0.0
                 if resets and resets < now:
                     used = 0.0  # окно уже обнулилось, а свежих данных ещё не было
-                per, many = self.per_reply(((slot.get("est") or {}).get(wid) or {}).get("points") or [])
-                left = None
-                if per and resets and resets > now:
-                    left = max(0, int(round((1 - used) / per, 3)))  # округление убирает погрешность дробей
-                item = {"id": wid, "name": WINDOWS.get(wid, wid), "used": round(used, 4), "resets": resets,
-                        "replies_left": left, "many": many or (left is not None and left > MANY)}
-                wins.append(item)
-                if left is not None and (best is None or left < best):
-                    best = left
+                est = (slot.get("est") or {}).get(wid)
+                n = self._requests(est) if isinstance(est, dict) else 0
+                if resets and resets < now:
+                    n = 0  # окно уже обнулилось — в новом запросов ещё не было
+                wins.append({"id": wid, "name": WINDOWS.get(wid, wid), "used": round(used, 4), "resets": resets,
+                             "requests": n})
             status = slot.get("status") or ""
             if status == "rejected" and (slot.get("resets") or 0) < now:
                 status = "allowed"  # лимит уже обнулился
@@ -242,7 +235,6 @@ class Limits:
             if not main and wins:
                 main = max(wins, key=lambda w: w["used"])["id"]
             out.update({"status": status, "windows": wins, "main": main,
-                        "replies_left": best, "many": bool(wins) and best is None and all(w["many"] for w in wins),
                         "overage": slot.get("overage") or {}, "resets": slot.get("resets")})
         else:
             counters = []

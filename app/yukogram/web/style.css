@@ -967,6 +967,8 @@ input[type="color"] { width: 44px; height: 30px; border: 1px solid var(--line); 
 @keyframes twinkle { 50% { transform: rotate(18deg) scale(1.18); opacity: .7; } }
 .lcount { font-variant-numeric: tabular-nums; color: var(--ink-2); font-weight: 500; }
 .lim-note { font-size: 12.5px; margin: 0; }
+.lim-cards + .lim-note { margin-top: 10px; }
+.lim-note + .lim-note { margin-top: 6px; }
 
 .liquid { --lq-a: #9a8cff; --lq-b: #4f7dff; --lq-glow: #7b6cff; width: 118px; height: 118px; flex: none; position: relative; transition: --lv 1.8s cubic-bezier(.22, 1, .36, 1); }
 .liquid.mid { --lq-a: #ffd166; --lq-b: #ff8a3d; --lq-glow: #ff9f3d; }
