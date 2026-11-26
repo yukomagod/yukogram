@@ -1,4 +1,5 @@
-"""Шифрование секретов (ключи ИИ, api_hash Telegram) средствами Windows — DPAPI.
+"""Шифрование секретов (ключи ИИ, api_hash Telegram) средствами Windows — DPAPI. Так же шифруется снимок списка
+чатов для быстрого запуска (snapshot.py): в нём имена и последние сообщения.
 
 Зашифрованное значение привязано к учётной записи Windows: скопированный на другой компьютер
 (или в облако, в архив, в письмо) settings.json ключей не выдаст. Пароль не нужен.
@@ -58,15 +59,15 @@ def is_protected(value) -> bool:
     return isinstance(value, str) and value.startswith(PREFIX)
 
 
-def _call(protect: bool, data: bytes) -> bytes:
+def _call(protect: bool, data: bytes, entropy: bytes = _ENTROPY) -> bytes:
     api = _load()
     if api is None:
         raise SecureError("DPAPI недоступен")
     ctypes, Blob, crypt32, kernel32 = api
     buf = ctypes.create_string_buffer(data, len(data))
-    ent = ctypes.create_string_buffer(_ENTROPY, len(_ENTROPY))
+    ent = ctypes.create_string_buffer(entropy, len(entropy))
     blob_in = Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
-    blob_ent = Blob(len(_ENTROPY), ctypes.cast(ent, ctypes.POINTER(ctypes.c_char)))
+    blob_ent = Blob(len(entropy), ctypes.cast(ent, ctypes.POINTER(ctypes.c_char)))
     out = Blob()
     flags = 0x01  # CRYPTPROTECT_UI_FORBIDDEN — никаких окон
     if protect:
@@ -99,3 +100,17 @@ def unprotect(value: str) -> str:
     except (ValueError, UnicodeEncodeError):
         raise SecureError("повреждённое значение")
     return _call(False, raw).decode("utf-8")
+
+
+def protect_bytes(data: bytes, entropy: bytes) -> bytes:
+    """Шифрует данные целиком (например, снимок списка чатов). entropy — своя «соль» у каждого файла:
+    расшифровать его как другой файл не выйдет. Нет DPAPI — SecureError (решает вызывающий, писать ли как есть)."""
+    return _call(True, bytes(data), entropy)
+
+
+def unprotect_bytes(blob: bytes, entropy: bytes) -> bytes:
+    """Расшифровывает данные из protect_bytes. Чужие (другой пользователь Windows, другой компьютер), испорченные
+    или с другой солью — SecureError."""
+    if not blob:
+        raise SecureError("пустые данные")
+    return _call(False, bytes(blob), entropy)

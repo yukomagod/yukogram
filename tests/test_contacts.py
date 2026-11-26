@@ -205,7 +205,7 @@ class TgContacts(TgCase):
         for call in (t.contacts(), t.import_contact("+972500000401", "Серёжа", ""), t.is_contact("101")):
             with self.assertRaises(UserError) as cm:
                 await call
-            self.assertEqual(str(cm.exception), "Сначала подключи Telegram в настройках")
+            self.assertEqual(str(cm.exception), tg.CONNECTING_TEXT)  # подключается — так и говорим
         self.assertEqual(asked, [])
 
 
@@ -424,7 +424,7 @@ class TgProfile(TgCase):
                      t.set_privacy("phone", "all"), t.delete_photo()):
             with self.assertRaises(UserError) as cm:
                 await call
-            self.assertEqual(str(cm.exception), "Сначала подключи Telegram в настройках")
+            self.assertEqual(str(cm.exception), tg.CONNECTING_TEXT)  # подключается — так и говорим
         self.assertIsNone(await t.my_photo())
         self.assertEqual(asked, [])
 

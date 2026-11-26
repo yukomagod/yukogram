@@ -21,8 +21,25 @@ import zipfile
 import zlib
 
 from . import exports
+from .paths import env
 
 _NOW = time.time()
+
+
+def demo_slow() -> float:
+    """YUKOGRAM_DEMO_SLOW=8 — демо-«Telegram» подключается 8 секунд, как настоящий после запуска: видно, как окно
+    сразу показывает чаты и недавние переписки из снимка прошлого запуска. Не число или не больше нуля — сразу."""
+    try:
+        sec = float(env("DEMO_SLOW") or 0)
+    except ValueError:
+        return 0.0
+    return min(sec, 120.0) if sec > 0 else 0.0
+
+
+def not_ready_text(state: str, error: str = "") -> str:
+    """Как у настоящего Telegram: «ещё подключается» / «нет связи» / «сначала подключи»."""
+    from .tg import not_ready_text as text
+    return text(state, error)
 
 # Трудные случаи для проверки (см. Engine.demo_scenario): сколько раз ещё «сломаться»
 CHAOS = {"ai_down": 0, "style": 0, "flood_wait": 0}
@@ -488,6 +505,11 @@ class DemoTG:
             c["hidden"] = False
 
     async def start(self) -> None:
+        slow = demo_slow()
+        if slow:  # как настоящий Telegram после запуска: сначала «Соединение…», потом готов
+            self.state, self.me = "connecting", None
+            self.on_status(self.status())
+            await asyncio.sleep(slow)
         self.state = "ready"
         self.me = {"id": 1, "name": "Ты (демо)", "username": "demo"}
         self.on_status(self.status())
@@ -571,7 +593,7 @@ class DemoTG:
         from .config import UserError
         from .tg import FloodWait, gap_seconds, typing_seconds
         if not self.ready():
-            raise UserError("Сначала подключи Telegram в настройках")
+            raise UserError(not_ready_text(self.state, self.error))
         if CHAOS["flood_wait"]:
             seconds, CHAOS["flood_wait"] = CHAOS["flood_wait"], 0
             raise FloodWait(seconds)
@@ -772,7 +794,7 @@ class DemoTG:
         from .config import UserError
         from .tg import FloodWait
         if not self.ready():
-            raise UserError("Сначала подключи Telegram в настройках")
+            raise UserError(not_ready_text(self.state, self.error))
         if CHAOS["flood_wait"]:
             seconds, CHAOS["flood_wait"] = CHAOS["flood_wait"], 0
             raise FloodWait(seconds)
@@ -838,7 +860,7 @@ class DemoTG:
         from .config import UserError
         from .tg import FloodWait
         if not self.ready():
-            raise UserError("Сначала подключи Telegram в настройках")
+            raise UserError(not_ready_text(self.state, self.error))
         doc = _demo_doc(str(doc_id))
         if doc is None:
             raise UserError("Не нашёл этот стикер — открой панель ещё раз")
@@ -900,7 +922,7 @@ class DemoTG:
         from .config import UserError
         from .tg import SERVICE_CHAT, SERVICE_CHAT_TEXT, FloodWait, chat_type
         if not self.ready():
-            raise UserError("Сначала подключи Telegram в настройках")
+            raise UserError(not_ready_text(self.state, self.error))
         if cid is not None and int(cid) == SERVICE_CHAT:
             raise UserError(SERVICE_CHAT_TEXT)
         if CHAOS["flood_wait"]:
@@ -1016,7 +1038,7 @@ class DemoTG:
         from .config import UserError
         from .tg import FloodWait
         if not self.ready():
-            raise UserError("Сначала подключи Telegram в настройках")
+            raise UserError(not_ready_text(self.state, self.error))
         if CHAOS["flood_wait"]:
             seconds, CHAOS["flood_wait"] = CHAOS["flood_wait"], 0
             raise FloodWait(seconds)
@@ -1061,7 +1083,7 @@ class DemoTG:
         from .config import UserError
         from .tg import person_id
         if not self.ready():
-            raise UserError("Сначала подключи Telegram в настройках")
+            raise UserError(not_ready_text(self.state, self.error))
         cid = person_id(uid, (self.me or {}).get("id"))
         self._demo_guard(("save", uid, first, last), self.contact_calls)
         c = self._chats.get(cid)
@@ -1079,7 +1101,7 @@ class DemoTG:
         from .config import UserError
         from .tg import person_id
         if not self.ready():
-            raise UserError("Сначала подключи Telegram в настройках")
+            raise UserError(not_ready_text(self.state, self.error))
         cid = person_id(uid, (self.me or {}).get("id"))
         self._demo_guard(("delete", uid), self.contact_calls)
         rec = self._dc.pop(cid, None)
@@ -1219,7 +1241,7 @@ class DemoTG:
     def _msg_ready(self) -> None:
         from .config import UserError
         if not self.ready():
-            raise UserError("Сначала подключи Telegram в настройках")
+            raise UserError(not_ready_text(self.state, self.error))
 
     def rights(self, cid: str) -> dict:
         from .tg import msg_rights

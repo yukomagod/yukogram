@@ -228,7 +228,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         return engine.tg.status()
 
     async def chats(request, body):
-        return {"chats": await engine.chats_list(), "folders": await engine.tg_folders()}
+        return await engine.chats_page()  # пока Telegram подключается — из снимка прошлого запуска (stale)
 
     async def chat_view(request, body):
         return await engine.chat_view(cid(request))
@@ -477,6 +477,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         return {"ok": True}
 
     async def style_get(request, body):
+        await engine.style_ready()  # при запуске стиль читается после окна — «Мой стиль» его подождёт
         return engine.style_summary()
 
     async def style_upload(request, body):
@@ -506,6 +507,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         return {"learning": engine.learning}
 
     async def people_list(request, body):
+        await engine.style_ready()
         return {"people": engine.people_list()}
 
     async def person_get(request, body):
@@ -558,7 +560,9 @@ def create_app(engine: Engine, port: int) -> Starlette:
             log.exception("Не получилось показать фото профиля")
             return Response(status_code=404)
         if not data:
-            return Response(status_code=404, headers={"Cache-Control": "private, max-age=3600"})
+            # Telegram ещё подключается: фото, которого нет на диске, найдётся через минуту — окно спросит снова
+            cache = "private, max-age=3600" if engine.tg.ready() else "no-store"
+            return Response(status_code=404, headers={"Cache-Control": cache})
         return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
     async def wall_get(request: Request):
@@ -582,6 +586,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         if not allowed(request):
             return JSONResponse({"error": "Нет доступа. Обнови страницу."}, status_code=403)
         full = request.query_params.get("full") == "1"
+        await engine.style_ready()
         try:
             blob, name = await asyncio.to_thread(engine.backup, full)
         except Exception as e:
@@ -695,9 +700,11 @@ def create_app(engine: Engine, port: int) -> Starlette:
         return {"scheduled": await engine.cancel_scheduled(cid(request), mid)}
 
     async def stats_list(request, body):
+        await engine.style_ready()
         return {"chats": engine.stats_overview()}
 
     async def stats_chat(request, body):
+        await engine.style_ready()
         return await asyncio.to_thread(engine.chat_stats, request.path_params["sid"])
 
     async def shot_save(request, body):
@@ -1053,10 +1060,14 @@ def create_app(engine: Engine, port: int) -> Starlette:
     return app
 
 
-async def serve(port: int, open_browser: bool = True, demo: bool = False, launcher: bool = False) -> None:
+async def serve(port: int, open_browser: bool = True, demo: bool = False, launcher: bool = False,
+                started: float | None = None) -> None:
+    """started — когда программа начала запускаться (time.monotonic): от него считается время запуска в журнале."""
+    import time
+
     import uvicorn
 
-    engine = Engine(demo=demo)
+    engine = Engine(demo=demo, started=started)
     app = create_app(engine, port)
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False,
                             lifespan="on", timeout_graceful_shutdown=2)
@@ -1075,6 +1086,8 @@ async def serve(port: int, open_browser: bool = True, demo: bool = False, launch
             server_file.write_text(json.dumps({"url": url, "pid": os.getpid()}), encoding="utf-8")
         except OSError:
             pass
+        if started is not None:  # с этого мгновения Yukogram.exe открывает окно
+            log.info("Окно можно открывать: запуск за %.1f с", time.monotonic() - started)
         if CONTROL:  # запущен из Yukogram.exe: консоли нет, это пишется в журнал
             print(f"Yukogram работает: {url}" + (" (демо-режим)" if demo else ""), flush=True)
         else:

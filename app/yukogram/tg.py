@@ -22,6 +22,24 @@ from .style import media_label
 log = logging.getLogger("yukogram.tg")
 
 SERVICE_CHAT = 777000  # служебный чат «Telegram», откуда приходят коды входа — его не трогаем никогда
+# Окно уже показывает чаты (из снимка), а Telegram ещё подключается — что сказать на действие, которому он нужен
+# (решили мы: сказать сразу, а не держать отправку до подключения — набранный текст остаётся в поле)
+CONNECTING_TEXT = "Telegram ещё подключается — подожди несколько секунд"
+NOT_CONNECTED_TEXT = "Сначала подключи Telegram в настройках"
+
+
+def not_ready_text(state: str, error: str = "") -> str:
+    """Почему сейчас нельзя то, для чего нужен Telegram: подключается, нет связи (её текст) или не подключён."""
+    if state == "connecting":
+        return CONNECTING_TEXT
+    if state == "error":
+        return error or "Нет связи с Telegram — Yukogram подключится сам, как только сможет"
+    return NOT_CONNECTED_TEXT
+
+
+def _telethon_client():
+    from telethon import TelegramClient
+    return TelegramClient
 
 
 def is_link_preview(m) -> bool:
@@ -500,7 +518,7 @@ class TG:
 
     def _require(self) -> None:
         if not self.ready():
-            raise UserError("Сначала подключи Telegram в настройках")
+            raise UserError(not_ready_text(self.state, self.error))
 
     def chat_info(self, chat_id: str) -> dict:
         info = self._chats.get(str(chat_id))
@@ -548,10 +566,15 @@ class TG:
         if not api_id.isdigit():
             self._set("no_creds", "api_id — это число, проверь его на my.telegram.org")
             return
-        from telethon import TelegramClient
-
         from . import __version__
         self._set("connecting")
+        try:
+            # Telethon загружается секунду-другую: в потоке, чтобы окно в это время уже показывало чаты из снимка
+            TelegramClient = await asyncio.to_thread(_telethon_client)
+        except Exception as e:  # noqa: BLE001 — программа установлена не целиком
+            log.warning("Telethon не загрузился: %s", type(e).__name__)
+            self._set("error", "Не загрузилась библиотека Telegram — переустанови Yukogram.")
+            return
         try:
             self.client = TelegramClient(
                 str(data_path("telegram")), int(api_id), api_hash,
