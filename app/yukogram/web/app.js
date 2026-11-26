@@ -4799,7 +4799,7 @@ function vwStopVideo() {
   v.load();
 }
 function viewerOpen(mid) {
-  if (!msgById(mid)) return;
+  if (S.viewer || !msgById(mid)) return;
   playerStop();
   S.viewer = { cid: S.cur, id: String(mid), z: null, drag: null, dragged: false, loading: false,
     alone: !viewItems().some((x) => String(x.id) === String(mid)) };
@@ -4853,6 +4853,7 @@ function renderViewer() {
     + `<button class="vw-nav next" data-act="vw-next" title="Следующее (→)" aria-label="Следующее"${n.nextHidden ? ' hidden' : ''}>›</button>`
     + `<button class="iconbtn vw-x" data-act="vw-close" title="Закрыть (Esc)" aria-label="Закрыть">${ICON.close}</button>`
     + `<div class="vw-bar">${viewerBarHtml(m)}</div>`;
+  if (!host.contains(document.activeElement)) host.querySelector('.vw-x')?.focus({ preventScroll: true });
   const stage = host.querySelector('.vw-stage');
   const img = stage.querySelector('img.vw-img');
   if (img) {
@@ -4956,7 +4957,7 @@ window.addEventListener('resize', () => {
 });
 document.addEventListener('keydown', (e) => {
   if (!S.viewer || !$('#viewmodal:not(.closing)')) return;
-  if ($('#ctxmenu') || S.askDone || S.danger || $('#fwdmodal')) return;
+  if ($('#ctxmenu') || S.askDone || S.danger || $('#fwdmodal') || $('#dgrmodal') || $('#fcmodal') || $('#profmodal') || S.protOpen || S.limOpen) return;
   if (e.key !== 'Escape' && e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
   e.preventDefault(); e.stopImmediatePropagation();
   if (e.key === 'Escape') viewerClose(); else viewerGo(e.key === 'ArrowLeft' ? -1 : 1);
