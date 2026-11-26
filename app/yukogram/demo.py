@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import array
 import asyncio
+import copy
 import functools
 import hashlib
 import io
@@ -314,6 +315,8 @@ def _seed() -> dict:
             (3 * D, "Ирина Петровна", "Кто сможет подменить меня на встрече в среду?"),
             (3 * D - 6, "я", "Ирина Петровна, могу я. Во сколько встреча?"),
             (3 * D - 8, "Ирина Петровна", "В 11, спасибо!"), (3 * D - 9, "я", "Хорошо, буду."),
+            (2 * D, "Ирина Петровна", "", "poll", "", {"poll": _poll("Когда корпоратив?", ["в пятницу", "в субботу"],
+                                                                      [5, 2], chosen=(0,), closed=True)}),
             (1 * D, "Артём", "кто-нибудь знает, где ключ от переговорки?"),
             (1 * D - 5, "я", "У охраны, я вчера отдавал."),
             (220, "Ирина Петровна", "Коллеги, отчёт во вложении", "file", "", _file_msg("Отчёт_за_октябрь.pdf")),
@@ -328,6 +331,12 @@ def _seed() -> dict:
                                               "mime": "audio/wav"}), (4 * D - 6, a, "ура! тогда беру мангал и плед"),
             (4 * D - 6.5, a, "", "gif", "", {"w": 320, "h": 240, "mime": "video/mp4"}),
             (4 * D - 30, a, "только давайте в этот раз никто не сольётся в последний момент, пожалуйста"),
+            (3 * D, a, "", "poll", "", {"poll": _poll("Во сколько встречаемся в субботу?", ["в 12", "в 14", "в 16"],
+                                                      [2, 1, 0], anon=False)}),
+            (3 * D - 2, mx, "", "poll", "", {"poll": _poll("Что берём на шашлыки?", ["мясо", "овощи", "сок", "мангал"],
+                                                           [3, 2, 2, 1], total=3, multi=True)}),
+            (3 * D - 4, a, "", "poll", "", {"poll": _poll("Сколько будет 2 + 2 × 2?", ["8", "6", "4"], [1, 2, 0],
+                                                          quiz=True)}),
             (2 * D, mx, "кто опять сливается с субботы? честно скажите"),
             (2 * D - 5, a, "я немного расстроилась, если честно, я же всё подготовила"),
             (2 * D - 7, mx, "аня не грусти, я буду точно"), (2 * D - 9, "я", "я тоже буду)"),
@@ -366,7 +375,7 @@ def _seed() -> dict:
                 "links": [{"url": "https://telegra.ph/Pravila-barakholki-11-20", "text": "📜 Правила", "via": "button"},
                           {"url": "https://t.me/baraholka_rayona", "text": "Наш канал", "via": "button"}],
                 "buttons": [[{"text": "📜 Правила", "url": "https://telegra.ph/Pravila-barakholki-11-20"},
-                             {"text": "✅ Я не бот", "url": ""}],
+                             {"text": "✅ Я не бот", "url": "", "kind": "callback"}],
                             [{"text": "Наш канал", "url": "https://t.me/baraholka_rayona"}]]}),
             # «голый» адрес без http:// — Telegram и такой делает ссылкой (так приходит большинство фишинга)
             (300, "Игорь", "Продаю PlayStation 5 почти даром — 15 000 ₽, срочно! Оплата и доставка через Авито: "
@@ -389,6 +398,15 @@ def _seed() -> dict:
             (4 * D, "Публичный канал о кино", "Топ-5 фильмов недели"), (D, "Публичный канал о кино", "Новый трейлер вышел"),
         ]), "hidden": True, "username": "kino_public", "can_post": False},
         "888": {**_chat("Кира Публичная", "private", []), "hidden": True, "username": "kira_public"},
+        # боты: Демо-бот — в списке, Погода-бот — только поиском (после «Запустить» появится в списке)
+        "950": {**_chat("Демо-бот", "private", [
+            (95, "я", "/start"),
+            (94.5, "Демо-бот", _BOT_HELLO, "", "", {"buttons": copy.deepcopy(_BOT_HELLO_BUTTONS),
+                                                    "links": copy.deepcopy(_BOT_HELLO_LINKS)}),
+            (60, "я", "Погода"),
+            (59.5, "Демо-бот", "В демо всегда солнечно ☀️", "", "", {"keyboard": copy.deepcopy(_BOT_KBD)}),
+        ]), "bot": True, "username": "yukogram_demo_bot"},
+        "951": {**_chat("Погода-бот", "private", []), "bot": True, "hidden": True, "username": "weather_demo_bot"},
     }))
 
 
@@ -419,6 +437,10 @@ class DemoTG:
         self.on_auth = None
         # номера новых сообщений — всегда новые, как в Telegram (своя копия переписки помнит прошлые запуски)
         self._next = max(5000, int(time.time() * 10) % 10 ** 9)
+        # правильный ответ и объяснение викторин демо; ответы ботов — ссылка на задачу, чтобы её не собрал сборщик мусора
+        self._quiz = {(cid, m["id"]): _DEMO_QUIZ[m["poll"]["q"]] for cid, c in self._chats.items() for m in c["msgs"]
+                      if m.get("poll") and m["poll"]["q"] in _DEMO_QUIZ}
+        self._bot_tasks: set = set()
         for cid, c in self._chats.items():  # что «сказали» в демо-голосовых
             for m in c["msgs"]:
                 if m.get("media") == "voice" and cid in _VOICE_SEED:
@@ -435,7 +457,7 @@ class DemoTG:
         if not c:
             return {"name": str(cid), "kind": "private"}
         return {"name": c["name"], "kind": c["kind"], "can_post": c.get("can_post", True),
-                "joined": not c.get("hidden"), "username": c.get("username", ""),
+                "joined": not c.get("hidden") or bool(c.get("bot")), "username": c.get("username", ""),
                 "bot": bool(c.get("bot")), "deleted": bool(c.get("deleted"))}
 
     async def search_global(self, q: str, limit: int = 20) -> list[dict]:
@@ -448,8 +470,9 @@ class DemoTG:
                 continue  # служебный чат «Telegram» не показываем никогда
             if q in c["name"].lower() or q in c.get("username", "").lower():
                 out.append({"id": cid, "name": c["name"], "kind": c["kind"], "username": c.get("username", ""),
-                            "joined": not c.get("hidden"), "members": 1200 if c["kind"] != "private" else None,
-                            "verified": False, "bot": False})
+                            "joined": not c.get("hidden") or bool(c.get("bot")),
+                            "members": 1200 if c["kind"] != "private" else None, "verified": False,
+                            "bot": bool(c.get("bot"))})
         return out[:limit]
 
     async def authorizations(self) -> list[dict]:
@@ -493,7 +516,8 @@ class DemoTG:
         self.on_status(self.status())
 
     async def stop(self) -> None:
-        pass
+        for task in list(self._bot_tasks):  # ответы ботов, что ещё не ушли
+            task.cancel()
 
     async def send_code(self, phone: str) -> None:
         pass
@@ -522,7 +546,7 @@ class DemoTG:
             out.append({"id": cid, "name": c["name"], "kind": c["kind"], "unread": unread,
                         "last": msg_text(last), "last_out": last["out"], "t": last["t"],
                         "can_post": c.get("can_post", True), "username": c.get("username", ""),
-                        **self._dialog_extra(cid)})
+                        "bot": bool(c.get("bot")), **self._dialog_extra(cid)})
         out.sort(key=lambda x: -x["t"])
         return out
 
@@ -596,6 +620,12 @@ class DemoTG:
                 m["reply_to"] = int(reply_to)
             self._chats[str(cid)]["msgs"].append(m)
             sent.append(m)
+        c = self._chats[str(cid)]
+        if c.get("bot") and sent:  # написал боту — он отвечает (и «Запустить» открывает чат в списке)
+            c["hidden"] = False
+            task = asyncio.get_running_loop().create_task(self._bot_reply(str(cid), sent[-1]["text"]))
+            self._bot_tasks.add(task)
+            task.add_done_callback(self._bot_tasks.discard)
         return sent
 
     async def learning_source(self, cid: str, limit: int | None, progress=None,
@@ -620,6 +650,8 @@ class DemoTG:
         """Демо: как будто ты уже выучил стиль по всем этим чатам."""
         out = []
         for cid, c in self._chats.items():
+            if c.get("bot"):
+                continue  # на ботах стиль не учится
             msgs = [{"t": m["t"], "from": "Я" if m["out"] else m["who"], "fid": "me" if m["out"] else (m.get("sid") or "x"),
                      "me": m["out"], "text": m["text"], "media": m["media"], "emoji": m["emoji"], "fwd": False}
                     for m in c["msgs"]]
@@ -680,7 +712,8 @@ class DemoTG:
             m["text"] = ""
         c["msgs"].append(m)
         await self.on_message({"chat_id": str(cid), "name": c["name"], "kind": c["kind"], "mentioned": True,
-                               "reply_to_me": False, "contact": _contact(who), "tg_scam": False}, dict(m))
+                               "reply_to_me": False, "contact": _contact(who), "tg_scam": False,
+                               "bot": bool(c.get("bot")), "from_bot": bool(c.get("bot"))}, dict(m))
 
     def demo_incoming(self) -> list[tuple[dict, dict]]:
         """Демо: входящие от людей в личках и группах — как будто они пришли, пока Yukogram работал (по ним «Защита»
@@ -1213,7 +1246,9 @@ class DemoTG:
     def msg_calls(self) -> list[tuple]:
         """Вызовы действий с сообщениями, дошедшие до «Telegram»: ("edit", чат, номер, текст), ("delete", чат, номера,
         revoke), ("forward", откуда, номера, куда, drop_author), ("pin", чат, номер, notify, both),
-        ("unpin", чат, номер | None), ("react", чат, номер, emoji)."""
+        ("unpin", чат, номер | None), ("react", чат, номер, emoji), ("vote", чат, номер, [варианты]),
+        ("retract", чат, номер), ("poll", чат, вопрос, [варианты], anonymous, multiple, quiz, correct, solution,
+        reply_to), ("press", чат, номер, ряд, столбец)."""
         return self.__dict__.setdefault("_msg_calls", [])
 
     def _msg_ready(self) -> None:
@@ -1471,6 +1506,174 @@ class DemoTG:
         self.listen_calls.append((str(cid), int(mid)))
         return True
 
+    # ---- опросы, кнопки ботов, чаты с ботами ----
+
+    def _poll_msg(self, cid: str, mid: int, check) -> tuple[dict, dict]:
+        """Сообщение с опросом для голоса и отмены: проверки действия (Telegram, служебный чат, «подожди»), опрос на месте
+        и check(опрос) — текст отказа или "". Отдаёт (сообщение, свежая копия его опроса)."""
+        from .config import UserError
+        from .tg import POLL_GONE
+        c = self._chat_guard(("poll_check", str(cid), int(mid)), cid, calls=[])
+        m = self._find_msg(c, mid)
+        p = copy.deepcopy(m.get("poll")) if m else None
+        why = check(p)
+        if why:
+            raise UserError(why if p else POLL_GONE)
+        return m, p
+
+    @staticmethod
+    def _poll_count(p: dict) -> dict:
+        """Проценты и «голосовал» — заново по числам в опросе."""
+        from .tg import poll_percents
+        for o, pct in zip(p["opts"], poll_percents([o["n"] for o in p["opts"]], p["total"])):
+            o["pct"] = pct
+        p["voted"] = any(o["chosen"] for o in p["opts"])
+        return p
+
+    async def vote(self, cid: str, mid: int, options: list[int]) -> dict:
+        """Голос в опросе по номерам вариантов; опрос после голоса. В викторине — ещё правильный ответ и объяснение."""
+        from .tg import vote_problem
+        picks = list(options or ())
+        m, p = self._poll_msg(cid, mid, lambda p: vote_problem(p, picks))
+        for i in picks:
+            p["opts"][i]["n"] += 1
+            p["opts"][i]["chosen"] = True
+        p["total"] += 1
+        quiz = self._quiz.get((str(cid), int(mid)))
+        if p["quiz"] and quiz:
+            for i, o in enumerate(p["opts"]):
+                o["correct"] = i == quiz[0]
+            if quiz[1]:
+                p["solution"] = quiz[1]
+        m["poll"] = self._poll_count(p)
+        self.msg_calls.append(("vote", str(cid), int(mid), picks))
+        return copy.deepcopy(m["poll"])
+
+    async def retract_vote(self, cid: str, mid: int) -> dict:
+        """Отменить свой голос; опрос после отмены."""
+        from .tg import retract_problem
+        m, p = self._poll_msg(cid, mid, retract_problem)
+        for o in p["opts"]:
+            if o["chosen"]:
+                o["n"] -= 1
+                o["chosen"] = False
+        p["total"] = max(0, p["total"] - 1)
+        m["poll"] = self._poll_count(p)
+        self.msg_calls.append(("retract", str(cid), int(mid)))
+        return copy.deepcopy(m["poll"])
+
+    async def send_poll(self, cid: str, question: str, options: list[str], anonymous: bool = True,
+                        multiple: bool = False, quiz: bool = False, correct: int | None = None, solution: str = "",
+                        reply_to: int | None = None, mark_read: bool = True) -> dict:
+        """Новый опрос или викторина — как есть: пределы проверил движок. Ушедшее сообщение."""
+        self._chat_guard(("poll", str(cid), question, list(options), anonymous, multiple, quiz, correct, solution,
+                          reply_to), cid, calls=self.msg_calls)
+        extra = {"reply_to": int(reply_to)} if reply_to else {}
+        m = self._own_msg(cid, "poll", "", poll=_poll(question, list(options), [0] * len(options), total=0,
+                                                       multi=bool(multiple), quiz=bool(quiz), anon=bool(anonymous)),
+                          **extra)
+        if quiz and correct is not None:
+            self._quiz[(str(cid), m["id"])] = (int(correct), solution or "")
+        return copy.deepcopy(m)
+
+    async def press(self, cid: str, mid: int, row: int, col: int, text: str) -> dict:
+        """Нажать кнопку бота под сообщением — по месту и надписи, как tg.press: {"text", "alert", "url"}. Другая кнопка
+        на этом месте — ButtonsChanged со свежим сообщением; не обратный вызов — BUTTON_PHONE; бот молчит — NO_ANSWER."""
+        from .config import UserError
+        from . import tg
+        c = self._chat_guard(("press", str(cid), int(mid), int(row), int(col)), cid, calls=[])
+        m = self._find_msg(c, mid)
+        if m is None:
+            raise UserError("Этого сообщения уже нет в Telegram")
+        rows = [r for r in m.get("buttons") or [] if r]
+        b = rows[row][col] if 0 <= row < len(rows) and 0 <= col < len(rows[row]) else None
+        if b is None or b.get("text") != text:
+            raise tg.ButtonsChanged(copy.deepcopy(m))
+        if b.get("kind") != "callback":
+            raise UserError(tg.BUTTON_PHONE)
+        self.msg_calls.append(("press", str(cid), int(mid), int(row), int(col)))
+        act, arg = _BOT_PRESS.get(text, ("toast", ""))
+        if act == "silent":
+            await asyncio.sleep(tg.PRESS_TIMEOUT)
+            raise UserError(tg.NO_ANSWER)
+        if act in ("edit", "back"):
+            m["text"] = _BOT_EDITED if act == "edit" else _BOT_HELLO
+            m["buttons"] = copy.deepcopy(_BOT_BACK if act == "edit" else _BOT_HELLO_BUTTONS)
+            if act == "edit":
+                m.pop("links", None)
+            else:
+                m["links"] = copy.deepcopy(_BOT_HELLO_LINKS)
+            m["edit_t"] = int(time.time())
+            on_edited = getattr(self, "on_edited", None)
+            if on_edited:
+                await on_edited({"chat_id": str(cid), "name": c["name"], "kind": c["kind"], "bot": bool(c.get("bot"))},
+                                copy.deepcopy(m))
+            return {"text": "", "alert": False, "url": ""}
+        return {"text": arg if act in ("toast", "alert") else "", "alert": act == "alert",
+                "url": arg if act == "url" else ""}
+
+    async def bot_info(self, cid: str) -> dict:
+        """Команды и описание бота; не чат с ботом — NOT_BOT."""
+        from .config import UserError
+        from .tg import NOT_BOT
+        self._chat_guard(("bot_info", str(cid)), cid, calls=[])
+        info = _DEMO_BOTS.get(str(cid))
+        if info is None:
+            raise UserError(NOT_BOT)
+        return copy.deepcopy({"commands": info["commands"], "about": info["about"]})
+
+    async def simulate_poll_vote(self, cid: str, mid: int, option: int) -> None:
+        """Демо: в опросе проголосовал кто-то ещё."""
+        m = self._find_msg(self._chats[str(cid)], mid)
+        p = copy.deepcopy(m["poll"])
+        p["opts"][option]["n"] += 1
+        p["total"] += 1
+        m["poll"] = self._poll_count(p)
+        on_poll = getattr(self, "on_poll", None)
+        if on_poll:
+            on_poll(str(cid), int(mid), copy.deepcopy(m["poll"]))
+
+    def _bot_answer(self, cid: str, text: str) -> list[dict]:
+        """Что ответит бот на текст: список сообщений (их поля сверх обычных)."""
+        t = (text or "").strip()
+        cmd = t.split()[0].split("@")[0].lower() if t.startswith("/") else ""
+        if str(cid) == "951":
+            if cmd == "/start":
+                return [{"text": "Привет! Я Погода-бот. Напиши город — скажу погоду (в демо — всегда солнце ☀️)"}]
+            return [{"text": f"В городе «{t[:40]}» солнечно ☀️ (это демо)"}]
+        if cmd == "/start":
+            return [{"text": _BOT_HELLO, "buttons": copy.deepcopy(_BOT_HELLO_BUTTONS),
+                     "links": copy.deepcopy(_BOT_HELLO_LINKS)},
+                    {"text": "Кнопки — под полем ввода 👇", "keyboard": copy.deepcopy(_BOT_KBD)}]
+        if cmd == "/help":
+            return [{"text": "Я умею: /start — начать заново, /help — что я умею, /poll — пришлю опрос. "
+                             "Жми и кнопки под сообщениями."}]
+        if cmd == "/poll":
+            return [{"text": "", "media": "poll", "poll": _poll("Что в демо лучше всего?",
+                                                                 ["кнопки", "опросы", "всё сразу"], [0, 0, 0])}]
+        if t == "Погода":
+            return [{"text": "В демо всегда солнечно ☀️"}]
+        if t == "🎲 Кубик":
+            return [{"text": "Выпало 4 🎲"}]
+        if t == "Ответь мне":
+            return [{"text": "Как тебя зовут?", "keyboard": {"force": True, "placeholder": "Твоё имя"}}]
+        if t == "Скрыть кнопки":
+            return [{"text": "Кнопки скрыты. Вернуть — /start", "keyboard": {"hide": True}}]
+        return [{"text": "Я демо-бот: понимаю кнопки и команды — набери /"}]
+
+    async def _bot_reply(self, cid: str, text: str) -> None:
+        """Бот отвечает на то, что ты ему написал: каждое сообщение — новое входящее."""
+        await asyncio.sleep(0.3)
+        c = self._chats[str(cid)]
+        for extra in self._bot_answer(cid, text):
+            self._next += 1
+            m = {"id": self._next, "out": False, "t": int(time.time()), "who": c["name"], "text": "", "media": "",
+                 "emoji": "", "fwd": False, "sid": "", **extra}
+            c["msgs"].append(m)
+            await self.on_message({"chat_id": str(cid), "name": c["name"], "kind": c["kind"], "mentioned": True,
+                                   "reply_to_me": False, "contact": False, "tg_scam": False, "bot": True,
+                                   "from_bot": True}, copy.deepcopy(m))
+
 
 
 # Демо-стикеры и гифки: id из одних цифр, как у настоящих документов Telegram
@@ -1596,6 +1799,48 @@ def _dress_media(chats: dict) -> dict:
             if kind in ("voice", "videonote") and not m["out"]:
                 m["unheard"] = True
     return chats
+
+
+def _poll(q: str, opts: list[str], counts: list[int], total: int | None = None, chosen=(), multi: bool = False,
+          quiz: bool = False, anon: bool = True, closed: bool = False) -> dict:
+    """Опрос в сообщении демо — того же вида, что tg.poll_dict. total — сколько человек голосовало (по умолчанию —
+    сумма голосов); chosen — номера твоих вариантов; правильный ответ викторины демо знает только после голоса."""
+    from .tg import poll_percents
+    total = sum(counts) if total is None else total
+    return {"q": q, "total": total, "voted": bool(chosen), "closed": closed, "multi": multi, "quiz": quiz, "anon": anon,
+            "opts": [{"text": t, "n": n, "pct": pct, "chosen": i in chosen, "correct": False}
+                     for i, (t, n, pct) in enumerate(zip(opts, counts, poll_percents(counts, total)))]}
+
+
+# Боты демо: приветствие, кнопки под ним, клавиатура под полем ввода и что делает каждая кнопка
+_BOT_HELLO = "Привет! Я Демо-бот: покажу, как в Yukogram работают кнопки ботов. Жми любую 👇"
+_BOT_HELLO_BUTTONS = [
+    [{"text": "👋 Тост", "url": "", "kind": "callback"}, {"text": "⚠ Окно", "url": "", "kind": "callback"}],
+    [{"text": "🔗 Ссылка", "url": "", "kind": "callback"}, {"text": "🎁 Подарок", "url": "", "kind": "callback"}],
+    [{"text": "✏ Изменить", "url": "", "kind": "callback"}, {"text": "🐢 Молчит", "url": "", "kind": "callback"}],
+    [{"text": "🌐 Сайт", "url": "https://example.com"}, {"text": "📋 Промокод", "url": "", "kind": "copy", "copy": "YUKO-2026"},
+     {"text": "🎮 Игра", "url": "", "kind": "other"}]]
+_BOT_HELLO_LINKS = [{"url": "https://example.com", "text": "🌐 Сайт", "via": "button"}]
+_BOT_EDITED = "Сообщение изменено кнопкой ✏ — боты так умеют"
+_BOT_BACK = [[{"text": "↩ Вернуть", "url": "", "kind": "callback"}]]
+_BOT_KBD = {"rows": [[{"text": "Погода", "kind": "text"}, {"text": "🎲 Кубик", "kind": "text"}],
+                     [{"text": "Ответь мне", "kind": "text"}, {"text": "Скрыть кнопки", "kind": "text"}],
+                     [{"text": "📍 Где я", "kind": "other"}]],
+            "resize": True, "once": False, "persistent": False, "placeholder": "Выбери кнопку"}
+# Что делает кнопка демо: строка, окошко, адрес, правка сообщения, обратно, молчание
+_BOT_PRESS = {"👋 Тост": ("toast", "Привет из Демо-бота!"), "⚠ Окно": ("alert", "Это окно от бота: так боты говорят что-то важное"),
+              "🔗 Ссылка": ("url", "https://t.me/yukogram_demo_bot?start=demo"), "🎁 Подарок": ("url", "https://telegrarn.org/gift"),
+              "✏ Изменить": ("edit", ""), "↩ Вернуть": ("back", ""), "🐢 Молчит": ("silent", ""),
+              "✅ Я не бот": ("toast", "Готово — ты не бот 🙂")}
+_DEMO_BOTS = {
+    "950": {"about": "Демо-бот Yukogram: показывает кнопки под сообщениями, клавиатуру бота и команды.",
+            "commands": [{"command": "start", "description": "Начать заново"},
+                         {"command": "help", "description": "Что я умею"},
+                         {"command": "poll", "description": "Пришлю опрос"}]},
+    "951": {"about": "Погода-бот (демо): скажет погоду в любом городе. Нажми «Запустить».",
+            "commands": [{"command": "start", "description": "Начать"}]}}
+# Правильный ответ викторин демо (номер) и объяснение — по вопросу; в окно до ответа не уходит
+_DEMO_QUIZ = {"Сколько будет 2 + 2 × 2?": (1, "Сначала умножение: 2 × 2 = 4, потом 2 + 4 = 6")}
 
 
 _VARIANTS = [

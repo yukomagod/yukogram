@@ -519,3 +519,134 @@ class TgPollBotActions(BotTg):
         with self.assertRaises(UserError) as same:
             await t._send_failed(slow)
         self.assertEqual(str(same.exception), str(cm.exception))
+
+
+class DemoPollsBots(T.EngineCase):
+    def find(self, cid, pred):
+        return next(m for m in self.engine.tg._chats[cid]["msgs"] if pred(m))
+
+    def poll_id(self, cid, q):
+        return self.find(cid, lambda m: (m.get("poll") or {}).get("q") == q)["id"]
+
+    async def test_demo_polls_and_bots_are_seeded(self):
+        t = self.engine.tg
+        friends = [m for m in await t.history("-1005", 50) if m.get("poll")]
+        self.assertEqual([(m["poll"]["q"], m["poll"]["multi"], m["poll"]["quiz"], m["poll"]["anon"]) for m in friends],
+                         [("Во сколько встречаемся в субботу?", False, False, False),
+                          ("Что берём на шашлыки?", True, False, True), ("Сколько будет 2 + 2 × 2?", False, True, True)])
+        quiz = friends[2]["poll"]
+        self.assertEqual(([o["correct"] for o in quiz["opts"]], "solution" in quiz, quiz["voted"]), ([False] * 3, False, False))
+        work = next(m for m in await t.history("-1004", 50) if m.get("poll"))["poll"]
+        self.assertEqual((work["closed"], work["voted"], work["opts"][0]["chosen"]), (True, True, True))
+        listed = {c["id"]: c for c in await t.dialogs()}
+        self.assertTrue(listed["950"]["bot"])
+        self.assertNotIn("951", listed)                                          # Погода-бот — только поиском
+        self.assertEqual((t.chat_info("951")["joined"], t.chat_info("951")["bot"]), (True, True))
+        self.assertIn("951", [x["id"] for x in await t.search_global("погода") if x["bot"]])
+        hello = self.find("950", lambda m: m.get("buttons"))
+        self.assertEqual([b["kind"] for b in hello["buttons"][0]], ["callback", "callback"])
+        self.assertEqual(self.find("950", lambda m: m.get("keyboard"))["keyboard"]["rows"][0][0],
+                         {"text": "Погода", "kind": "text"})
+        self.assertFalse({"Демо-бот", "Погода-бот"} & {s["title"] for s in t.demo_sources()})  # стиль на ботах не учится
+        self.assertEqual(await t.bot_info("950"), {
+            "commands": [{"command": "start", "description": "Начать заново"},
+                         {"command": "help", "description": "Что я умею"},
+                         {"command": "poll", "description": "Пришлю опрос"}],
+            "about": "Демо-бот Yukogram: показывает кнопки под сообщениями, клавиатуру бота и команды."})
+        with self.assertRaises(UserError) as cm:
+            await t.bot_info("101")
+        self.assertEqual(str(cm.exception), tg.NOT_BOT)
+
+    async def test_demo_vote_retract_and_quiz(self):
+        t = self.engine.tg
+        mid = self.poll_id("-1005", "Во сколько встречаемся в субботу?")
+        p = await t.vote("-1005", mid, [1])
+        self.assertEqual(([o["n"] for o in p["opts"]], p["total"], p["voted"], p["opts"][1]["chosen"],
+                          [o["pct"] for o in p["opts"]]), ([2, 2, 0], 4, True, True, [50, 50, 0]))
+        with self.assertRaises(UserError):
+            await t.vote("-1005", mid, [0])                                      # уже голосовал
+        p = await t.retract_vote("-1005", mid)
+        self.assertEqual(([o["n"] for o in p["opts"]], p["total"], p["voted"]), ([2, 1, 0], 3, False))
+        quiz = self.poll_id("-1005", "Сколько будет 2 + 2 × 2?")
+        q = await t.vote("-1005", quiz, [0])                                    # неправильно
+        self.assertEqual(([o["correct"] for o in q["opts"]], q["opts"][0]["chosen"], q["solution"]),
+                         ([False, True, False], True, "Сначала умножение: 2 × 2 = 4, потом 2 + 4 = 6"))
+        with self.assertRaises(UserError) as cm:
+            await t.retract_vote("-1005", quiz)
+        self.assertEqual(str(cm.exception), "В викторине голос не отменить — так устроен Telegram")
+        multi = self.poll_id("-1005", "Что берём на шашлыки?")
+        m = await t.vote("-1005", multi, [0, 2])
+        self.assertEqual(([o["n"] for o in m["opts"]], m["total"]), ([4, 2, 3, 1], 4))
+        self.assertEqual([c for c in t.msg_calls if c[0] in ("vote", "retract")],
+                         [("vote", "-1005", mid, [1]), ("retract", "-1005", mid), ("vote", "-1005", quiz, [0]),
+                          ("vote", "-1005", multi, [0, 2])])
+
+    async def test_demo_send_poll_press_and_bot_replies(self):
+        t = self.engine.tg
+        m = await t.send_poll("950", "Что лучше?", ["кнопки", "опросы"], anonymous=True, multiple=False, quiz=False,
+                              correct=None, solution="", reply_to=None)
+        self.assertEqual((m["media"], m["out"], m["poll"]["q"], [o["text"] for o in m["poll"]["opts"]]),
+                         ("poll", True, "Что лучше?", ["кнопки", "опросы"]))
+        self.assertEqual(t.msg_calls[-1], ("poll", "950", "Что лучше?", ["кнопки", "опросы"], True, False, False, None, "", None))
+        hello = self.find("950", lambda x: x.get("buttons"))
+        self.assertEqual(await t.press("950", hello["id"], 0, 0, "👋 Тост"),
+                         {"text": "Привет из Демо-бота!", "alert": False, "url": ""})
+        self.assertTrue((await t.press("950", hello["id"], 0, 1, "⚠ Окно"))["alert"])
+        self.assertEqual((await t.press("950", hello["id"], 1, 1, "🎁 Подарок"))["url"], "https://telegrarn.org/gift")
+        edits = []
+
+        async def on_edited(info, msg):
+            edits.append((info, msg))
+        t.on_edited = on_edited
+        await t.press("950", hello["id"], 2, 0, "✏ Изменить")
+        self.assertEqual((edits[-1][0]["bot"], edits[-1][1]["text"], edits[-1][1]["buttons"][0][0]["text"]),
+                         (True, "Сообщение изменено кнопкой ✏ — боты так умеют", "↩ Вернуть"))
+        with self.assertRaises(UserError) as cm:
+            await t.press("950", hello["id"], 0, 0, "👋 Тост")                     # кнопки уже другие
+        self.assertEqual(str(cm.exception), tg.BUTTONS_CHANGED)
+        self.assertIsInstance(cm.exception, tg.ButtonsChanged)
+        self.assertEqual(cm.exception.msg["buttons"][0][0]["text"], "↩ Вернуть")   # свежее сообщение, как у tg.py
+        await t.press("950", hello["id"], 0, 0, "↩ Вернуть")
+        with mock.patch.object(tg, "PRESS_TIMEOUT", 0.05):
+            with self.assertRaises(UserError) as cm:
+                await t.press("950", hello["id"], 2, 1, "🐢 Молчит")
+        self.assertEqual(str(cm.exception), tg.NO_ANSWER)
+        with self.assertRaises(UserError) as cm:
+            await t.press("950", hello["id"], 3, 2, "🎮 Игра")
+        self.assertEqual(str(cm.exception), tg.BUTTON_PHONE)
+        self.assertEqual([c[3:] for c in t.msg_calls if c[0] == "press"], [(0, 0), (0, 1), (1, 1), (2, 0), (0, 0), (2, 1)])
+        await t.send("950", ["/start"])
+        self.assertTrue(await T.until(lambda: t._chats["950"]["msgs"][-1]["text"] == "Кнопки — под полем ввода 👇"))
+        hi, kb = t._chats["950"]["msgs"][-2:]
+        self.assertEqual((hi["buttons"][0][0]["text"], kb["keyboard"]["rows"][0][0]["text"]), ("👋 Тост", "Погода"))
+        await t.send("950", ["Скрыть кнопки"])
+        self.assertTrue(await T.until(lambda: t._chats["950"]["msgs"][-1].get("keyboard") == {"hide": True}))
+        await t.send("950", ["Ответь мне"])
+        self.assertTrue(await T.until(lambda: (t._chats["950"]["msgs"][-1].get("keyboard") or {}).get("force")))
+        await t.send("951", ["/start"])
+        self.assertTrue(await T.until(lambda: len(t._chats["951"]["msgs"]) == 2))
+        self.assertIn("951", {c["id"] for c in await t.dialogs()})              # после «Запустить» — в списке
+
+    async def test_someone_else_votes(self):
+        t = self.engine.tg
+        mid = self.poll_id("-1005", "Во сколько встречаемся в субботу?")
+        got = []
+        t.on_poll = lambda cid, m, p: got.append((cid, m, p))
+        await t.simulate_poll_vote("-1005", mid, 2)
+        self.assertEqual((got[0][0], got[0][1], [o["n"] for o in got[0][2]["opts"]], got[0][2]["voted"]),
+                         ("-1005", mid, [2, 1, 1], False))
+
+    async def test_demo_chaos_and_service_chat(self):
+        t = self.engine.tg
+        mid = self.poll_id("-1005", "Во сколько встречаемся в субботу?")
+        hello = self.find("950", lambda x: x.get("buttons"))
+        for call in (lambda: t.vote("-1005", mid, [0]), lambda: t.retract_vote("-1005", mid),
+                     lambda: t.send_poll("-1005", "?", ["а", "б"]), lambda: t.press("950", hello["id"], 0, 0, "👋 Тост")):
+            demo.CHAOS["flood_wait"] = 7
+            with self.assertRaises(tg.FloodWait):
+                await call()
+        self.assertEqual([c for c in t.msg_calls if c[0] in ("vote", "retract", "poll", "press")], [])
+        for call in (t.vote("777000", 1, [0]), t.press("777000", 1, 0, 0, "x"), t.bot_info("777000"),
+                     t.send_poll("777000", "?", ["а", "б"])):
+            with self.assertRaises(UserError):
+                await call
