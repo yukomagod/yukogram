@@ -549,6 +549,10 @@ details.how p { color: var(--muted); font-size: 13px; }
 .cstatus.warn i { background: var(--amber); }
 .cstatus.err { background: var(--red-soft); color: var(--red); }
 .cstatus.err i { background: var(--red); }
+/* Telegram подключается, а чаты уже на месте (из снимка): тихая строка, как «Соединение…» в Telegram */
+.cstatus.conn { background: none; color: var(--muted); padding: 2px 12px; font-size: 12.5px; }
+.cstatus.conn .spin, .stale-note .spin { width: 11px; height: 11px; border-width: 1.5px; flex: none; }
+.stale-note { color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
 .clist-items { padding: 0 0 8px; }
 .citem { grid-template-columns: 54px minmax(0, 1fr); gap: 12px; padding: 8px 10px; margin: 0 6px; border-radius: 12px; }
 .citem.on { background: var(--double); color: #fff; }
