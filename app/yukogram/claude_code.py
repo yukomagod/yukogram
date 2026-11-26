@@ -378,12 +378,37 @@ def complete_sync(binary: str, workdir: Path, system: str, user: str, model: str
     raise ClaudeCodeError(friendly(last_err or "не удалось подобрать параметры запуска"))
 
 
+def _creds_plan(config_dir: str) -> tuple[str, str]:
+    """(тип подписки, уровень лимитов) из файла входа Claude Code. Берём ровно эти два поля, остальное
+    (в том числе ключи доступа) сразу выбрасываем и нигде не храним. Любая ошибка — просто пусто."""
+    try:
+        base = Path(config_dir) if config_dir else Path.home() / ".claude"
+        with open(base / ".credentials.json", "r", encoding="utf-8") as f:
+            oauth = json.load(f).get("claudeAiOauth")
+        if not isinstance(oauth, dict):
+            return "", ""
+        sub, tier = oauth.get("subscriptionType"), oauth.get("rateLimitTier")
+        return (sub if isinstance(sub, str) else ""), (tier if isinstance(tier, str) else "")
+    except (OSError, ValueError, AttributeError, TypeError):
+        return "", ""
+
+
+def plan_name(sub: str, tier: str = "") -> str:
+    """Как назвать подписку по-русски: «Pro», «Max 20×», «Max 5×», «Max», «Team»… Неизвестно — пустая строка."""
+    sub, tier = (sub or "").strip().lower(), (tier or "").lower()
+    if not sub:
+        return ""
+    if sub == "max":
+        return "Max 20×" if "20x" in tier else "Max 5×" if "5x" in tier else "Max"
+    return sub.capitalize()
+
+
 def status_sync(custom_path: str = "") -> dict:
     """Установлен ли Claude Code и вошёл ли он в аккаунт."""
     binary = find_binary(custom_path)
     if not binary:
-        return {"found": False, "path": "", "logged_in": False, "method": "none", "account": ""}
-    info = {"found": True, "path": binary, "logged_in": None, "method": "", "account": ""}
+        return {"found": False, "path": "", "logged_in": False, "method": "none", "account": "", "plan": ""}
+    info = {"found": True, "path": binary, "logged_in": None, "method": "", "account": "", "plan": ""}
     try:
         code, out, err = _run([binary, "auth", "status"], None, None, 30)
     except ClaudeCodeError as e:
@@ -398,8 +423,11 @@ def status_sync(custom_path: str = "") -> dict:
     if "loggedIn" in data:
         logged = bool(data.get("loggedIn")) and code == 0
     account = str(data.get("email") or data.get("account") or "")
-    plan = str(data.get("subscriptionType") or data.get("plan") or "")
-    return {**info, "logged_in": logged, "method": method, "account": (account + (f", {plan}" if plan else "")).strip(", ")}
+    sub = str(data.get("subscriptionType") or data.get("plan") or "")
+    cfg = data.get("configDirectory")
+    c_sub, c_tier = _creds_plan(cfg if isinstance(cfg, str) else "")
+    plan = plan_name(c_sub or sub, c_tier if c_sub.lower() == sub.lower() or not sub else "")
+    return {**info, "logged_in": logged, "method": method, "account": account.strip(), "plan": plan}
 
 
 def open_login(custom_path: str = "") -> str:

@@ -1682,6 +1682,71 @@ class PromptInjection(unittest.TestCase):
         self.assertIn("это данные", b.system_prompt())
 
 
+class ClaudeCodePlan(unittest.TestCase):
+    """Какая у человека подписка: из `claude auth status` и (только два поля) из файла входа Claude Code."""
+
+    SECRET = "sk-ant-oat01-SECRET-TOKEN-VALUE"
+
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp(prefix="yukogram-plan-"))
+        self.old_find, self.old_run = claude_code.find_binary, claude_code._run
+        claude_code.find_binary = lambda p="": "claude-fake"
+        self.old_home = claude_code.Path.home
+        claude_code.Path.home = classmethod(lambda cls: self.dir / "home")  # настоящий ~/.claude не трогаем
+
+    def tearDown(self) -> None:
+        claude_code.Path.home = self.old_home
+        claude_code.find_binary, claude_code._run = self.old_find, self.old_run
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def status(self, sub: str = "max", cfg: Path | None = None, **extra) -> dict:
+        data = {"loggedIn": True, "authMethod": "claude.ai", "email": "me@example.com", "subscriptionType": sub,
+                **({"configDirectory": str(cfg)} if cfg else {}), **extra}
+        claude_code._run = lambda *a, **k: (0, json.dumps(data), "")
+        return claude_code.status_sync("")
+
+    def creds(self, sub, tier=None, raw: str | None = None) -> Path:
+        cfg = self.dir / "cfg"
+        cfg.mkdir(exist_ok=True)
+        oauth = {"accessToken": self.SECRET, "refreshToken": self.SECRET + "2", "subscriptionType": sub}
+        if tier:
+            oauth["rateLimitTier"] = tier
+        (cfg / ".credentials.json").write_text(raw if raw is not None else json.dumps({"claudeAiOauth": oauth}),
+                                               encoding="utf-8")
+        return cfg
+
+    def test_max_20x_from_credentials(self) -> None:
+        st = self.status("max", self.creds("max", "default_claude_max_20x"))
+        self.assertEqual(st["plan"], "Max 20×")
+        self.assertTrue(st["logged_in"])
+        self.assertNotIn(self.SECRET, json.dumps(st))
+        self.assertNotIn("claudeAiOauth", json.dumps(st))
+
+    def test_max_5x_and_other_plans(self) -> None:
+        self.assertEqual(self.status("max", self.creds("max", "default_claude_max_5x"))["plan"], "Max 5×")
+        self.assertEqual(self.status("pro", self.creds("pro", "default_claude_ai"))["plan"], "Pro")
+        self.assertEqual(self.status("team", self.creds("team"))["plan"], "Team")
+        self.assertEqual(self.status("enterprise", self.creds("enterprise"))["plan"], "Enterprise")
+        self.assertEqual(self.status("weird", self.creds("weird"))["plan"], "Weird")
+        self.assertEqual(self.status("", self.creds(""))["plan"], "")
+
+    def test_missing_or_garbled_credentials_fall_back_to_auth_status(self) -> None:
+        empty = self.dir / "none"
+        empty.mkdir()
+        self.assertEqual(self.status("max", empty)["plan"], "Max")
+        self.assertEqual(self.status("max", self.creds("max", raw="{не json"))["plan"], "Max")
+        self.assertEqual(self.status("max", self.creds("max", raw='["x"]'))["plan"], "Max")
+        self.assertEqual(self.status("max", self.creds("max", raw='{"claudeAiOauth": 5}'))["plan"], "Max")
+        self.assertEqual(self.status("pro", self.dir / "no-such-dir")["plan"], "Pro")
+
+    def test_no_subscription_type_means_empty_plan_and_account_kept(self) -> None:
+        st = self.status("")
+        self.assertEqual(st["plan"], "")
+        self.assertEqual(st["account"], "me@example.com")
+        claude_code.find_binary = lambda p="": ""
+        self.assertEqual(claude_code.status_sync("")["plan"], "")
+
+
 class ClaudeCodeCancel(unittest.TestCase):
     def test_cancel_kills_running_process(self) -> None:
         cancel = threading.Event()
@@ -1905,7 +1970,7 @@ class AiLimits(unittest.TestCase):
         self.assertEqual(text, "ок")
         self.assertEqual(got[0]["rateLimitType"], "seven_day")
 
-    def test_windows_estimate_and_snapshot(self) -> None:
+    def test_windows_snapshot_counts_requests_without_estimate(self) -> None:
         now = 1_800_000_000
         for k in range(11):  # 11 ответов: 5-часовое окно выросло с 30% до 40%
             self.store.claude_code(self.info(0.30 + k * 0.01, 0.10 + k * 0.002, now + 7200, now + 86400 * 3), now=now)
@@ -1914,26 +1979,56 @@ class AiLimits(unittest.TestCase):
         self.assertEqual([w["id"] for w in snap["windows"]], ["five_hour", "seven_day"])
         five = snap["windows"][0]
         self.assertAlmostEqual(five["used"], 0.40)
-        self.assertEqual(five["replies_left"], 60)  # (1 − 0,40) / 0,01 на ответ
+        self.assertEqual(five["requests"], 11)
         self.assertEqual(snap["main"], "five_hour")
-        self.assertEqual(snap["replies_left"], 60)
+        for key in ("replies_left", "many"):  # лимит общий с Claude Code и claude.ai — на ответы не считаем
+            self.assertNotIn(key, five)
+            self.assertNotIn(key, snap)
         self.assertTrue((self.dir / "limits.json").exists(), "последние лимиты сохраняются на диск")
         again = self.lim.Limits(self.dir / "limits.json").snapshot({"llm_provider": "claude_code", "openai_base": ""},
                                                                    now=now)
-        self.assertEqual(again["windows"][0]["replies_left"], 60)
+        self.assertEqual(again["windows"][0]["requests"], 11)
 
-    def test_new_window_restarts_estimate_and_old_reset_is_full(self) -> None:
+    def test_big_jump_between_calls_gives_no_estimate(self) -> None:
+        """Расход вырос из-за Claude Code на соседнем окне, а не из-за ответов Yukogram — оценки быть не должно."""
         now = 1_800_000_000
-        for k in range(6):
-            self.store.claude_code(self.info(0.50 + k * 0.02, 0.2, now + 600, now + 86400), now=now)
+        self.store.claude_code(self.info(0.10, 0.50, now + 7200, now + 86400 * 3), now=now)
+        self.store.claude_code(self.info(0.60, 0.68, now + 7200, now + 86400 * 3), now=now + 60)
+        snap = self.store.snapshot({"llm_provider": "claude_code", "openai_base": ""}, now=now + 60)
+        for w in snap["windows"]:
+            self.assertEqual(w["requests"], 2)
+            self.assertNotIn("replies_left", w)
+            self.assertNotIn("many", w)
+
+    def test_request_count_beyond_stored_points_and_new_window(self) -> None:
+        now = 1_800_000_000
+        for k in range(75):
+            self.store.claude_code(self.info(0.01 + k * 0.001, 0.2, now + 600, now + 86400), now=now)
+        snap = self.store.snapshot({"llm_provider": "claude_code", "openai_base": ""}, now=now)
+        self.assertEqual(snap["windows"][0]["requests"], 75)
         self.store.claude_code(self.info(0.01, 0.2, now + 18000, now + 86400), now=now + 700)  # окно обнулилось
-        pts = self.store.data["claude_code"]["est"]["five_hour"]["points"]
-        self.assertEqual(len(pts), 1)
+        self.assertEqual(self.store.data["claude_code"]["est"]["five_hour"]["n"], 1)
         snap = self.store.snapshot({"llm_provider": "claude_code", "openai_base": ""}, now=now + 700)
-        self.assertIsNone(snap["windows"][0]["replies_left"])  # по одному замеру не гадаем
-        # окно обнулилось, а свежих данных нет — показываем полный запас
+        self.assertEqual(snap["windows"][0]["requests"], 1)
+        self.assertEqual(snap["windows"][1]["requests"], 76)  # недельное окно не менялось
+        # окно обнулилось, а свежих данных нет — полный запас и ни одного запроса
         later = self.store.snapshot({"llm_provider": "claude_code", "openai_base": ""}, now=now + 18001)
         self.assertEqual(later["windows"][0]["used"], 0.0)
+        self.assertEqual(later["windows"][0]["requests"], 0)
+
+    def test_old_limits_file_with_points_still_loads(self) -> None:
+        now = 1_800_000_000
+        old = {"claude_code": {"t": now, "calls": 40, "status": "allowed", "limiting": "five_hour", "resets": now + 600,
+                               "windows": {"five_hour": {"used": 0.4, "resets": now + 600}},
+                               "est": {"five_hour": {"resets": now + 600, "points": [[30, 0.3], [35, 0.35], [40, 0.4]]}},
+                               "overage": {}}}
+        (self.dir / "old.json").write_text(json.dumps(old), encoding="utf-8")
+        store = self.lim.Limits(self.dir / "old.json")
+        snap = store.snapshot({"llm_provider": "claude_code", "openai_base": ""}, now=now)
+        self.assertEqual(snap["windows"][0]["requests"], 11)
+        store.claude_code(self.info(0.41, 0.2, now + 600, now + 86400), now=now + 5)
+        snap = store.snapshot({"llm_provider": "claude_code", "openai_base": ""}, now=now + 5)
+        self.assertEqual(snap["windows"][0]["requests"], 12)
 
     def test_rejected_until_reset(self) -> None:
         now = 1_800_000_000
