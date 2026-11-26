@@ -426,7 +426,8 @@ def create_app(engine: Engine, port: int) -> Starlette:
         return await engine.chat_pins(cid(request))
 
     async def msg_download(request, body):
-        return await engine.msg_download(cid(request), body.get("mid"), body.get("sure") is True)
+        return await engine.msg_download(cid(request), body.get("mid"), body.get("sure") is True,
+                                         body.get("unchecked") is True)
 
     async def msg_download_cancel(request, body):
         return engine.msg_download_cancel(cid(request), body.get("mid"))

@@ -3021,6 +3021,7 @@ def _fwd_name(m) -> str:
 # ---- медиа ----
 
 WAVE_BARS = 48                # столбиков в волне голосового
+WAVE_RAW_MAX = 256            # байт волны читаем, не больше: у Telegram их 63 (100 отсчётов), а шлёт их отправитель
 STREAM_PART = 256 * 1024      # кусок для проигрывания: делит 1 МБ — запрос к Telegram не пересечёт его границу
 PHOTO_FULL_MAX = 10 * 2**20   # полное фото тяжелее — берём размер поменьше
 MEDIA_MSG_TTL = 600           # сек: столько помним сообщение, которое окно проигрывает кусками
@@ -3040,12 +3041,19 @@ _KIND_NAME = {"photo": "photo", "video": "video", "voice": "voice", "videonote":
 
 def wave_bars(raw: bytes | None, n: int = WAVE_BARS) -> list[int]:
     """Волна голосового от Telegram (5 бит на отсчёт, младшие биты первыми) -> n столбиков 0–31: максимум в корзине,
-    нормировка на общий максимум (voice.waveform — та же, что при отправке). Пусто или тишина -> []."""
+    нормировка на общий максимум (voice.waveform — та же, что при отправке). Пусто или тишина -> []. Читаются первые
+    WAVE_RAW_MAX байт и за один проход: msg_dict зовёт это на каждое сообщение, и огромная волна не повесит Yukogram."""
     if not raw:
         return []
     from .voice import waveform
-    big = int.from_bytes(bytes(raw), "little")
-    vals = [(big >> (5 * i)) & 31 for i in range(len(raw) * 8 // 5)]
+    vals, acc, bits = [], 0, 0
+    for b in bytes(raw[:WAVE_RAW_MAX]):
+        acc |= b << bits
+        bits += 8
+        while bits >= 5:
+            vals.append(acc & 31)
+            acc >>= 5
+            bits -= 5
     bars = waveform([float(v) for v in vals], n)
     return list(bars) if any(bars) else []
 

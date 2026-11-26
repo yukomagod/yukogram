@@ -112,6 +112,18 @@ class MediaFields(unittest.TestCase):
         self.assertEqual(len(tg.wave_bars(utils.encode_waveform(bytes(range(32)) * 3))), tg.WAVE_BARS)
         self.assertEqual(tg.wave_bars(utils.encode_waveform(bytes(100))), [])   # тишина — как без волны
         self.assertEqual((tg.wave_bars(b""), tg.wave_bars(None)), ([], []))
+        raw = bytes((i * 37 + 11) % 256 for i in range(63))                    # 100 отсчётов, как шлёт Telegram
+        big = int.from_bytes(raw, "little")
+        from yukogram.voice import waveform
+        self.assertEqual(tg.wave_bars(raw), list(waveform([float((big >> (5 * i)) & 31) for i in range(100)], 48)))
+
+    def test_huge_wave_is_read_fast(self):
+        # волну присылает отправитель: огромная не вешает Yukogram — читаются первые 256 байт, за один проход
+        huge = bytes(range(256)) * 256                                         # 64 КБ
+        start = time.perf_counter()
+        bars = tg.wave_bars(huge)
+        self.assertLess(time.perf_counter() - start, 0.05)
+        self.assertEqual((len(bars), bars), (tg.WAVE_BARS, tg.wave_bars(huge[:256])))
 
     def test_save_name(self):
         ts = int(NOW.timestamp())
@@ -458,10 +470,18 @@ class EngineMedia(T.EngineCase):
         # токен из своего адреса
         e = self.engine
         vid = self.mid("102", "voice")
+        bin_ = "application/octet-stream"
+        # списки кусков (HLS, DASH, плейлисты) — окно пошло бы за кусками к серверу отправителя: только «файл»
+        playlists = ("audio/x-mpegurl", "audio/mpegurl", "application/vnd.apple.mpegurl", "video/vnd.apple.mpegurl",
+                     "application/x-mpegurl", "application/dash+xml", "audio/x-scpls", "video/x-ms-asf",
+                     "video/x-unknown", "audio/x-unknown")
+        playable = ("audio/ogg", "audio/opus", "audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/aac", "audio/wav",
+                    "audio/x-wav", "audio/webm", "audio/flac", "video/mp4", "video/webm", "video/quicktime")
         for sent, served in (("text/html", "application/octet-stream"), ("image/svg+xml", "application/octet-stream"),
                              ("application/xhtml+xml", "application/octet-stream"), ("", "application/octet-stream"),
                              ("video/mp4\r\nSet-Cookie: x=1", "application/octet-stream"),
-                             ("VIDEO/MP4", "video/mp4"), ("audio/ogg; codecs=opus", "audio/ogg")):
+                             ("VIDEO/MP4", "video/mp4"), ("audio/ogg; codecs=opus", "audio/ogg"),
+                             *((t, bin_) for t in playlists), *((t, t) for t in playable)):
             async def info(cid, mid, fresh=False, mime=sent):
                 return {"kind": "video", "size": 10, "mime": mime, "name": "x.mp4", "doc": "1", "stream": True,
                         "ttl": False}
@@ -635,10 +655,24 @@ class EngineMedia(T.EngineCase):
             Path(path).write_bytes(b"half")
             progress(4, 8)
             raise RuntimeError(f"оборвалось: {path}")
-        locked = PermissionError(13, "Отказано в доступе", "voice_x.wav")       # перенести на место не дали
+
+        async def offline(cid, mid, path, progress=None):                     # связь пропала: это OSError, но не диск
+            Path(path).write_bytes(b"half")
+            raise ConnectionError("Cannot send requests while disconnected")
+
+        async def full(cid, mid, path, progress=None):                        # ошибка C: её текст — по-английски
+            Path(path).write_bytes(b"half")
+            raise OSError(28, "No space left on device")
+        locked = PermissionError(13, "Отказано в доступе", "voice_x.wav", 5)    # WinError 5: перенести на место не дали
         for patch, why, got in ((mock.patch.object(e.tg, "save_media", broken), "Не получилось скачать файл", 4),
+                                (mock.patch.object(e.tg, "save_media", offline),
+                                 "Не получилось скачать файл — нет связи с Telegram", None),
+                                (mock.patch.object(e.tg, "save_media", full),
+                                 "Не получилось сохранить файл: на диске не хватает места", None),
                                 (mock.patch.object(downloads, "finish", side_effect=locked),
-                                 "Не получилось сохранить файл: Отказано в доступе", None)):
+                                 "Не получилось сохранить файл: Отказано в доступе", None),
+                                (mock.patch.object(downloads, "finish", side_effect=OSError("не нашлось свободного имени")),
+                                 "Не получилось сохранить файл: не нашлось свободного имени", None)):
             self.seen.clear()
             with patch, self.assertLogs("yukogram", "INFO") as logs:
                 await e.msg_download("102", vid)
@@ -683,12 +717,92 @@ class EngineMedia(T.EngineCase):
         self.assertIn("Учебный файл демо-режима", Path(done["path"]).read_text(encoding="utf-8"))
         self.assertEqual(self.journal("info")[-1]["text"], "Сохранён файл, который антивирус счёл опасным — по твоему решению")
 
+    async def test_failed_check_asks_before_a_risky_file_is_saved(self):
+        # проверить антивирусом не вышло — рискованное не сохраняется молча: сначала вопрос, причина — по-русски
+        from telethon import errors
+        e = self.engine
+        scr = self.mid("102", "file")                                  # «фото_с_дачи.scr», ещё не проверен
+
+        async def wait_please(cid, mid):
+            raise tg.FloodWait(30)
+
+        async def cut(cid, mid):
+            raise ConnectionError("Cannot send requests while disconnected")
+
+        async def refused(cid, mid):
+            raise errors.RPCError(None, "FILE_ID_INVALID", 400)
+
+        def broken(*a):                                                 # разбор файла сломался на хитром архиве
+            raise ValueError("bad zip header")
+        with mock.patch.object(e.tg, "file_meta", wait_please):
+            r = await e.msg_download("102", scr)
+        self.assertEqual(r, {"unchecked": {"name": "фото_с_дачи.scr", "why": "Telegram просит подождать 30 сек"}})
+        for patch, why in ((mock.patch.object(e.tg, "file_meta", cut), "нет связи с Telegram"),
+                           (mock.patch.object(e.tg, "file_meta", refused), "Telegram не отдал файл"),
+                           (mock.patch.object(filecheck, "inspect", broken), "антивирус не смог разобрать файл")):
+            with patch, self.assertLogs("yukogram", "ERROR"):
+                r = await e.msg_download("102", scr)
+            self.assertEqual(r, {"unchecked": {"name": "фото_с_дачи.scr", "why": why}}, why)
+        self.assertEqual((e.tg.save_calls, e._downloads), ([], {}))     # задания нет
+        with mock.patch.object(e.tg, "file_meta", wait_please):        # «Всё равно скачать»
+            r = await e.msg_download("102", scr, unchecked=True)
+        self.assertEqual(r["name"], "фото_с_дачи.scr")
+        self.assertIn("path", await self.finished("102", scr))
+        # не проверенное — не «опасное»: строки «сохранён опасный файл» в журнале нет
+        self.assertEqual([j for j in self.journal("info") if j["text"].startswith("Сохранён файл")], [])
+
+    def test_why_the_check_failed_is_said_in_russian(self):
+        why = self.engine._dl_why
+        self.assertEqual(why(UserError("Telegram не показал сообщение: The channel specified is private (caused by "
+                                       "GetMessagesRequest)")), "Telegram не показал сообщение")   # ответ Telegram — мимо
+        self.assertEqual(why(UserError("Telegram не подключён.")), "Telegram не подключён")
+        self.assertEqual(why(UserError("ИИ сейчас занят: подожди минуту")), "ИИ сейчас занят: подожди минуту")
+        self.assertEqual(why(tg.FloodWait(7)), "Telegram просит подождать 7 сек")
+
+    async def test_unchecked_yes_does_not_cover_a_file_found_dangerous_later(self):
+        # согласился скачать непроверенное, а проверка на этот раз вышла и нашла опасное — вопрос уже про вирус
+        e = self.engine
+        scr = self.mid("102", "file")
+
+        async def wait_please(cid, mid):
+            raise tg.FloodWait(30)
+        with mock.patch.object(e.tg, "file_meta", wait_please):
+            self.assertIn("unchecked", await e.msg_download("102", scr))
+        r = await e.msg_download("102", scr, unchecked=True)            # Telegram больше не просит ждать
+        self.assertEqual((set(r), r["danger"]["name"]), ({"danger"}, "фото_с_дачи.scr"))
+        self.assertEqual(e.tg.save_calls, [])
+        await e.msg_download("102", scr, sure=True)                     # «опасное — всё равно» покрывает и проверку
+        self.assertIn("path", await self.finished("102", scr))
+
+    async def test_questions_show_the_name_as_on_disk(self):
+        # U+202E перед «gpj.scr»: окно показало бы имя как «фото_с_дачиrcs.jpg» — в вопросе имя без знаков
+        # направления текста, как на диске
+        e = self.engine
+        raw = "фото_с_дачи\u202egpj.scr"
+
+        def file(doc):
+            return e.tg._own_msg("101", "file", "", file={"name": raw, "size": 10, "mime": "application/x-msdownload",
+                                                          "doc": doc})["id"]
+        bad, odd = file("d-rlo"), file("d-rlo2")
+        e.fchecks.put(e._fc_key("101", bad), {"key": e._fc_key("101", bad), "t": int(time.time()), "status": "danger",
+                                               "title": "Похоже на вирус"}, "d-rlo")
+        self.assertEqual(await e.msg_download("101", bad),
+                         {"danger": {"title": "Похоже на вирус", "name": "фото_с_дачиgpj.scr"}})
+
+        async def wait_please(cid, mid):
+            raise tg.FloodWait(5)
+        with mock.patch.object(e.tg, "file_meta", wait_please):
+            self.assertEqual((await e.msg_download("101", odd))["unchecked"]["name"], "фото_с_дачиgpj.scr")
+
     async def test_disguised_media_is_checked_first_and_saved_as_media(self):
         # «Фото.jpg.scr», присланное картинкой: рискованное имя — сначала проверка; на диск — только как картинка
         e = self.engine
         pid = e.tg._own_msg("101", "photo", "", file={"name": "Фото.jpg.scr", "size": 10, "mime": "image/png",
                                                        "doc": "d-scr"})["id"]
-        r = await e.msg_download("101", pid)
+        # байтов картинки для проверки у демо нет — проверить не вышло: сначала вопрос, а не молча
+        self.assertEqual(await e.msg_download("101", pid),
+                         {"unchecked": {"name": "Фото.jpg.scr", "why": "в этом сообщении нет файла"}})
+        r = await e.msg_download("101", pid, unchecked=True)                     # «Всё равно скачать»
         self.assertEqual(r["name"], "Фото.jpg.png")                              # программа не спрячется за .jpg
         done = await self.finished("101", pid)
         self.assertEqual(Path(done["path"]), e.downloads_dir() / "Фото.jpg.png")
@@ -970,3 +1084,23 @@ class MediaRoutes(T.EngineCase):
         self.assertEqual((st, r["error"]), (400, "Служебный чат Telegram Yukogram не открывает: туда приходят коды входа"))
         st, r = await post("/api/chats/102/msgs/download", {"mid": "все"})
         self.assertEqual((st, r["error"]), (400, "Не понял, какое сообщение"))
+
+    async def test_download_route_asks_when_the_check_fails(self):
+        e = self.engine
+        js = {"content-type": "application/json"}
+        scr = self.mid("102", "file")                                       # «фото_с_дачи.scr»
+
+        async def post(b):
+            st, _, body = await self.call("POST", "/api/chats/102/msgs/download", js, json.dumps(b).encode())
+            return st, json.loads(body)
+
+        async def wait_please(cid, mid):
+            raise tg.FloodWait(30)
+        with mock.patch.object(e.tg, "file_meta", wait_please):
+            self.assertEqual(await post({"mid": scr}), (200, {"unchecked": {
+                "name": "фото_с_дачи.scr", "why": "Telegram просит подождать 30 сек"}}))
+            self.assertIn("unchecked", (await post({"mid": scr, "unchecked": "да"}))[1])   # только true
+            st, r = await post({"mid": scr, "unchecked": True})            # «Всё равно скачать»
+        self.assertEqual((st, r["job"]), (200, f"102:{scr}"))
+        self.assertTrue(await T.until(lambda: not e._downloads))
+        self.assertTrue((e.downloads_dir() / r["name"]).exists())

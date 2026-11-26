@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime as dt
+import errno
 import hashlib
 import heapq
 import logging
@@ -4692,10 +4693,17 @@ class Engine:
     # ---- медиа: проигрывание, просмотр, скачивание
 
     STREAM_SLOTS = 4  # проигрывание кусками: ответов окну сразу (у окна 6 соединений, одно занято событиями)
-    AUTOPLAY_SLOTS = 2  # гифки и видеостикеры, что играют сами: свой пул — щелчок по ▶ не ждёт их
+    # гифки и видеостикеры, что играют сами: свой пул — щелчок по ▶ не ждёт их. Окно и само берёт их не больше двух
+    # сразу (целиком, в память) — пул остаётся сторожем
+    AUTOPLAY_SLOTS = 2
     DOWNLOAD_SLOTS = 2  # скачиваний на диск сразу, остальные ждут
     DL_EVERY = 0.25  # сек: ход скачивания — в окно не чаще
     DL_SPARE = 2**20  # запас на диске сверх самого файла
+    # что окно играет само — только контейнеры звука и видео. Остальное (списки кусков HLS и DASH, плейлисты) —
+    # «просто файл»: по такому списку окно пошло бы за кусками к серверу отправителя
+    PLAY_TYPES = frozenset({"audio/ogg", "audio/opus", "audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/aac",
+                            "audio/wav", "audio/x-wav", "audio/webm", "audio/flac",
+                            "video/mp4", "video/webm", "video/quicktime"})
 
     def downloads_dir(self) -> Path:
         """Папка загрузок: «Загрузки\\Yukogram», в демо — downloads в данных демо. Создаёт её тот, кто в неё пишет."""
@@ -4716,17 +4724,19 @@ class Engine:
             return {"size": int(info["size"]), "mime": self._play_mime(info["mime"])}
         return None
 
-    @staticmethod
-    def _play_mime(mime) -> str:
-        """Тип для ответа окну — только audio/… и video/… (без параметров), иначе application/octet-stream. Тип прислал
-        отправитель: text/html или svg на адресе Yukogram стали бы страницей, которая читает токен из своего адреса."""
+    @classmethod
+    def _play_mime(cls, mime) -> str:
+        """Тип для ответа окну — только из PLAY_TYPES (без параметров), иначе application/octet-stream. Тип прислал
+        отправитель: text/html или svg на адресе Yukogram стали бы страницей, которая читает токен из своего адреса, а
+        список кусков (HLS) повёл бы окно к его серверу."""
         base = str(mime or "").split(";", 1)[0].strip().lower()
-        return base if re.fullmatch(r"(?:audio|video)/[a-z0-9][a-z0-9.+-]*", base) else "application/octet-stream"
+        return base if base in cls.PLAY_TYPES else "application/octet-stream"
 
     async def stream_body(self, cid, mid, start: int, end: int):
-        """Байты [start, end] вложения — ответ окну кусками. Слот (STREAM_SLOTS) держится, пока идёт ответ; окно ушло
-        (генератор закрыли) — слот свободен, а куски Telegram отпускаются сразу (aclosing), не сборщиком мусора.
-        Telegram оборвал посреди — строка в лог, ответ просто кончается."""
+        """Байты [start, end] вложения — ответ окну кусками. Слот держится, пока идёт ответ: у гифки и видеостикера —
+        из AUTOPLAY_SLOTS, у остального — из STREAM_SLOTS. Окно ушло (генератор закрыли) — слот свободен, а куски
+        Telegram отпускаются сразу (aclosing), не сборщиком мусора. Telegram оборвал посреди — строка в лог, ответ
+        просто кончается."""
         try:  # что играет само (гифка, видеостикер) — свой пул; всё, что запустил человек, — основной
             info = await self.tg.media_info(str(cid), int(mid))
         except Exception:
@@ -4740,11 +4750,13 @@ class Engine:
             except Exception as e:  # CancelledError и GeneratorExit — не Exception: их не глотаем
                 log.info("Проигрывание оборвалось: %s", type(e).__name__)
 
-    async def msg_download(self, cid, mid, sure=False) -> dict:
+    async def msg_download(self, cid, mid, sure=False, unchecked=False) -> dict:
         """«Скачать»: вложение — в папку загрузок фоновым заданием, ход и итог — событие download. Одно сообщение —
         одно задание (второй щелчок — то же задание, с "running"). Опасное по антивирусу без sure — сначала вопрос:
         {"danger": {"title", "name"}}, задания нет; решает имя на диске, а не вид вложения (downloads.disk_name).
-        Удалённое фото, сохранённое своей копией, — из неё."""
+        Рискованное, которое проверить не вышло, без unchecked (или sure) — тоже вопрос: {"unchecked": {"name", "why"}}.
+        unchecked согласен только на непроверенное: найдёт проверка опасное — вопрос про опасное. Имя в вопросе — как
+        на диске (без знаков направления текста). Удалённое фото, сохранённое своей копией, — из неё."""
         from .tg import SAVE_KINDS, save_name
         cid = str(cid)
         self._closed(cid)
@@ -4776,10 +4788,13 @@ class Engine:
             if info["ttl"]:
                 raise UserError("Исчезающие фото и видео сохранить нельзя")
             # у любого вида: имя даёт отправитель — и «фото» бывает «Фото.jpg.scr»
-            verdict = await self._dl_verdict(cid, mid, info)
+            verdict, why = await self._dl_verdict(cid, mid, info)
             danger = (verdict or {}).get("status") == "danger"
+            shown = downloads.safe_name(raw)  # в вопросе — без U+202E: «…gpj.scr» с ним притворился бы «…rcs.jpg»
             if danger and not sure:
-                return {"danger": {"title": verdict.get("title") or "", "name": info["name"]}}
+                return {"danger": {"title": verdict.get("title") or "", "name": shown}}
+            if why and not (sure or unchecked):  # проверить не вышло — рискованное не молча
+                return {"unchecked": {"name": shown, "why": why}}
         folder = self.downloads_dir()
         try:
             folder.mkdir(parents=True, exist_ok=True)
@@ -4806,19 +4821,41 @@ class Engine:
     def _dl_running(job: dict) -> dict:
         return {"job": f"{job['cid']}:{job['mid']}", "name": job["name"], "total": job["total"], "running": True}
 
-    async def _dl_verdict(self, cid: str, mid: int, info: dict) -> dict | None:
+    async def _dl_verdict(self, cid: str, mid: int, info: dict) -> tuple[dict | None, str]:
         """Вердикт антивируса перед скачиванием любого вложения: уже известный (по сообщению или по тому же документу);
         ещё не проверенное с «рискованным» именем (программа, сценарий, установщик, ярлык, архив…) — как прислали или
-        без запретных знаков — сначала та же проверка, что по щелчку на карточку. Проверить не вышло — без вердикта."""
+        без запретных знаков — сначала та же проверка, что по щелчку на карточку. (вердикт, почему проверить не вышло):
+        вторая часть — не пустая, только когда рискованное проверить не вышло."""
         r = self.fchecks.get(self._fc_key(cid, mid)) or self.fchecks.by_doc(info["doc"])
         risky = filecheck.RISKY_CATEGORIES | {"archive", "other-risky"}
         names = (info["name"], downloads.safe_name(info["name"]))  # у файла и музыки второе — и есть имя на диске
         if r is None and any(filecheck.category_of(filecheck.ext_of(n), "") in risky for n in names):
             try:
                 r = await self.file_check(cid, mid)
-            except UserError:
-                r = None
-        return r
+            except UserError as e:  # FloodWait — тоже UserError
+                return None, self._dl_why(e)
+        return r, ""
+
+    @staticmethod
+    def _dl_why(e: UserError) -> str:
+        """Почему проверка не вышла — по-русски, для вопроса «Проверить файл антивирусом не вышло: … Всё равно
+        скачать?». Сломалась сама проверка (_file_check: «Не получилось проверить файл: <текст Python>») — по виду
+        ошибки под ней; ответ Telegram по-английски после «: » — отрезается."""
+        if isinstance(e, FloodWait):
+            return f"Telegram просит подождать {e.seconds} сек"
+        text = str(e)
+        if text.startswith("Не получилось проверить файл:"):
+            inner = e.__context__
+            if isinstance(inner, (ConnectionError, TimeoutError)):
+                return "нет связи с Telegram"
+            if type(inner).__module__.startswith("telethon"):
+                return "Telegram не отдал файл"
+            return "антивирус не смог разобрать файл"
+        head, _, tail = text.partition(": ")  # «Telegram не показал сообщение: <ответ Telegram>»
+        if tail and not re.search(r"[а-яё]", tail, re.I):
+            text = head
+        text = text.strip().rstrip(".")  # посреди фразы — со строчной («ИИ» и «Telegram» — как есть)
+        return text[:1].lower() + text[1:] if re.match(r"[А-ЯЁ](?:[а-яё]|\s)", text) else text
 
     async def _download_run(self, job: dict, data: bytes | None) -> Path:
         """Задание скачивания: ждёт слот (DOWNLOAD_SLOTS), пишет в «имя.<задание>.part» в той же папке, потом переносит
@@ -4886,8 +4923,10 @@ class Engine:
             extra = {"error": f"Telegram просит подождать {err.seconds} сек — попробуй позже"}
         elif isinstance(err, UserError):
             extra = {"error": str(err)}
+        elif isinstance(err, (ConnectionError, TimeoutError)):  # обрыв связи — тоже OSError, но диск ни при чём
+            extra = {"error": "Не получилось скачать файл — нет связи с Telegram"}
         elif isinstance(err, OSError):
-            extra = {"error": f"Не получилось сохранить файл: {err.strerror or err}"}
+            extra = {"error": f"Не получилось сохранить файл: {self._dl_disk_why(err)}"}
         else:
             extra = {"error": "Не получилось скачать файл"}
         ok = "path" in extra
@@ -4896,6 +4935,17 @@ class Engine:
         self.bus.emit("download", chat_id=cid, id=mid, got=got, total=job["total"], done=True, name=name, **extra)
         why = {} if ok else {"error": type(err).__name__ if err else "CancelledError", "stage": job["stage"]}
         self._event("download", cid, kind=job["kind"], size=job["total"], ok=ok, **why)
+
+    @staticmethod
+    def _dl_disk_why(err: OSError) -> str:
+        """Почему не записалось на диск — по-русски. Текст Windows (WinError) — на языке системы; у ошибок C (errno,
+        например open) он английский — по коду; свой текст без кода (downloads.finish) — как есть."""
+        if getattr(err, "winerror", None) and err.strerror:
+            return err.strerror
+        if err.errno is None and str(err):
+            return str(err)
+        return {errno.ENOSPC: "на диске не хватает места", errno.EACCES: "нет доступа к папке загрузок",
+                errno.EPERM: "нет доступа к папке загрузок"}.get(err.errno, "ошибка записи на диск")
 
     def msg_download_cancel(self, cid, mid) -> dict:
         """Отменить скачивание; недокачанное стирается. Файл уже переносится на место — поздно: {"ok": False}."""
