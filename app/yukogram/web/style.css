@@ -1900,6 +1900,8 @@ span.vw-dl { color: #fff; display: inline-flex; align-items: center; gap: 6px; f
 
 /* поле ввода: подсказка про Enter прячется первой, поле не уже ~200 px, кнопки не наезжают */
 .composer { container-type: inline-size; container-name: cmp; }
+/* контейнер делает поле ввода своим слоем: пока внутри открыта панель, поднимаем его над кнопкой «вниз», плашкой дня и панелью «Собеседник» */
+.composer:has(.epanel, .recbar) { z-index: 6; }
 .composer-main textarea { min-width: 200px; }
 .composer-row .argue-chip, .composer-row .btn { flex: none; }
 @container cmp (max-width: 900px) { .kbd-hint { display: none; } }

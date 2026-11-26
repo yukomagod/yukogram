@@ -7097,7 +7097,7 @@ const ACT = {
     if (await doSuggest({ tone: a.dataset.tone, ...(hint ? { hint } : {}) })) { ta.value = ''; autoGrow(ta); }
   },
   'person-toggle': () => setPersonOpen(!personShown()),
-  'person-close': () => { setPersonOpen(false); $('#pbtn')?.focus(); },
+  'person-close': () => { setPersonOpen(false); const b = $('#pbtn'); (b && b.offsetParent !== null ? b : $('#chead-top [data-act="chat-menu"]'))?.focus(); },
   'person-retry': () => loadPerson(S.cur, true),
   'person-save': async () => {
     const P = S.person, key = S.cur;
