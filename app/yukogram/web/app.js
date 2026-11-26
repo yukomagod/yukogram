@@ -285,7 +285,9 @@ function onEvent(ev) {
       S.style = ev.summary;
       S.people = null;
       if (S.page === 'style') renderStyle();
-      if (S.page === 'chats' && S.person && S.person.key === S.cur) loadPerson(S.cur, false);
+      if (S.page === 'chats' && S.person && S.person.key === S.cur) loadPerson(S.cur, S.person.later ?? false);
+      if (S.page === 'stats') loadStats();
+      if (S.page === 'sandbox') { readSandboxForm(); renderSandbox(); }
       break;
     case 'learn':
       if (S.state) S.state.learning = ev.learning;
@@ -459,7 +461,8 @@ function statusPills() {
         : cc.found ? ['ok', 'Claude по подписке'] : ['', 'Проверяю Claude…'])
       : st.ai.ready ? ['ok', 'ИИ готов'] : ['', 'Нет ключа ИИ'];
   aiPill.push('#settings/ai');
-  const stylePill = st.style.loading ? ['quiet', 'Стиль загружается…', '#style']
+  const stylePill = st.style.error ? ['err', 'Стиль не прочитался — перезапусти Yukogram', '#journal']
+    : st.style.loading ? ['quiet', 'Стиль загружается…', '#style']
     : st.style.messages ? ['ok', `Стиль: ${fmtNum(st.style.messages)} ${plural(st.style.messages, 'сообщение', 'сообщения', 'сообщений')}`, '#style']
     : ['', 'Стиль не загружен', '#style'];
   const L = st.limits, LM = limitsMain(L);
@@ -1968,8 +1971,8 @@ function setupHtml() {
   const st = S.state;
   const steps = [
     { done: st.ai.ready, title: 'Claude', text: 'Ответы пишет Claude — по твоей подписке (через Claude Code) или по ключу API.', btn: 'Подключить', href: '#settings/ai' },
-    { done: st.tg.state === 'ready' || tgWaiting(), title: 'Telegram', text: 'Войди в свой аккаунт — Yukogram подключится как ещё одно устройство.', btn: 'Подключить', href: '#settings/telegram' },
-    { done: st.style.messages > 0 || !!st.style.loading, title: 'Твой стиль', text: 'Дай Yukogram почитать твои переписки, чтобы он писал как ты.', btn: 'Выучить стиль', href: '#style' },
+    { done: ['ready', 'connecting'].includes(st.tg.state) || (tgWaiting() && S.chatsStale && S.chats.length > 0), title: 'Telegram', text: 'Войди в свой аккаунт — Yukogram подключится как ещё одно устройство.', btn: 'Подключить', href: '#settings/telegram' },
+    { done: st.style.messages > 0 || !!st.style.loading || !!st.style.error, title: 'Твой стиль', text: 'Дай Yukogram почитать твои переписки, чтобы он писал как ты.', btn: 'Выучить стиль', href: '#style' },
   ];
   if (steps.every((s) => s.done)) {
     return `<div class="empty-chat"><div>${LOGO}<p>Выбери чат слева.</p><p>В каждом чате можно включить подсказки или авто-ответы,<br>а варианты попросить в любой момент.</p></div></div>`;
@@ -5275,6 +5278,7 @@ async function loadPerson(key, fetch) {
   try {
     const d = await api(`/api/people/${enc(key)}?fetch=${fetch ? 1 : 0}`);
     if (S.cur !== key) return;
+    if (d.loading) { S.person = { key, loading: true, later: !!fetch }; renderPerson(); return; } // обновится по событию style
     const draft = S.person && S.person.key === key ? S.person.draft : undefined;
     S.person = { key, data: d, fetched: !!fetch || d.origin !== 'none', draft };
   } catch (e) {
@@ -5328,7 +5332,7 @@ function renderPerson() {
   const c = S.view.chat, P = S.person;
   const head = `<div class="person-head">${avatar(c.name, c.id)}<div class="ph-name"><b>${esc(c.name)}</b><span>${c.kind === 'group' ? 'группа' : 'личная переписка'} · <span class="pid" title="ID в Telegram">ID ${esc(c.id)}</span></span></div>
     <button class="btn small iconbtn" data-act="person-close" aria-label="Закрыть панель «Собеседник»">${ICON.close}</button></div>`;
-  if (!P || P.key !== S.cur || P.loading) { el.innerHTML = head + '<div class="person-body"><p class="hint"><span class="spin"></span> Смотрю переписку…</p></div>'; return; }
+  if (!P || P.key !== S.cur || P.loading) { el.innerHTML = head + `<div class="person-body"><p class="hint"><span class="spin"></span> ${P && P.later !== undefined ? 'Стиль загружается…' : 'Смотрю переписку…'}</p></div>`; return; }
   if (P.error) { el.innerHTML = head + `<div class="person-body"><p class="err">${esc(P.error)}</p><div class="actions"><button class="btn small" data-act="person-retry">Ещё раз</button></div></div>`; return; }
   const d = P.data;
   const off = !S.state.settings.consider_person;
@@ -5487,6 +5491,12 @@ async function renderStylePage() {
 function renderStyle() {
   const s = S.style;
   if (!s) return;
+  if (s.loading || s.error) { // стиль ещё читается с диска или не прочитался — никаких «выучи стиль» и «нет переписок»
+    $('#main').innerHTML = `<div class="page"><div class="page-in"><h1 class="ptitle">Мой стиль</h1>
+      ${s.error ? `<p class="err">${esc(s.error)}</p>${transferHtml()}` : '<p class="psub"><span class="spin"></span> Стиль загружается…</p>'}
+    </div></div>`;
+    return;
+  }
   const st = s.stats || {};
   const focusId = document.activeElement?.id;
   const top = scrollBefore('style');
@@ -5925,9 +5935,15 @@ function renderStats() {
 }
 
 async function loadStats() {
-  try { S.stats = (await api('/api/stats')).chats; } catch (e) { toast(e.message, 'err'); S.stats = []; }
+  let wait = '';
+  try {
+    const r = await api('/api/stats');
+    S.stats = r.chats;
+    wait = r.error ? esc(r.error) : r.loading ? '<span class="spin"></span> Стиль загружается…' : '';
+  } catch (e) { toast(e.message, 'err'); S.stats = []; }
   const el = $('#st-list');
   if (!el) return;
+  if (wait) { el.innerHTML = `<div class="empty-list">${wait}</div>`; return; }
   if (!S.stats.length) { el.innerHTML = '<div class="empty-list">Пока нечего считать — выучи стиль по перепискам (раздел «Мой стиль»).</div>'; return; }
   const max = S.stats[0].total || 1;
   el.innerHTML = S.stats.map((c) => `<button class="st-item ${S.statSel === c.id ? 'on' : ''}" data-act="stat-pick" data-id="${esc(c.id)}">

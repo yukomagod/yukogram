@@ -15,7 +15,7 @@ from unittest import mock
 
 import test_safety as T  # noqa: F401 — пути к app/ и временная папка данных, до импорта yukogram
 
-from yukogram import demo, llm, secure, server, snapshot, tg  # noqa: E402
+from yukogram import __version__, config, demo, engine, llm, secure, server, snapshot, tg  # noqa: E402
 from yukogram.config import UserError  # noqa: E402
 
 SNAP = T.DATA / snapshot.FILE
@@ -154,6 +154,31 @@ class SnapshotFile(unittest.TestCase):
         s.flush()
         self.assertTrue(SNAP.is_file())
         self.assertIsNone(s._timer)
+
+    def test_late_unlink_keeps_newer_snapshot(self) -> None:
+        s = self.snap()
+        s.set_chats([chat(1)], me="1")
+        s.flush()
+        s.clear()
+        s.flush()  # дожидается стирания
+        self.assertFalse(SNAP.exists())
+        s.set_chats([chat(2)], me="2")
+        s.flush()
+        s._drop_file(s._gen)  # запоздалое стирание после того же clear() новый снимок (другой аккаунт) не трогает
+        self.assertEqual(snapshot.Snapshot(SNAP).me, "2")
+
+    def test_forget_and_keep_recent(self) -> None:
+        s = self.snap()
+        for cid in ("101", "102", "-1001"):
+            s.remember(cid, [msg(1)])
+        s.forget("101")
+        self.assertIsNone(s.history("101"))
+        s.keep_recent(lambda cid: cid != "102")
+        self.assertEqual((s.history("102"), bool(s.history("-1001"))), (None, True))
+        s.set_chats([chat(-1001)])
+        s.note("-1001", msg(2, "без сохранения"), keep=False)  # строка в списке — да, переписка — нет
+        self.assertIsNone(s.history("-1001"))
+        self.assertEqual(s.chat("-1001")["last"], "без сохранения")
 
     def test_new_message_updates_list_and_history(self) -> None:
         s = self.snap()
@@ -338,8 +363,9 @@ class StaleChats(T.EngineCase):
         e.snap.flush()
         self.assertTrue(SNAP.is_file())
         e._on_tg_status({"state": "need_phone", "error": tg.AUTH_DEAD, "me": None, "phone": ""})
+        self.assertEqual(e.snap.chats(), [], "в памяти — сразу")
+        await asyncio.to_thread(e.snap.flush)  # файл стирается в фоне; запись (и выход) дожидаются стирания
         self.assertFalse(SNAP.exists(), "вход больше не действует — снимка нет и на диске")
-        self.assertEqual(e.snap.chats(), [])
 
     async def test_routes_while_connecting(self) -> None:
         e = self.engine
@@ -363,14 +389,17 @@ class StaleChats(T.EngineCase):
         self.assertEqual((st, heads.get("cache-control")), (404, "private, max-age=3600"))
 
 
-async def call(app, method: str, path: str, token: str = ""):
+async def call(app, method: str, path: str, token: str = "", data: dict | None = None):
     path, _, query = path.partition("?")
     heads = {"host": "127.0.0.1:8796", "x-token": token}
+    if data is not None:
+        heads["content-type"] = "application/json"
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
              "path": path, "raw_path": path.encode(), "query_string": query.encode(), "root_path": "",
              "headers": [(k.encode(), v.encode()) for k, v in heads.items()],
              "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 8796)}
-    inbox = [{"type": "http.request", "body": b"", "more_body": False}]
+    inbox = [{"type": "http.request", "body": json.dumps(data or {}).encode() if data is not None else b"",
+              "more_body": False}]
 
     async def receive():
         return inbox.pop(0) if inbox else {"type": "http.disconnect"}
@@ -473,24 +502,257 @@ class StyleLater(T.EngineCase):
             await e.stop()
 
     async def test_replies_wait_for_style(self) -> None:
+        import threading
         e = T.Engine(demo=True, defer_style=True)
         llm.FAKE = self.fake
+        gate = threading.Event()
+        real = e._read_style
+
+        def slow() -> None:  # стиль читается долго
+            gate.wait(30)
+            real()
+        e._read_style = slow
+        loader = None
         try:
             await e.tg.start()
-            job = asyncio.create_task(e.suggest(self.CHAT))
-            await asyncio.sleep(0.2)
-            self.assertFalse(job.done())
-            self.assertEqual(self.fake.calls, 0, "ИИ не спрашивают без стиля")
-            await e._load_style()
-            await asyncio.wait_for(job, 5)
+            with self.assertRaises(UserError) as cm:  # кнопка в окне: отказ сразу, запрос окна не висит
+                await e.suggest(self.CHAT)
+            self.assertEqual(str(cm.exception), engine.STYLE_LOADING)
+            loader = asyncio.create_task(e._load_style())
+            job = asyncio.create_task(e._generate(self.CHAT, for_auto=True))  # авто-ответ в фоне — ждёт стиль
+            self.assertFalse(await T.until(lambda: self.fake.calls > 0 or job.done(), timeout=2),
+                             "пока стиль читается, ИИ не спрашивают")
+            gate.set()
+            await asyncio.wait_for(loader, 15)
+            self.assertTrue(await asyncio.wait_for(job, 10))
             self.assertEqual(self.fake.calls, 1)
         finally:
+            gate.set()
+            if loader is not None:
+                await asyncio.wait_for(loader, 15)
             await e.stop()
 
     async def test_loaded_engine_does_not_wait(self) -> None:
         self.assertTrue(self.engine.style.loaded)
         await asyncio.wait_for(self.engine.style_ready(), 0.5)
         self.assertFalse(self.engine.state()["style"]["loading"])
+
+
+class StyleFails(T.EngineCase):
+    """Стиль не прочитался в фоне: громко, и всё, что без него натворило бы бед, отказывает."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.e = T.Engine(demo=True, defer_style=True)
+        llm.FAKE = self.fake
+        await self.e.tg.start()
+
+        def boom() -> None:
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")  # испорченный profile.md
+        self.e._read_style = boom
+
+    async def asyncTearDown(self) -> None:
+        await self.e.stop()
+        await super().asyncTearDown()
+
+    @staticmethod
+    def style_files() -> list:
+        root = T.DATA / "style"
+        return sorted((str(f.relative_to(root)), f.stat().st_mtime_ns, f.stat().st_size)
+                      for f in root.rglob("*") if f.is_file())
+
+    async def test_failed_read_is_loud_and_stops_style_work(self) -> None:
+        e = self.e
+        before = self.style_files()
+        self.assertTrue(before, "в демо выученный стиль на диске есть")
+        q = e.bus.subscribe()
+        with self.assertLogs("yukogram", "ERROR"):
+            await e._load_style()
+        st = e.state()["style"]
+        self.assertEqual((st["loading"], st["error"], st["messages"]), (False, engine.STYLE_FAILED, 0))
+        self.assertFalse(e.style.loaded, "пустой стиль за прочитанный не выдаём")
+        self.assertTrue(any(x["kind"] == "error" and "Стиль не прочитался" in x["text"] for x in e.journal.recent))
+        events = []
+        while not q.empty():
+            events.append(q.get_nowait())
+        self.assertIn("Yukogram: стиль не прочитался", [x.get("title") for x in events if x["type"] == "notify"])
+        self.assertIn({"error": engine.STYLE_FAILED}, [x.get("summary") for x in events if x["type"] == "style"])
+        with self.assertRaises(UserError) as cm:  # кнопка «Предложить ответ»
+            await e.suggest(self.CHAT)
+        self.assertEqual(str(cm.exception), engine.STYLE_FAILED)
+        with self.assertRaises(UserError):  # авто-ответ в фоне
+            await e._generate(self.CHAT, for_auto=True)
+        self.assertEqual(self.fake.calls, 0, "ИИ без стиля не спрашивают")
+        with self.assertRaises(UserError):
+            e.learn_start([self.CHAT], 0)
+        e.learning = {"running": True, "done": 0, "total": 1, "current": "", "added": 0, "error": "", "fetched": 0}
+        await e._learn([self.CHAT], None)  # фоновая часть обучения проверяет сама
+        self.assertEqual((e.learning["running"], e.learning["error"]), (False, engine.STYLE_FAILED))
+        for job in (e.style_profile_save("пишет коротко"), e._style_op(e.style.set_profile, "x"), e.export_chats(),
+                    e.person_summary(self.CHAT), e.sandbox({"lines": "привет"}), e.style_owner("x")):
+            with self.assertRaises(UserError):
+                await job
+        self.assertEqual(e.style_summary(), {"error": engine.STYLE_FAILED})
+        a = server.create_app(e, 8796)
+        token = re.search(r'DV_TOKEN = "([^"]+)"', (await call(a, "GET", "/"))[2].decode("utf-8")).group(1)
+        st, _, body = await call(a, "GET", "/api/backup?full=0", token)
+        self.assertEqual((st, json.loads(body)["error"]), (409, engine.STYLE_FAILED), "копия стиля — нет")
+        st, _, body = await call(a, "GET", "/api/style", token)
+        self.assertEqual((st, json.loads(body)), (200, {"error": engine.STYLE_FAILED}))
+        self.assertEqual(self.style_files(), before, "в style/ ничего не записано и не переписано")
+
+    async def test_daily_backups_skip_a_failed_style(self) -> None:
+        with self.assertLogs("yukogram", "ERROR"):
+            await self.e._load_style()
+        made, learned = [], []
+
+        class Stop(Exception):
+            pass
+        real_sleep = asyncio.sleep
+
+        async def quick(sec, *a, **kw):
+            if sec == engine.DAILY_BACKUP_EVERY:
+                raise Stop
+            await real_sleep(0)
+
+        async def auto_learn() -> None:
+            learned.append(1)
+        for eng, want in ((self.e, 0), (self.engine, 1)):  # прочитанный стиль — копия делается (тест не пустой)
+            eng._auto_learn = auto_learn
+            with mock.patch.object(engine.asyncio, "sleep", quick), \
+                    mock.patch.object(engine.backup, "daily_backup", lambda *a, **k: made.append(a) or []):
+                with self.assertRaises(Stop):
+                    await eng._daily_backups()
+            self.assertEqual((len(made), len(learned)), (want, want))
+
+    async def test_restore_from_file_fixes_a_failed_style(self) -> None:
+        from yukogram import backup
+        blob, _ = backup.make_backup(T.DATA, False, settings=self.engine.settings.data)
+        with self.assertLogs("yukogram", "ERROR"):
+            await self.e._load_style()
+        res = await self.e.restore(blob)  # загрузить стиль из файла — это и есть починка, её не запрещаем
+        self.assertEqual((self.e._style_error, self.e.style.loaded), ("", True))
+        self.assertGreater(res["messages"], 0)
+        self.assertEqual(self.e.state()["style"]["error"], "")
+
+
+class WindowDoesNotWait(T.EngineCase):
+    async def test_eight_chats_open_while_style_is_read(self) -> None:
+        import threading
+        e = T.Engine(demo=True, defer_style=True)
+        llm.FAKE = self.fake
+        gate = threading.Event()
+        real = e._read_style
+
+        def slow() -> None:  # большой стиль: читается долго
+            gate.wait(30)
+            real()
+        e._read_style = slow
+        loader = None
+        try:
+            await e.tg.start()
+            ids = [c["id"] for c in await e.chats_list()][:8]
+            self.assertEqual(len(ids), 8)
+            loader = asyncio.create_task(e._load_style())
+            await asyncio.sleep(0.05)
+            a = server.create_app(e, 8796)
+            token = re.search(r'DV_TOKEN = "([^"]+)"', (await call(a, "GET", "/"))[2].decode("utf-8")).group(1)
+            reqs = [call(a, "GET", f"/api/chats/{c}", token) for c in ids]
+            reqs += [call(a, "GET", f"/api/people/{c}?fetch=1", token) for c in ids]
+            reqs += [call(a, "GET", p, token) for p in ("/api/style", "/api/people", "/api/stats", "/api/state",
+                                                         "/api/chats")]
+            got = await asyncio.wait_for(asyncio.gather(*reqs), 15)  # повисни хоть один — ждали бы стиль (30 с)
+            self.assertEqual([st for st, _, _ in got], [200] * len(got))
+            self.assertEqual([json.loads(b) for _, _, b in got[8:16]], [{"key": c, "loading": True} for c in ids])
+            self.assertEqual(json.loads(got[16][2]), {"loading": True})
+            self.assertEqual(json.loads(got[17][2]), {"people": [], "loading": True})
+            self.assertEqual(json.loads(got[18][2]), {"chats": [], "loading": True})
+            self.assertTrue(json.loads(got[19][2])["style"]["loading"])
+            self.assertFalse(loader.done(), "а стиль всё это время читался")
+            st, _, body = await call(a, "POST", f"/api/chats/{self.CHAT}/suggest", token, {})
+            self.assertEqual((st, json.loads(body)["error"]), (400, engine.STYLE_LOADING))
+            self.assertEqual(self.fake.calls, 0)
+            gate.set()
+            await asyncio.wait_for(loader, 15)
+            st, _, body = await call(a, "GET", f"/api/people/{self.CHAT}?fetch=0", token)
+            self.assertEqual(st, 200)
+            self.assertNotIn("loading", json.loads(body))
+        finally:
+            gate.set()
+            if loader is not None:
+                await asyncio.wait_for(loader, 15)
+            await e.stop()
+
+
+class SnapshotRules(T.EngineCase):
+    """«Сохранять сообщения» выключено (везде или в чате) — в снимке только список чатов, без переписки."""
+
+    async def test_no_messages_in_snapshot_without_saving(self) -> None:
+        e = self.engine
+        await e.chats_page()
+        await e.chat_view("102")
+        self.assertTrue(e.snap.history("102"))
+        await e.update_settings({"archive_on": False})
+        self.assertIsNone(e.snap.history("102"), "выключили — переписки ушли и из снимка")
+        self.assertTrue(e.snap.chats(), "список чатов остаётся")
+        await e.chat_view("101")
+        self.assertIsNone(e.snap.history("101"))
+        await self.incoming("новое сообщение")
+        self.assertEqual(e.snap.chat(self.CHAT)["last"], "новое сообщение")
+        self.assertIsNone(e.snap.history(self.CHAT))
+        with mock.patch.dict(os.environ, {"YUKOGRAM_NO_DPAPI": "1"}):
+            await asyncio.to_thread(e.snap.flush)
+        self.assertNotIn("привет! как выходные?".encode("utf-8"), SNAP.read_bytes(), "старых сообщений Ани нет")
+        await e.update_settings({"archive_on": True})
+        await e.chat_view("101")
+        self.assertTrue(e.snap.history("101"))
+        e.chat_config("101", {"keep_deleted": "off"})
+        self.assertIsNone(e.snap.history("101"), "выключили в одном чате — его переписка ушла")
+        await e.chat_view("101")
+        self.assertIsNone(e.snap.history("101"))
+        e.tg.state = "connecting"
+        v = await e.chat_view("101")
+        self.assertEqual((v["waiting"], v["messages"]), (True, []), "и своей копии этого чата окно не покажет")
+        e.tg.state = "ready"
+
+    async def test_rules_applied_to_old_snapshot_at_start(self) -> None:
+        e = self.engine
+        await e.chats_page()
+        await e.chat_view("102")
+        await asyncio.to_thread(e.snap.flush)
+        e.settings.update({"archive_on": False})
+        second = T.Engine(demo=True)
+        llm.FAKE = self.fake
+        try:
+            self.assertIsNone(second.snap.history("102"))
+            self.assertTrue(second.snap.chats())
+        finally:
+            await second.stop()
+
+
+class VersionBackup(T.EngineCase):
+    async def test_version_backup_after_window_before_style(self) -> None:
+        config.save_json(config.data_path("version.json"), {"version": "0.0.1"})
+        backups = T.DATA / "backups"
+        e = T.Engine(demo=False)  # настоящий запуск: стиль и копия перед обновлением — после окна
+        llm.FAKE = self.fake
+        try:
+            self.assertFalse(e.style.loaded)
+            self.assertEqual(list(backups.glob("before-update-*.zip")), [], "окно копию не ждёт")
+            seen = []
+            real = e._read_style
+
+            def spy() -> None:
+                seen.append(len(list(backups.glob("before-update-*.zip"))))
+                real()
+            e._read_style = spy
+            await e._load_style()
+            self.assertEqual(seen, [1], "копия — до чтения стиля, а значит, и до любой записи в него")
+            self.assertTrue(e.style.loaded)
+            self.assertEqual(config.load_json(config.data_path("version.json"), {})["version"], __version__)
+            self.assertTrue(any("Новая версия Yukogram" in x["text"] for x in e.journal.recent))
+        finally:
+            await e.stop()
 
 
 class ArchiveLatest(unittest.TestCase):

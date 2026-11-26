@@ -129,14 +129,14 @@ func (i *ICoreWebView2Settings) GetIsStatusBarEnabled() (bool, error) {
 }
 
 func (i *ICoreWebView2Settings) PutIsStatusBarEnabled(isStatusBarEnabled bool) error {
-	var err error
-
-	_, _, err = i.vtbl.PutIsStatusBarEnabled.Call(
+	// Yukogram: COM-метод сообщает итог через HRESULT (r1), а не через GetLastError — там может остаться
+	// чужая ошибка потока, и тогда удачный вызов выглядел бы неудачным, а неудачный — удачным
+	hr, _, _ := i.vtbl.PutIsStatusBarEnabled.Call(
 		uintptr(unsafe.Pointer(i)),
 		uintptr(boolToInt(isStatusBarEnabled)),
 	)
-	if err != windows.ERROR_SUCCESS {
-		return err
+	if int32(hr) < 0 { // FAILED(hr)
+		return windows.Errno(hr)
 	}
 	return nil
 }

@@ -84,6 +84,8 @@ HISTORY_PAGE = 50  # сколько сообщений подгружать за
 # Запуск: стиль (у кого выучено много — это десятки секунд) читается, когда окно уже показало чаты, — или через
 # столько секунд, если окно не открывали (запуск у часов). Решили мы: Telegram и окно его не ждут.
 STYLE_AFTER_PAINT = 3.0
+STYLE_LOADING = "Стиль ещё читается с диска — подожди несколько секунд"
+STYLE_FAILED = "Стиль не прочитался с диска — перезапусти Yukogram (подробности в журнале)"
 # Пока Telegram в этом состоянии, окно получает список чатов и недавние переписки из снимка прошлого запуска
 # (решили мы: и когда нет сети — как Telegram, который показывает чаты и при «Ожидании сети»)
 STALE_STATES = ("connecting", "error")
@@ -336,8 +338,17 @@ class Engine:
         self._t0 = time.monotonic() if started is None else started
         self._timed: set[str] = set()  # какие строки о времени запуска уже в журнале программы
         self.demo = demo
-        # Новая версия: прежде чем что-то в данных поменяется, — полная копия папки данных
-        snap = None if demo else backup.version_snapshot(DATA_DIR, __version__)
+        # Стиль (все выученные переписки) читается с диска уже после запуска окна — см. _load_style. Демо читает его
+        # сразу (он маленький), кроме демо с медленным «Telegram» (YUKOGRAM_DEMO_SLOW) — оно запускается как настоящее.
+        if defer_style is None:
+            from .demo import demo_slow
+            defer_style = not demo or demo_slow() > 0
+        self._style_later = bool(defer_style)
+        # Новая версия: прежде чем что-то в стиле поменяется, — полная копия папки данных. Когда стиль читается после
+        # окна, копия делается там же, перед чтением (_load_style): окно её не ждёт, а стиль до неё никто не пишет —
+        # все записи стиля ждут его чтения.
+        self._version_check = not demo and self._style_later
+        snap = None if demo or self._style_later else backup.version_snapshot(DATA_DIR, __version__)
         self.settings = Settings()
         self.tones = Tones()
         self.chats = Chats()
@@ -350,13 +361,8 @@ class Engine:
             self.journal.add("error", "", "", "Ключи в настройках не расшифровались — их сохранили на другом "
                              "компьютере или под другим пользователем Windows. Введи их заново в Настройках",
                              ", ".join(self.settings.secret_errors))
-        # Стиль (все выученные переписки) читается с диска уже после запуска окна — см. _load_style. Демо читает его
-        # сразу (он маленький), кроме демо с медленным «Telegram» (YUKOGRAM_DEMO_SLOW) — оно запускается как настоящее.
-        if defer_style is None:
-            from .demo import demo_slow
-            defer_style = not demo or demo_slow() > 0
-        self._style_later = bool(defer_style)
-        self._style_ready = asyncio.Event()
+        self._style_ready = asyncio.Event()  # первое чтение стиля закончилось (как — см. _style_error)
+        self._style_error = ""  # стиль не прочитался: всё, что без него натворило бы бед, отказывает с этим текстом
         self.style = StyleModel(load=not self._style_later)
         self.people = People(self.style)
         self.brain = Brain(self.settings, self.style, self.usage)
@@ -388,6 +394,7 @@ class Engine:
         self._folders_failed = False
         # Снимок прошлого запуска: окно показывает чаты сразу, пока Telegram подключается (snapshot.py)
         self.snap = Snapshot(data_path(snapshot.FILE))
+        self._snap_rules()
         self._folders_seen = self.snap.folders()  # вкладки папок — прежние, пока Telegram не скажет свежие
         self._first_list = asyncio.Event()  # окно получило первый список чатов — теперь можно читать стиль
         # Своя копия переписки — чтобы видеть удалённые и изменённые сообщения
@@ -514,29 +521,82 @@ class Engine:
 
     async def _load_style(self, wait: float = 0.0) -> None:
         """Стиль с диска — когда окно уже показало чаты (или через wait сек, если окна нет). Пока он читается,
-        окно, список чатов и Telegram работают; ответы ИИ, «Мой стиль», «Собеседник» и статистика его ждут."""
+        окно, список чатов и Telegram работают; ответы ИИ и обучение его ждут, а окну (стиль, «Собеседник»,
+        статистика) Yukogram сразу отвечает «стиль ещё читается» — запросы окна не висят."""
         if wait > 0:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._first_list.wait(), wait)
         t = time.monotonic()
         try:
             async with self._style_lock:
+                await self._version_backup()
                 if not self.style.loaded:
                     await asyncio.to_thread(self._read_style)
-        except Exception:
-            log.exception("Стиль не прочитался с диска")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 — нехватка памяти на огромном стиле, испорченный файл, ошибка разбора
+            self._style_failed(e)
         finally:
-            self.style.loaded = True
             self._style_ready.set()
+        if self._style_error:
+            return
         log.info("Стиль прочитан за %.1f с", time.monotonic() - t)
         self._style_changed()
         if self.tg.ready() and self.tg.me and self.style.needs_owner():  # Telegram подключился раньше стиля
             self._spawn(self._guess_owner(self.tg.me))
 
+    async def _version_backup(self) -> None:
+        """Первый запуск новой версии: полная копия данных — уже после того, как окно показало чаты, но до чтения
+        стиля, а значит, и до любой записи в стиль (все они ждут его чтения)."""
+        if not self._version_check:
+            return
+        self._version_check = False
+        try:
+            snap = await asyncio.to_thread(backup.version_snapshot, DATA_DIR, __version__)
+        except Exception:
+            log.exception("Копия данных перед обновлением не сохранилась")
+            return
+        if snap and snap.get("path"):
+            self._log("info", "", f"Новая версия Yukogram: {snap.get('from') or 'прежняя'} → {__version__}. "
+                      "Перед обновлением сохранена копия всех данных", snap["path"])
+
+    def _style_failed(self, e: BaseException) -> None:
+        """Стиль не прочитался. Пустой стиль за выученный не выдаём: ИИ писал бы не твоими словами, обучение затёрло
+        бы выученные чаты, копии стиля вытеснили бы хорошие. Всё это отказывает, пока Yukogram не перезапустят."""
+        self.style.loaded = False
+        self._style_error = STYLE_FAILED
+        log.error("Стиль не прочитался с диска", exc_info=e)
+        self._log("error", "", "Стиль не прочитался с диска — ответы ИИ, обучение и копии стиля остановлены. "
+                  "Перезапусти Yukogram", type(e).__name__)
+        self.bus.emit("notify", chat_id="", title="Yukogram: стиль не прочитался",
+                      body="Ответы ИИ и обучение остановлены — перезапусти Yukogram. Подробности — в журнале.",
+                      level="warn")
+        self.bus.emit("style", summary=self.style_summary())
+        self._emit_state()
+
     async def style_ready(self) -> None:
-        """Ждёт, пока стиль прочитается с диска (сразу — если уже)."""
-        if not self.style.loaded:
+        """Для того, что работает в фоне (авто-ответы, обучение, копии стиля): ждёт, пока стиль прочитается
+        с диска (сразу — если уже). Не прочитался — UserError: без стиля это делать нельзя."""
+        if not self.style.loaded and not self._style_error:
             await self._style_ready.wait()
+        if self._style_error:
+            raise UserError(self._style_error)
+
+    def style_check(self) -> None:
+        """Для запросов окна: стиль не готов — отказ сразу, а не ожидание (иначе висящие запросы съели бы все
+        соединения окна с Yukogram, и не открылся бы даже следующий чат)."""
+        if self._style_error:
+            raise UserError(self._style_error)
+        if not self.style.loaded:
+            raise UserError(STYLE_LOADING)
+
+    def style_pending(self) -> dict | None:
+        """Что окно получает вместо стиля, пока он читается (loading) или если не прочитался (error); готов — None."""
+        if self._style_error:
+            return {"error": self._style_error}
+        if not self.style.loaded:
+            return {"loading": True}
+        return None
 
     async def _demo_protect(self) -> None:
         """Демо «Защиты»: устройства сверяются сразу, а не через полминуты, а подставные разводы в выдуманных чатах
@@ -557,23 +617,28 @@ class Engine:
     async def _daily_backups(self) -> None:
         """Раз в сутки — копия стиля (без ключей и входа в Telegram) в data/backups и, если задана, в свою папку."""
         await asyncio.sleep(120)  # не мешаем запуску
-        await self.style_ready()
         while True:
             try:
-                st = self.style.stats
-                made = await asyncio.to_thread(
-                    backup.daily_backup, DATA_DIR, self.settings.data,
-                    {"messages": st.get("n", 0), "chats": st.get("chats", 0)}, self.settings["backup_dir"])
-                if made:
-                    self._log("info", "", "Ежедневная копия стиля сохранена", ", ".join(str(p) for p in made))
-            except backup.BackupError as e:
-                self._log("error", "", "Не получилось сохранить ежедневную копию стиля", str(e))
-            except Exception:
-                log.exception("Ежедневная копия стиля")
-            try:
-                await self._auto_learn()
-            except Exception:
-                log.exception("Дообучение стиля")
+                await self.style_ready()
+                style_ok = True
+            except UserError:  # стиль не прочитался: его копия вытеснила бы хорошие прежние, дообучение — затёрло бы
+                style_ok = False
+            if style_ok:
+                try:
+                    st = self.style.stats
+                    made = await asyncio.to_thread(
+                        backup.daily_backup, DATA_DIR, self.settings.data,
+                        {"messages": st.get("n", 0), "chats": st.get("chats", 0)}, self.settings["backup_dir"])
+                    if made:
+                        self._log("info", "", "Ежедневная копия стиля сохранена", ", ".join(str(p) for p in made))
+                except backup.BackupError as e:
+                    self._log("error", "", "Не получилось сохранить ежедневную копию стиля", str(e))
+                except Exception:
+                    log.exception("Ежедневная копия стиля")
+                try:
+                    await self._auto_learn()
+                except Exception:
+                    log.exception("Дообучение стиля")
             try:
                 n = await asyncio.to_thread(self.archive.prune, self.settings["archive_days"])
                 if n:
@@ -722,7 +787,9 @@ class Engine:
         self.archive.close()
         self.threats.close()
         self.protect.flush()  # пометки пишутся с задержкой — последние не теряем
-        self.snap.flush()  # и снимок списка чатов: при следующем запуске чаты видны сразу
+        # и снимок списка чатов (при следующем запуске чаты видны сразу) — в потоке: запись с fsync, а антивирус
+        # может ненадолго держать файл; выход дожидается этой записи
+        await asyncio.to_thread(self.snap.flush)
 
     def _spawn(self, coro) -> asyncio.Task:
         task = asyncio.create_task(coro)
@@ -752,7 +819,7 @@ class Engine:
             "ai": self._ai_state(),
             "style": {"messages": st.get("n", 0), "chats": st.get("chats", 0),
                       "profile": ready and bool(self.style.profile), "needs_owner": ready and self.style.needs_owner(),
-                      "loading": not ready},
+                      "loading": not ready and not self._style_error, "error": self._style_error},
             "usage": self.usage.summary(),
             "limit": {"today": self.usage.calls_today(), "max": self.settings["daily_max_calls"]},
             "media": self._media_state(),
@@ -1695,6 +1762,11 @@ class Engine:
             log.exception("Не получилось сохранить сообщения в свою копию")
             return {}
 
+    def _snap_rules(self) -> None:
+        """Снимок хранит переписку только тех чатов, где включено «Сохранять сообщения» (как своя копия переписки);
+        у остальных — только строка в списке чатов."""
+        self.snap.keep_recent(lambda cid: self._keeps(cid, "deleted"))
+
     def _known_edits(self, cid: str, msgs: list[dict]) -> dict:
         """Правки уже сохранённых сообщений — только чтение (как _archive, но ничего не записывает)."""
         if not msgs or not self.settings["archive_on"] or str(cid) == SERVICE_CHAT:
@@ -2286,7 +2358,7 @@ class Engine:
 
     async def export_chats(self) -> dict:
         """Все выученные чаты — читаемыми .txt в zip (в «Загрузки»), плюс удалённые и изменённые."""
-        await self.style_ready()
+        self.style_check()
         sources = [s for s in self.style.sources.values() if str(s.get("peer") or "") != SERVICE_CHAT]
         if not sources:
             raise UserError("Пока нечего выгружать — сначала выучи стиль по перепискам")
@@ -2918,7 +2990,8 @@ class Engine:
             msg["filtered"] = True
         self._quotes_local(cid, [msg])  # цитата ответа — из своей копии, без запросов (окно доберёт из переписки)
         self._archive(cid, [msg], info["name"])
-        self.snap.note(cid, msg, info.get("name", ""), info.get("kind", ""))  # при следующем запуске — уже в списке
+        # при следующем запуске — уже в списке; сама переписка — только там, где включено «Сохранять сообщения»
+        self.snap.note(cid, msg, info.get("name", ""), info.get("kind", ""), keep=self._keeps(cid, "deleted"))
         try:
             self._protect_message(info, msg)  # ссылки — во всех чатах, разводы — в личках и группах
         except Exception:
@@ -3085,6 +3158,9 @@ class Engine:
         async def go() -> None:
             try:
                 await self.style_ready()  # запрос к ИИ — со стилем: иначе заготовка не пригодится
+            except UserError:
+                return  # стиль не прочитался — и отвечать не будем (об этом уже сказано)
+            try:
                 await llm.warm_up(self.settings, self.brain.system_prompt())
             except Exception:
                 log.exception("Не получилось заранее запустить Claude Code")
@@ -3504,6 +3580,8 @@ class Engine:
 
     async def suggest(self, cid: str, tone_id: str | None = None, hint: str = "", n: int | None = None,
                       note: str = "", automatic: bool = False, to: int | None = None) -> dict | None:
+        if not automatic:
+            self.style_check()  # кнопка в окне: стиль ещё читается — сказать сразу, а не держать запрос окна
         lv = self._live(cid)
         if lv["busy"]:
             return None
@@ -5136,6 +5214,8 @@ class Engine:
             self._event("chat_config", cid, was=f"{before['mode']}/{before['tone']}")
         if before["mode"] != cfg["mode"]:
             self._apply_awake()
+        if any(changes.get(k) is not None for k in Chats.ARCHIVE_KEYS) and not self._keeps(cid, "deleted"):
+            self.snap.forget(cid)  # «Сохранять сообщения» в чате выключили — и в снимке его переписки нет
         self._emit_live(cid)
         return cfg
 
@@ -5199,11 +5279,11 @@ class Engine:
 
     def _stale_history(self, cid: str) -> list[dict]:
         """Переписка, пока Telegram подключается: из снимка (чат недавно открывали) или из своей копии."""
+        if not self._keeps(cid, "deleted"):
+            return []  # «Сохранять сообщения» в этом чате выключено — переписки нет ни в снимке, ни в своей копии
         got = self.snap.history(cid)
         if got is not None:
             return got
-        if not self.settings["archive_on"]:
-            return []
         try:
             return [_archived_msg(r) for r in self.archive.latest(cid, HISTORY_PAGE)]
         except Exception:
@@ -5231,7 +5311,10 @@ class Engine:
             history = self._stale_history(str(cid))
         else:
             history = await self.tg.history(cid, 50)
-            self.snap.remember(cid, history)  # до пометок окна: в снимке — как сказал Telegram
+            if self._keeps(str(cid), "deleted"):  # до пометок окна: в снимке — как сказал Telegram
+                self.snap.remember(cid, history)
+            else:  # «Сохранять сообщения» выключено — переписку не храним и в снимке
+                self.snap.forget(cid)
         self.media.attach_known(cid, history)  # что Yukogram уже расшифровал — видно и в окне чата
         history = self._with_archive(cid, history, save=not stale)
         await self._attach_quotes(cid, history)
@@ -5255,6 +5338,8 @@ class Engine:
     async def update_settings(self, changes: dict) -> dict:
         texts_before = self.settings["journal_texts"]
         self.settings.update(changes)
+        if {"archive_on", "archive_mode"} & set(changes):
+            self._snap_rules()  # выключили «Сохранять сообщения» — переписки уходят и из снимка
         if self._ai_down and self._ai_down.get("kind") == "auth" and any(
                 k in changes for k in ("anthropic_key", "openai_key", "openai_base", "llm_provider", "claude_path")):
             self._ai_down = None  # ключ или способ входа поменяли — пробуем снова
@@ -5383,8 +5468,12 @@ class Engine:
         return out
 
     async def person_summary(self, key: str, fetch: bool = True) -> dict:
-        await self.style_ready()  # «Собеседник» — из выученных переписок: панель подождёт, окно — нет
         key = str(key)
+        pending = self.style_pending()  # «Собеседник» — из выученных переписок; запрос окна их не ждёт
+        if pending and pending.get("error"):
+            raise UserError(pending["error"])
+        if pending:
+            return {"key": key, "loading": True}  # окно обновит панель само, когда придёт событие style
         name, kind = self._person_name(key)
         pm = await self._person_model(key, name, kind, fetch=fetch)
         note = "" if key.startswith("src:") else self.chats.get(key)["note"]
@@ -5394,14 +5483,14 @@ class Engine:
         return out
 
     async def person_card_save(self, key: str, text: str) -> dict:
-        await self.style_ready()
+        self.style_check()
         key = str(key)
         name, _ = self._person_name(key)
         self.people.set_card(key, text, name)
         return await self.person_summary(key, fetch=False)
 
     async def person_card_build(self, key: str) -> dict:
-        await self.style_ready()
+        self.style_check()
         key = str(key)
         name, kind = self._person_name(key)
         await self._person_model(key, name, kind)  # скачает свежую переписку, если чат не выучен
@@ -5418,6 +5507,7 @@ class Engine:
         return await self.person_summary(key, fetch=False)
 
     async def person_card_undo(self, key: str) -> dict:
+        self.style_check()
         self.people.undo_card(str(key))
         return await self.person_summary(str(key), fetch=False)
 
@@ -5437,7 +5527,9 @@ class Engine:
     async def restore(self, blob: bytes) -> dict:
         if self.learning and self.learning.get("running"):
             raise UserError("Сейчас идёт обучение — дождись, пока оно закончится")
-        await self.style_ready()  # первое чтение стиля не перепишет загруженный из файла
+        if not self.style.loaded and not self._style_error:
+            raise UserError(STYLE_LOADING)  # первое чтение стиля не должно затереть загруженный из файла
+        # стиль не прочитался — загрузить его из файла как раз можно: это и есть починка
         archive = await asyncio.to_thread(backup.read_archive, blob)
         saved = await asyncio.to_thread(backup.auto_backup, DATA_DIR)
         for job in list(self._jobs.values()):
@@ -5455,7 +5547,12 @@ class Engine:
             async with self._style_lock:
                 await asyncio.to_thread(backup.write_files, DATA_DIR, archive)
                 if archive["has_style"]:
-                    await asyncio.to_thread(self.style.reload)
+                    try:
+                        await asyncio.to_thread(self.style.reload)
+                    except Exception as e:  # noqa: BLE001
+                        self._style_failed(e)
+                        raise
+                    self._style_error = ""  # стиль из файла прочитался — отвечать и учиться снова можно
             if "settings.json" in files:
                 self.settings.reload()
             elif isinstance(archive["style_settings"], dict):
@@ -5504,6 +5601,9 @@ class Engine:
     # ------------------------------------------------------------------ стиль
 
     def style_summary(self) -> dict:
+        pending = self.style_pending()  # пока читается или не прочитался — так и говорим, а не «стиля нет»
+        if pending:
+            return pending
         return {**self.style.summary(), "learning": self.learning}
 
     def _style_changed(self) -> None:
@@ -5511,6 +5611,7 @@ class Engine:
         self._emit_state()
 
     async def style_upload(self, filename: str, data: bytes) -> dict:
+        self.style_check()
         sources, hint = await asyncio.to_thread(exports.parse_upload, filename, data)
         await self._style_op(self.style.add_sources, sources)
         await self._style_op(self.style.guess_owner, self.tg.me if self.tg.ready() else None, hint)
@@ -5519,22 +5620,25 @@ class Engine:
                 "summary": self.style_summary()}
 
     async def style_owner(self, key: str) -> dict:
+        self.style_check()
         await self._style_op(self.style.set_owner_key, key)
         self._style_changed()
         return self.style_summary()
 
     async def style_remove(self, sid: str) -> dict:
+        self.style_check()
         await self._style_op(self.style.remove_source, sid)
         self._style_changed()
         return self.style_summary()
 
     async def style_profile_save(self, text: str) -> dict:
+        self.style_check()
         await self._style_op(self.style.set_profile, text)
         self._style_changed()
         return self.style_summary()
 
     async def style_profile_build(self) -> dict:
-        await self.style_ready()
+        self.style_check()
         await self.brain.build_profile()
         self.bus.emit("usage", usage=self.usage.summary())
         self._style_changed()
@@ -5546,6 +5650,7 @@ class Engine:
         only_new — докачать только то, что пришло после прошлого обучения (без более старой истории)."""
         if self.learning and self.learning.get("running"):
             raise UserError("Обучение уже идёт")
+        self.style_check()  # докачивают к выученному: без прочитанного стиля затёрли бы его
         if not self.tg.ready():
             raise self._no_tg("Сначала подключи Telegram")
         ids = [str(c) for c in chat_ids or [] if str(c) != SERVICE_CHAT][:1000 if only_new else 100]
@@ -5569,7 +5674,12 @@ class Engine:
         self.style.add_sources([src], rebuild=False)
 
     async def _learn(self, ids: list[str], limit: int | None, only_new: bool = False) -> None:
-        await self.style_ready()  # докачиваем к уже выученному — оно должно быть прочитано
+        try:
+            await self.style_ready()  # докачиваем к уже выученному — оно должно быть прочитано
+        except UserError as e:  # не прочитано — ничего не качаем и не пишем
+            self.learning.update(running=False, current="", error=str(e))
+            self.bus.emit("learn", learning=self.learning)
+            return
         last_emit = [0.0]
         fresh_total, updated, ok, saved = 0, 0, 0, 0
         dirty = [False]  # на диск что-то записано — в конце пересчитать стиль
@@ -5650,7 +5760,7 @@ class Engine:
     # ------------------------------------------------------------------ проверка без Telegram
 
     async def sandbox(self, data: dict) -> dict:
-        await self.style_ready()
+        self.style_check()
         key = str(data.get("person") or "").strip()
         name, kind = self._person_name(key) if key else ("", "private")
         who = (str(data.get("who") or "").strip() or name or "Собеседник")[:60]

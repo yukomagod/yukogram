@@ -477,8 +477,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         return {"ok": True}
 
     async def style_get(request, body):
-        await engine.style_ready()  # при запуске стиль читается после окна — «Мой стиль» его подождёт
-        return engine.style_summary()
+        return engine.style_summary()  # стиль ещё читается (или не прочитался) — {"loading"} / {"error"}, сразу
 
     async def style_upload(request, body):
         name = urllib.parse.unquote(request.headers.get("x-filename", "") or "upload.json")
@@ -507,8 +506,8 @@ def create_app(engine: Engine, port: int) -> Starlette:
         return {"learning": engine.learning}
 
     async def people_list(request, body):
-        await engine.style_ready()
-        return {"people": engine.people_list()}
+        pending = engine.style_pending()  # запросы окна стиль не ждут: окно перечитает по событию style
+        return {"people": [], **pending} if pending else {"people": engine.people_list()}
 
     async def person_get(request, body):
         fetch = request.query_params.get("fetch", "1") != "0"
@@ -586,7 +585,10 @@ def create_app(engine: Engine, port: int) -> Starlette:
         if not allowed(request):
             return JSONResponse({"error": "Нет доступа. Обнови страницу."}, status_code=403)
         full = request.query_params.get("full") == "1"
-        await engine.style_ready()
+        try:
+            engine.style_check()  # копия стиля — только прочитанного (и запрос окна его не ждёт)
+        except UserError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
         try:
             blob, name = await asyncio.to_thread(engine.backup, full)
         except Exception as e:
@@ -700,11 +702,11 @@ def create_app(engine: Engine, port: int) -> Starlette:
         return {"scheduled": await engine.cancel_scheduled(cid(request), mid)}
 
     async def stats_list(request, body):
-        await engine.style_ready()
-        return {"chats": engine.stats_overview()}
+        pending = engine.style_pending()
+        return {"chats": [], **pending} if pending else {"chats": engine.stats_overview()}
 
     async def stats_chat(request, body):
-        await engine.style_ready()
+        engine.style_check()
         return await asyncio.to_thread(engine.chat_stats, request.path_params["sid"])
 
     async def shot_save(request, body):

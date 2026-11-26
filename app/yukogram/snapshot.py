@@ -100,6 +100,9 @@ class Snapshot:
         self._chats: list[dict] = []
         self._folders: list[dict] = []
         self._recent: OrderedDict[str, list[dict]] = OrderedDict()  # чат → последние сообщения; свежеоткрытый — в конце
+        self._gen = 0        # сколько раз снимок стирали (clear)
+        self._file_gen = -1  # с каким _gen записан файл на диске
+        self._clearing: threading.Thread | None = None  # стирает файл в фоне (clear)
         self._load()
 
     # ---- чтение файла ----
@@ -195,14 +198,32 @@ class Snapshot:
                 self._recent.popitem(last=False)
             self._save(self.SAVE_DELAY)
 
-    def note(self, cid, msg, name: str = "", kind: str = "") -> None:
+    def forget(self, cid) -> None:
+        """Переписку этого чата — из снимка долой (в чате выключили «Сохранять сообщения»); сам чат в списке остаётся."""
+        with self._lock:
+            if self._recent.pop(str(cid), None) is not None:
+                self._save(self.SAVE_DELAY)
+
+    def keep_recent(self, keeps) -> None:
+        """Оставить переписки только тех чатов, где keeps(чат) — правда (правила «Сохранять сообщения»)."""
+        with self._lock:
+            gone = [cid for cid in self._recent if not keeps(cid)]
+            for cid in gone:
+                del self._recent[cid]
+            if gone:
+                self._save(self.SAVE_DELAY)
+
+    def note(self, cid, msg, name: str = "", kind: str = "", keep: bool = True) -> None:
         """Новое сообщение (входящее или своё): последняя строка, время и непрочитанные в списке — как их меняет окно,
-        и переписка, если чат недавно открывали. Незнакомый чат с именем — наверх списка."""
+        и переписка, если чат недавно открывали. Незнакомый чат с именем — наверх списка. keep=False — сообщения
+        этого чата не хранятся (выключено «Сохранять сообщения»): меняется только строка в списке."""
         cid = str(cid)
         m = _clean_msg(msg)
         if m is None or _is_service(cid):
             return
         with self._lock:
+            if not keep and self._recent.pop(cid, None) is not None:
+                self._save(self.SAVE_DELAY)
             hist = self._recent.get(cid)
             if hist is not None:
                 if any(_same(x, m) for x in hist):
@@ -259,16 +280,28 @@ class Snapshot:
                 self._save(self.SAVE_DELAY)
 
     def clear(self) -> None:
-        """Забыть всё и стереть файл: вход в Telegram больше не действует, вошёл другой аккаунт, данные из файла."""
+        """Забыть всё и стереть файл: вход в Telegram больше не действует, вошёл другой аккаунт, данные из файла.
+        В памяти — сразу; файл стирается в фоне (его может держать запись или антивирус), цикл asyncio не ждёт.
+        flush() дожидается этого стирания — при выходе из программы снимок прежнего аккаунта не останется."""
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            self._dirty = False
+            self.me = ""
+            self._chats, self._folders = [], []
+            self._recent.clear()
+            self._gen += 1
+            gen = self._gen
+            t = self._clearing = threading.Thread(target=self._drop_file, args=(gen,), name="yukogram-snapshot-clear",
+                                                  daemon=True)
+        t.start()
+
+    def _drop_file(self, gen: int) -> None:
         with self._disk:  # запись, которая уже идёт, закончится раньше — и файл не воскреснет
             with self._lock:
-                if self._timer is not None:
-                    self._timer.cancel()
-                    self._timer = None
-                self._dirty = False
-                self.me = ""
-                self._chats, self._folders = [], []
-                self._recent.clear()
+                if self._file_gen == gen:
+                    return  # после clear() уже записан новый снимок (другой аккаунт) — его не трогаем
             try:
                 self.path.unlink()
             except FileNotFoundError:
@@ -293,7 +326,11 @@ class Snapshot:
 
     def flush(self) -> None:
         """Записать, что накопилось (по таймеру, при выходе из программы и в тестах). Сбой не роняет ни таймер, ни
-        выход: снимок — только ускорение запуска."""
+        выход: снимок — только ускорение запуска. Сначала дожидается стирания после clear(). Engine зовёт его
+        в потоке (asyncio.to_thread): запись — с fsync, а антивирус может ненадолго держать файл."""
+        clearing = self._clearing
+        if clearing is not None and clearing is not threading.current_thread():
+            clearing.join(10)
         with self._disk:
             while True:
                 with self._lock:
@@ -303,6 +340,7 @@ class Snapshot:
                     dirty, self._dirty = self._dirty, False
                     if not dirty:
                         return
+                    gen = self._gen
                     try:
                         text = safe_json({"format": FORMAT, "app": "yukogram", "saved": int(time.time()), "me": self.me,
                                           "chats": self._chats, "folders": self._folders,
@@ -313,6 +351,8 @@ class Snapshot:
                         return
                 if not self._write(text):
                     return
+                with self._lock:
+                    self._file_gen = gen
 
     def _write(self, text: str) -> bool:
         data = text.encode("utf-8")
