@@ -1317,7 +1317,7 @@ class WebBots(NodeJS, unittest.TestCase):
 
 class WebBotChat(NodeJS, unittest.TestCase):
     NAMES = ("esc", "BUTTON_PHONE", "cmdMatch", "botKbdHtml", "botKbdOpen", "botKbdPlaceholder", "botOnKeyboard",
-             "botOnMessage", "cmdsHtml")
+             "botOnMessage", "cmdsHtml", "cmdsLive")
 
     def test_commands_and_keyboard(self):
         got = self.js("""({
@@ -1377,3 +1377,9 @@ class WebBotChat(NodeJS, unittest.TestCase):
                       'aria-selected="false"><b>/start</b><span>Начать &lt;и&gt;</span></button>', got)
         self.assertIn('<button class="cmd-item on" type="button" data-act="cmd-pick" data-i="1" role="option" '
                       'aria-selected="true"><b>/help</b><span></span></button>', got)
+
+    def test_command_list_is_stale_once_the_field_is_cleared(self):
+        got = self.js("[cmdsLive(true, C, '/st'), cmdsLive(true, C, ''), cmdsLive(true, C, 'привет'), "
+                      "cmdsLive(true, C, '/zzz'), cmdsLive(false, C, '/st'), cmdsLive(true, null, '/st')]",
+                      prelude="const C = [{command: 'start', description: ''}];")
+        self.assertEqual(got, [True, False, False, False, False, False])  # поле очистили без input — список не живой

@@ -2274,7 +2274,7 @@ async function sheetSend() {
   if (s.items.some((x) => isVisual(x.file))) saveCompressPref(s.compress);
   if (S.sendSheet === s) closeSendSheet(); // пока шёл ответ, могли открыть новое окно — его не закрываем
   const ta = $('#compose');
-  if (ta && S.cur === cid) { ta.value = ''; autoGrow(ta); syncSendMic(); }
+  if (ta && S.cur === cid) { ta.value = ''; autoGrow(ta); syncSendMic(); cmdsSync(); }
 }
 
 const sendPct = (sd) => (sd.total ? Math.min(100, Math.round((sd.done / sd.total) * 100)) : 0);
@@ -2520,6 +2520,7 @@ function putEmoji(e) {
   if (!ta || !e) return;
   const a = ta.selectionStart ?? ta.value.length, b = ta.selectionEnd ?? a;
   ta.value = ta.value.slice(0, a) + e + ta.value.slice(b);
+  cmdsSync();
   ta.focus();
   ta.setSelectionRange(a + e.length, a + e.length);
   autoGrow(ta);
@@ -4242,6 +4243,7 @@ function editStart(mid) {
   if (ta) {
     ta.value = S.msgEdit.text;
     autoGrow(ta);
+    cmdsSync();
     ta.focus();
     ta.setSelectionRange(ta.value.length, ta.value.length);
   }
@@ -4278,7 +4280,7 @@ function editEnd() {
   const ed = S.msgEdit;
   S.msgEdit = null;
   const ta = $('#compose');
-  if (ta && ed) { ta.value = ed.draft; autoGrow(ta); }
+  if (ta && ed) { ta.value = ed.draft; autoGrow(ta); cmdsSync(); }
   renderCbar();
   syncSendMic();
 }
@@ -4293,7 +4295,7 @@ function syncEditComposer() {
   const on = !!ed && ed.cid === S.cur;
   if (comp) comp.classList.toggle('editing', on);
   const ta = $('#compose');
-  if (on && ta && !ta.value && ed.text) { ta.value = ed.text; autoGrow(ta); syncSendMic(); }
+  if (on && ta && !ta.value && ed.text) { ta.value = ed.text; autoGrow(ta); syncSendMic(); cmdsSync(); }
 }
 document.addEventListener('input', (e) => {
   if (S.msgEdit && e.target.id === 'compose') S.msgEdit.text = e.target.value;
@@ -5566,6 +5568,8 @@ function cmdMatch(cmds, text) {
   const q = m[1].toLowerCase();
   return cmds.filter((c) => String(c.command || '').toLowerCase().startsWith(q)).slice(0, 50);
 }
+// Список ещё к месту: показан и под текущий текст в поле есть команды (поле могли очистить без события input)
+function cmdsLive(shown, cmds, text) { return !!shown && cmdMatch(cmds, text).length > 0; }
 function cmdsHtml() {
   const { items, i } = S.cmds || { items: [], i: 0 };
   return items.map((c, k) => `<button class="cmd-item${k === i ? ' on' : ''}" type="button" data-act="cmd-pick" data-i="${k}" role="option" aria-selected="${k === i}"><b>/${esc(c.command)}</b><span>${esc(c.description || '')}</span></button>`).join('');
@@ -5573,7 +5577,7 @@ function cmdsHtml() {
 function cmdsSync() {
   const box = $('#botcmds');
   if (!box) return;
-  const items = S.view?.chat?.bot ? cmdMatch(S.bot[S.cur]?.commands, $('#compose')?.value) : [];
+  const items = S.view?.chat?.bot && !S.msgEdit ? cmdMatch(S.bot[S.cur]?.commands, $('#compose')?.value) : [];
   if (!items.length) { S.cmds = null; box.hidden = true; box.innerHTML = ''; return; }
   S.cmds = { items, i: Math.min(S.cmds ? S.cmds.i : 0, items.length - 1) };
   box.innerHTML = cmdsHtml();
@@ -5601,6 +5605,7 @@ document.addEventListener('input', (e) => { if (e.target.id === 'compose' && S.v
 // Выше общего обработчика клавиш (он ниже по файлу и срабатывает позже): пока список открыт, он забирает ↓ ↑ Tab Enter Esc
 document.addEventListener('keydown', (e) => {
   if (!S.cmds || e.target.id !== 'compose' || $('#botcmds')?.hidden || e.isComposing) return;
+  if (S.msgEdit || !cmdsLive(true, S.bot[S.cur]?.commands, e.target.value)) { cmdsSync(); return; } // устарел — закрыть и пропустить клавишу
   const n = S.cmds.items.length;
   const go = (d) => { S.cmds.i = (S.cmds.i + d + n) % n; $('#botcmds').innerHTML = cmdsHtml(); $('.cmd-item.on', $('#botcmds'))?.scrollIntoView({ block: 'nearest' }); };
   if (e.key === 'ArrowDown') go(1);
@@ -6147,7 +6152,7 @@ function scheduleSend(kind) {
   run(async () => {
     const r = await api(`/api/chats/${enc(cid)}/schedule`, { text, at: at.getTime() / 1000 });
     S.sched[cid] = r.scheduled;
-    if (ta) { ta.value = ''; autoGrow(ta); }
+    if (ta) { ta.value = ''; autoGrow(ta); cmdsSync(); }
     S.schedOpen = false;
     renderCbar();
     toast(`Уйдёт ${dueLabel(at.getTime() / 1000)} — отправит сам Telegram`);
@@ -7365,7 +7370,7 @@ const ACT = {
     const ta = $('#compose');
     const text = ta.value.trim();
     if (!text) { ta.focus(); return; }
-    if (await sendMessages([text], replyToNow())) { ta.value = ''; autoGrow(ta); }
+    if (await sendMessages([text], replyToNow())) { ta.value = ''; autoGrow(ta); cmdsSync(); }
   },
   regen: (a) => doSuggest({ tone: a.dataset.tone, hint: S.view?.live?.suggest?.hint || '' }),
   dismiss: () => run(() => api(`/api/chats/${enc(S.cur)}/dismiss`, {})),
@@ -7395,6 +7400,7 @@ const ACT = {
     if (await run(() => api(`/api/jobs/${enc(a.dataset.id)}/cancel`, {}))) {
       const ta = $('#compose');
       ta.value = job.messages.join('\n');
+      cmdsSync();
       autoGrow(ta);
       ta.focus();
     }
