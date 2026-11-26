@@ -286,6 +286,10 @@ class TgBotsAndLivePolls(BotTg):
         closed.closed = True
         await t._on_poll(types.UpdateMessagePoll(poll_id=77, poll=closed, results=results((2, 1, 0))))
         self.assertTrue(got[-1][2]["closed"])
+        t._note_poll(FRIENDS, poll_msg(14, pid=78, quiz=True, chosen=(0,), correct=(1,), solution="Сначала умножение"))
+        await t._on_poll(types.UpdateMessagePoll(poll_id=78, results=results((1, 1, 0), min_=True)))  # ответил другой
+        self.assertEqual((got[-1][2].get("solution"), [o["correct"] for o in got[-1][2]["opts"]]),
+                         ("Сначала умножение", [False, True, False]))   # «min» — без объяснения: остаётся прежнее
         t.on_poll = lambda *a: 1 / 0
         with self.assertLogs(tg.log, "ERROR"):
             await t._on_poll(types.UpdateMessagePoll(poll_id=77, results=results((2, 1, 0))))   # сбой не роняет

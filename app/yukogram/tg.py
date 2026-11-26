@@ -496,7 +496,7 @@ class TG:
         # Сообщения, которые окно проигрывает кусками: (чат, номер) → (когда спросили, сообщение Telethon или None)
         self._media_cache: dict[tuple[str, int], tuple[float, object]] = {}
         self.on_poll = None  # (чат, номер, опрос) — итоги опроса поменялись
-        self._polls: dict[int, dict] = {}  # опросы, что видело окно: id → {"poll", "where", "chosen", "correct"}
+        self._polls: dict[int, dict] = {}  # что видело окно: id → {"poll", "where", "chosen", "correct", "solution"}
 
     # ---- состояние ----
 
@@ -2783,38 +2783,48 @@ class TG:
     def _note_poll(self, chat_id, m) -> None:
         """Запомнить опрос из сообщения, которое видело окно: Telegram присылает новые итоги только по номеру опроса
         (UpdateMessagePoll), без чата и сообщения. Один опрос может лежать в нескольких сообщениях (переслали) — помним
-        все. Свои отметки — из полных итогов: к «min»-итогам они приходят без них. Не больше POLL_KEEP опросов,
-        первыми забываются самые давние."""
+        все. Свои отметки и объяснение викторины — из итогов (_note_results). Не больше POLL_KEEP опросов, первыми
+        забываются самые давние."""
         try:
             mp = getattr(m, "poll", None)
             poll = getattr(mp, "poll", None)
             if poll is None or not getattr(m, "id", None):
                 return
-            rec = self._polls.pop(poll.id, None) or {"where": set(), "chosen": set(), "correct": set()}
+            rec = self._polls.pop(poll.id, None) or {"where": set(), "chosen": set(), "correct": set(), "solution": ""}
             rec["poll"] = poll
             rec["where"].add((str(chat_id), int(m.id)))
-            marks = _poll_marks(getattr(mp, "results", None))
-            if marks is not None:
-                rec["chosen"], rec["correct"] = marks
+            self._note_results(rec, getattr(mp, "results", None))
             self._polls[poll.id] = rec  # свежее — в конец
             while len(self._polls) > POLL_KEEP:
                 self._polls.pop(next(iter(self._polls)))
         except Exception:
             log.exception("Не получилось запомнить опрос")
 
+    @staticmethod
+    def _note_results(rec: dict, results) -> None:
+        """Что из итогов опроса помнить к следующим: свои отметки — из полных итогов (к «min»-итогам они приходят без
+        них); объяснение викторины — последнее непустое (в «min»-итогах его нет, а убрать его Telegram не может)."""
+        marks = _poll_marks(results)
+        if marks is not None:
+            rec["chosen"], rec["correct"] = marks
+        solution = _twe(getattr(results, "solution", None))
+        if solution:
+            rec["solution"] = solution
+
     def _poll_update(self, update) -> tuple[dict, list[tuple[str, int]]] | None:
         """Новые итоги опроса (UpdateMessagePoll) -> (опрос для окна, [(чат, номер сообщения)…], где он лежит). Опроса
-        окно не видело — None. «min»-итоги — со своими отметками из запомненного; полные — отметки запоминаются."""
+        окно не видело — None. «min»-итоги — со своими отметками и объяснением викторины из запомненного; полные —
+        запоминаются."""
         rec = self._polls.get(getattr(update, "poll_id", None))
         if rec is None:
             return None
         if getattr(update, "poll", None) is not None:
             rec["poll"] = update.poll  # опрос поменялся (например, его закрыли)
         results = getattr(update, "results", None)
-        marks = _poll_marks(results)
-        if marks is not None:
-            rec["chosen"], rec["correct"] = marks
+        self._note_results(rec, results)
         p = poll_dict(rec["poll"], results, chosen=rec["chosen"], correct=rec["correct"])
+        if p and rec.get("solution"):
+            p["solution"] = rec["solution"]  # в итогах его не было — прежнее; было — оно же
         return (p, sorted(rec["where"])) if p else None
 
     async def _on_poll(self, update) -> None:
