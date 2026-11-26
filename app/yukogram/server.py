@@ -468,6 +468,26 @@ def create_app(engine: Engine, port: int) -> Starlette:
         return StreamingResponse(engine.stream_body(c, m, start, end), status_code=code, headers=heads,
                                  media_type=info["mime"])
 
+    # опросы, кнопки ботов, чаты с ботами: голос, его отмена и нажатие — по номерам (вариант; ряд, столбец и надпись)
+
+    async def msg_vote(request, body):
+        return await engine.msg_vote(cid(request), body.get("mid"), body.get("options"))
+
+    async def msg_vote_retract(request, body):
+        return await engine.msg_vote_retract(cid(request), body.get("mid"))
+
+    async def msg_press(request, body):
+        return await engine.msg_press(cid(request), body.get("mid"), body.get("row"), body.get("col"), body.get("text"))
+
+    async def chat_poll(request, body):
+        return await engine.send_poll(cid(request), body.get("question"), body.get("options"),
+                                      body.get("anonymous") is not False, body.get("multiple") is True,
+                                      body.get("quiz") is True, body.get("correct"), str(body.get("solution") or ""),
+                                      reply_to_of(body))
+
+    async def chat_bot(request, body):
+        return await engine.bot_info(cid(request))
+
     async def chat_dismiss(request, body):
         engine.dismiss(cid(request))
         return {"ok": True}
@@ -927,6 +947,11 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/chats/{cid}/msgs/download", msg_download, P),
         r("/api/chats/{cid}/msgs/download_cancel", msg_download_cancel, P),
         r("/api/chats/{cid}/msgs/listened", msg_listened, P),
+        r("/api/chats/{cid}/msgs/vote", msg_vote, P),
+        r("/api/chats/{cid}/msgs/vote_retract", msg_vote_retract, P),
+        r("/api/chats/{cid}/msgs/press", msg_press, P),
+        r("/api/chats/{cid}/poll", chat_poll, P),
+        r("/api/chats/{cid}/bot", chat_bot),
         r("/api/stickers", stickers_get),
         r("/api/stickers/{sid}", sticker_set_get),
         r("/api/gifs", gifs_get),

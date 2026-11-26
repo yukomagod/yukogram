@@ -37,7 +37,8 @@ from .people import RECENT_LIMIT, People, user_id
 from .protect import LOGIN_KINDS, Protect
 from .style import StyleModel, msg_text, their_quotes
 from .tg import SERVICE_CHAT as _TG_SERVICE, FloodWait
-from .tg import MUTE_FOREVER, chat_type
+from .tg import MUTE_FOREVER, chat_type, ButtonsChanged, POLL_OPT_MAX, POLL_OPTS_MAX, POLL_OPTS_MIN, POLL_Q_MAX, \
+    POLL_SOLUTION_MAX, NOT_BOT
 
 log = logging.getLogger("yukogram")
 
@@ -185,6 +186,49 @@ def quote_of(m: dict, hidden: bool = False) -> dict:
     if hidden:
         q.update(text="скрыто фильтром", media="", emoji="")
     return q
+
+
+def current_keyboard(msgs: list[dict]) -> dict | None:
+    """Клавиатура бота под полем ввода — как в Telegram: из самого нового сообщения бота, где она есть. «Скрыть» —
+    клавиатуры нет; «ответь мне» — пока ты не ответил; одноразовая, после которой ты уже писал, — "used" (спрятана)."""
+    wrote = False
+    for m in reversed(msgs):
+        if m.get("deleted"):
+            continue
+        if m.get("out"):
+            wrote = True
+            continue
+        kb = m.get("keyboard")
+        if not kb:
+            continue
+        if kb.get("hide") or (kb.get("force") and wrote):
+            return None
+        out = {**kb, "mid": int(m.get("id") or 0)}
+        if kb.get("once") and wrote:
+            out["used"] = True
+        return out
+    return None
+
+
+def _kbd_tail(msgs: list[dict]) -> list[dict]:
+    """Что из переписки с ботом решает, какая у него клавиатура сейчас (current_keyboard): самое новое сообщение бота с
+    клавиатурой и твоё самое новое после него — коротко, без текстов, по порядку. Удалённое — мимо."""
+    seen: dict[int, dict] = {}
+    for m in msgs:
+        if m.get("id") and not m.get("deleted") and (m.get("out") or m.get("keyboard")):
+            mid = int(m["id"])
+            seen[mid] = {"id": mid, "out": True} if m.get("out") else \
+                {"id": mid, "out": False, "keyboard": m["keyboard"]}
+    rows = [seen[i] for i in sorted(seen)]
+    kb = max((i for i, r in enumerate(rows) if not r["out"]), default=None)
+    mine = [r for r in rows[0 if kb is None else kb + 1:] if r["out"]]
+    return ([] if kb is None else [rows[kb]]) + mine[-1:]
+
+
+BOT_AI = "С ботами ИИ Yukogram не работает: он их не читает, не подсказывает и не отвечает сам"
+BOT_MODE = "С ботами Yukogram только показывает переписку — режим здесь всегда «Выкл»"
+BOT_LEARN = "Стиль учится только на переписках с людьми — чаты с ботами не в счёт"
+POLL_PRIVATE = "В личной переписке Telegram опросы не принимает — только в группах, каналах и чатах с ботами"
 
 
 def escalation_hit(text: str, setting: str) -> str:
@@ -363,6 +407,8 @@ class Engine:
         self._own_del: dict[tuple[str, int], float] = {}  # (чат, номер) → до какого момента «удалено» — своё удаление
         self.tg.on_reactions = self._on_reactions
         self.tg.on_pins = self._on_pins
+        self.tg.on_poll = self._on_poll
+        self._kbd: dict[str, list[dict]] = {}  # чат с ботом → что решает его клавиатуру под полем ввода (_kbd_tail)
         self._own_delete: dict[str, float] = {}  # чат -> до какого момента удаление наше, а не чужое
         self._folders_task: asyncio.Task | None = None
         self._folders_seen: list[dict] = []
@@ -1047,6 +1093,8 @@ class Engine:
         r = self.fchecks.get(key)
         if not r:
             raise UserError("Сначала проверь файл")
+        if r.get("cid") and self._bot_chat(r["cid"]):
+            raise UserError(BOT_AI)  # подсказка ИИ — тоже запрос с данными чата; сам антивирус — как у всех
         facts = r.get("facts") or {}
         lines = [f"Итог автоматической проверки: {r.get('title')} (уровень: {r.get('status')}).",
                  f"Файл: {neutral(r.get('name', ''))}, {facts.get('type', '')}, {facts.get('size', r.get('size', 0))} байт."]
@@ -1799,6 +1847,8 @@ class Engine:
 
     async def translate(self, cid: str, mid: int) -> str:
         self._closed(cid)
+        if self._bot_chat(cid):
+            raise UserError(BOT_AI)  # сообщение бота в группе — можно: это твой щелчок, закрыт только чат с ботом
         key = (str(cid), int(mid))
         if key in self._translations:
             return self._translations[key]
@@ -1820,6 +1870,8 @@ class Engine:
     async def summary(self, cid: str) -> str:
         """Что я пропустил: коротко о последних сообщениях чата."""
         self._closed(cid)
+        if self._bot_chat(cid):
+            raise UserError(BOT_AI)
         history = [m for m in await self.tg.history(cid, 120) if m.get("text") or m.get("media")]
         if not history:
             raise UserError("В этом чате пока нет сообщений")
@@ -2123,7 +2175,7 @@ class Engine:
         if d == dt.date.today() and self.tg.ready():
             try:
                 for c in await self.tg.dialogs():
-                    if c.get("unread") and not c.get("last_out") and c.get("kind") != "channel":
+                    if c.get("unread") and not c.get("last_out") and c.get("kind") != "channel" and not c.get("bot"):
                         waiting.append({"id": c["id"], "name": c["name"], "unread": c["unread"], "last": c.get("last", ""),
                                         "t": c.get("t")})
             except Exception as e:
@@ -2182,8 +2234,8 @@ class Engine:
         today = dt.date.today().isoformat()
         if self.settings["auto_learn_last"] == today:
             return
-        ids = [str(s["peer"]) for s in list(self.style.sources.values())
-               if s.get("origin") == "telegram" and s.get("peer")]
+        ids = [str(s["peer"]) for s in list(self.style.sources.values())  # чаты с ботами — молча мимо
+               if s.get("origin") == "telegram" and s.get("peer") and not self._bot_chat(s["peer"])]
         if not ids:
             return
         self.settings.update({"auto_learn_last": today})
@@ -2261,7 +2313,8 @@ class Engine:
                 self._link_alerts(cid, msg.get("id"), info.get("name") or "", found)
         text = msg.get("text") or ""
         if (msg.get("out") or kind not in ("private", "group") or not self.settings["protect_scam"]
-                or not msg.get("id") or not (text.strip() or found)):
+                or not msg.get("id") or not (text.strip() or found)
+                or info.get("from_bot") or self._bot_chat(cid)):  # у ботов — лишь вердикты ссылок: правил и Claude нет
             return None
         mid = int(msg["id"])
         prev = self.protect.mark(cid, mid)
@@ -2819,6 +2872,7 @@ class Engine:
         cid = info["chat_id"]
         if str(cid) == SERVICE_CHAT:
             return  # служебный чат Telegram: ни архива, ни уведомлений, ни ответов (tg его и так не присылает)
+        bot = self._bot_chat(cid)
         if self.filtered(msg):
             msg["filtered"] = True
         self._quotes_local(cid, [msg])  # цитата ответа — из своей копии, без запросов (окно доберёт из переписки)
@@ -2839,13 +2893,18 @@ class Engine:
         if info.get("kind") == "channel":  # канал: показать и сохранить — и всё, Yukogram тут не отвечает
             self.bus.emit("message", chat_id=cid, name=info["name"], kind=info["kind"], msg=msg)
             return
-        if msg["out"] and self.settings["promises_on"]:
+        if msg["out"] and self.settings["promises_on"] and not bot:
             try:
                 self._promise_from(cid, info["name"], msg)
             except Exception:
                 log.exception("Не получилось запомнить обещание")
         self._archive_photo(cid, info["kind"], msg)
         self.bus.emit("message", chat_id=cid, name=info["name"], kind=info["kind"], msg=msg)
+        if bot or info.get("from_bot"):
+            if bot:
+                self._kbd_add(cid, [msg])  # клавиатура бота под полем ввода — по каждому новому сообщению
+                self._ours.pop(cid, None)  # «это отправил Yukogram» нужно только авто-ответу — у бота его нет
+            return  # боты: показать, сохранить, проверить ссылки, уведомить — и всё: ИИ их не трогает
         cfg = self.chats.get(cid)
         if msg["out"]:
             if not self._is_ours(cid, msg.get("text", "")):
@@ -3185,6 +3244,8 @@ class Engine:
     async def _generate(self, cid: str, *, tone_id: str | None = None, hint: str = "", n: int = 1,
                         for_auto: bool = False, to: int | None = None) -> dict | None:
         self._closed(cid)
+        if self._bot_chat(cid):
+            raise UserError(BOT_AI)
         cfg = self.chats.get(cid)
         info = self.tg.chat_info(cid)
         tone = self.tones.get(tone_id or cfg["tone"])
@@ -3324,6 +3385,8 @@ class Engine:
         await self._attach_quotes(cid, msgs)
         self.fc_badges(cid, msgs)
         await self._protect_marks(cid, msgs)
+        if self._bot_chat(cid):
+            self._kbd_page(cid, msgs)  # клавиатура бота могла быть только тут, выше последних 50
         return {"messages": msgs, "more": len(msgs) >= HISTORY_PAGE}
 
     async def chat_around(self, cid: str, mid: int) -> dict:
@@ -3335,6 +3398,8 @@ class Engine:
         await self._attach_quotes(cid, msgs)
         self.fc_badges(cid, msgs)
         await self._protect_marks(cid, msgs)
+        if self._bot_chat(cid):
+            self._kbd_page(cid, msgs)
         return {"messages": msgs}
 
     async def chat_search(self, cid: str, q: str) -> dict:
@@ -3404,6 +3469,8 @@ class Engine:
 
     async def suggest(self, cid: str, tone_id: str | None = None, hint: str = "", n: int | None = None,
                       note: str = "", automatic: bool = False, to: int | None = None) -> dict | None:
+        if self._bot_chat(cid):
+            raise UserError(BOT_AI)  # до «думает»: ни ошибки в журнале, ни live
         lv = self._live(cid)
         if lv["busy"]:
             return None
@@ -3624,8 +3691,9 @@ class Engine:
         lv = self._live(cid)
         if lv["job"] and lv["job"]["status"] == "waiting":
             self._cancel_job(lv["job"], "ты выбрал другой ответ")
+        bot = self._bot_chat(cid)  # боту — сразу: без паузы перед отправкой и без «печатает…», ему не надо «как ты»
         lo, hi = self.settings["send_delay_min"], self.settings["send_delay_max"]
-        if max(lo, hi) > 0:
+        if max(lo, hi) > 0 and not bot:
             # Как в авто-ответе: отсчёт, который можно отменить, потом «печатает…» и отправка
             now = time.time()
             job = {"id": uuid.uuid4().hex[:10], "chat_id": cid, "messages": msgs, "why": "", "label": "",
@@ -3641,13 +3709,15 @@ class Engine:
         self._remember_ours(cid, [_ours_text(t) for t in msgs])
         try:
             sent = [] if not msgs else await self.tg.send(
-                cid, msgs, typing=self.settings["send_typing"] and not self._ghost("typing"),
+                cid, msgs, typing=self.settings["send_typing"] and not self._ghost("typing") and not bot,
                 mark_read=not self._ghost("read"), reply_to=reply_to, pace=self._pace(), stickers=self._sticker_refs())
         except FloodWait as e:
             self._flood(e)
             raise
         for m in sent:
             self.bus.emit("message", chat_id=cid, name=self.tg.chat_info(cid)["name"], msg=m)
+        if bot:
+            self._kbd_add(cid, sent)  # ты написал — одноразовая клавиатура спрятана, «ответь мне» отвечен
         self._after_send()
         lv.update(suggest=None, waiting=None, error=None)
         self._emit_live(cid)
@@ -4091,6 +4161,7 @@ class Engine:
             raise
         if do in ("clear", "delete"):
             self.archive.clear_chat(cid)
+            self._kbd_set(cid, [])  # переписки нет — и клавиатуры бота тоже
         if gone and self.chats.get(cid)["mode"] != "off":
             self.chat_config(cid, {"mode": "off"})
         if said:
@@ -4153,7 +4224,7 @@ class Engine:
             raise UserError("Описание — не длиннее 255 знаков")
         ids: list[str] = []
         if kind == "group":
-            mine = {c["id"] for c in await self.tg.dialogs() if c["kind"] == "private"}
+            mine = {c["id"] for c in await self.tg.dialogs() if c["kind"] == "private" and not c.get("bot")}
             for m in members or []:
                 m = str(m)
                 if m not in mine:
@@ -4500,6 +4571,8 @@ class Engine:
             del patch["my_reaction"]
         if msg.get("scam"):
             patch["scam"] = msg["scam"]
+        if msg.get("poll"):
+            patch["poll"] = msg["poll"]
         patch.update(extra or {})
         self.bus.emit("msg_patch", chat_id=cid, id=int(msg["id"]), patch=patch, min=min_)
         return patch
@@ -4994,6 +5067,190 @@ class Engine:
             marked = False
         return {"marked": bool(marked)}
 
+    # ---- опросы, кнопки ботов, чаты с ботами
+
+    def _bot_chat(self, cid) -> bool:
+        """Чат с ботом — единственная проверка «это бот» на входах ИИ: туда ИИ Yukogram не заходит ни одним путём.
+        Сообщение бота в группе узнаётся по from_bot у события (_on_message, _protect_message)."""
+        return bool(self.tg.chat_info(str(cid)).get("bot"))
+
+    # Клавиатура бота под полем ввода: движок помнит то, что её решает (_kbd_tail), — по новым сообщениям чата с ботом
+    # (его и твоим) и по страницам переписки. Она держится, пока бот её не скрыл, даже когда её сообщение ушло дальше
+    # последних 50; поменялась — окну событие bot_keyboard {chat_id, keyboard}. Память — до перезапуска Yukogram.
+
+    def _kbd_set(self, cid: str, tail: list[dict], tell: bool = True) -> dict | None:
+        """Запомнить, что решает клавиатуру бота (tell — сказать окну, если она поменялась). Отдаёт клавиатуру сейчас."""
+        was = current_keyboard(self._kbd.get(cid) or [])
+        if tail:
+            self._kbd[cid] = tail
+        else:
+            self._kbd.pop(cid, None)
+        now = current_keyboard(tail)
+        if tell and now != was:
+            self.bus.emit("bot_keyboard", chat_id=cid, keyboard=now)
+        return now
+
+    def _kbd_add(self, cid: str, msgs: list[dict]) -> None:
+        """Новые сообщения чата с ботом: его (клавиатура, «скрыть», «ответь мне») и твои (одноразовая спрятана, «ответь
+        мне» отвечен)."""
+        self._kbd_set(cid, _kbd_tail((self._kbd.get(cid) or []) + list(msgs)))
+
+    def _kbd_page(self, cid: str, msgs: list[dict], newest: bool = False) -> dict | None:
+        """Страница переписки чата с ботом. В своих пределах права она: чего на ней нет или что удалено — того уже нет и
+        в памяти; за её пределами — то, что движок уже видел. newest — самая новая страница (переписка в окне): права от
+        своего начала и дальше, пустая — переписки нет, клавиатуры тоже; её клавиатура уходит ответом, а не событием.
+        Отдаёт клавиатуру сейчас."""
+        ids = [int(m["id"]) for m in msgs if m.get("id") and not m.get("deleted")]
+        gone = {int(m["id"]) for m in msgs if m.get("id") and m.get("deleted")}  # удалённые — из своей копии
+        kept = [x for x in self._kbd.get(cid) or [] if x["id"] not in gone]
+        if ids:
+            lo, hi = min(ids), max(ids)
+            kept = [x for x in kept if x["id"] < lo or (x["id"] > hi and not newest)]
+        elif newest:
+            kept = []
+        return self._kbd_set(cid, _kbd_tail(kept + list(msgs)), tell=not newest)
+
+    @staticmethod
+    def _picks(v) -> list[int]:
+        """Номера вариантов из запроса окна: непустой список чисел 0–99 без повторов, не длиннее 100."""
+        if not isinstance(v, list) or not 1 <= len(v) <= 100 \
+                or any(isinstance(x, bool) or not isinstance(x, int) or not 0 <= x <= 99 for x in v) \
+                or len(set(v)) != len(v):
+            raise UserError("Не понял, за какой вариант")
+        return list(v)
+
+    @staticmethod
+    def _cell(v) -> int:
+        """Ряд или столбец кнопки из запроса окна: число 0–99."""
+        if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 99:
+            raise UserError("Не понял, какую кнопку")
+        return v
+
+    async def msg_vote(self, cid, mid, options) -> dict:
+        """Голос в опросе — по номерам вариантов (место варианта в списке), только по щелчку в окне; чат прочитанным не
+        отмечается. Окно получает опрос после голоса (msg_patch)."""
+        cid = str(cid)
+        self._closed(cid)
+        mid = self._mid(mid)
+        return self._voted(cid, mid, await self._ask_tg(self.tg.vote(cid, mid, self._picks(options))))
+
+    async def msg_vote_retract(self, cid, mid) -> dict:
+        """«Отменить голос»: опрос без твоего голоса — в ответ и в окно."""
+        cid = str(cid)
+        self._closed(cid)
+        mid = self._mid(mid)
+        return self._voted(cid, mid, await self._ask_tg(self.tg.retract_vote(cid, mid)))
+
+    def _voted(self, cid: str, mid: int, poll: dict) -> dict:
+        """Голос или отмена прошли: пузырь опроса в окне — как сейчас; в «не в сети» Yukogram сразу снова не в сети."""
+        self.bus.emit("msg_patch", chat_id=cid, id=mid, patch={"poll": poll}, min=False)
+        self._after_send()
+        return {"poll": poll}
+
+    @staticmethod
+    def _poll_form(question, options, anonymous, multiple, quiz, correct, solution) -> dict:
+        """Новый опрос из окна, проверенный до запроса: что Telegram не примет — отказ сразу. Знаки — в UTF-16, как у
+        Telegram; не викторина — без правильного ответа и объяснения."""
+        q = str(question or "").strip()
+        if not q:
+            raise UserError("Напиши вопрос")
+        if Engine._u16(q) > POLL_Q_MAX:
+            raise UserError(f"Вопрос — не длиннее {POLL_Q_MAX} знаков")
+        opts = [o.strip() if isinstance(o, str) else "" for o in options] if isinstance(options, list) else []
+        if any(not o for o in opts):
+            raise UserError("Вариант ответа не может быть пустым")
+        if len(opts) < POLL_OPTS_MIN:
+            raise UserError("Нужно хотя бы два варианта ответа")
+        if len(opts) > POLL_OPTS_MAX:
+            raise UserError(f"Вариантов — не больше {POLL_OPTS_MAX}")
+        if any(Engine._u16(o) > POLL_OPT_MAX for o in opts):
+            raise UserError(f"Вариант ответа — не длиннее {POLL_OPT_MAX} знаков")
+        if len({o.casefold() for o in opts}) != len(opts):
+            raise UserError("Варианты не должны повторяться")
+        form = {"question": q, "options": opts, "anonymous": bool(anonymous), "multiple": bool(multiple),
+                "quiz": bool(quiz), "correct": None, "solution": ""}
+        if not quiz:
+            return form
+        if multiple:
+            raise UserError("В викторине ответ только один — выключи «Несколько ответов»")
+        if isinstance(correct, bool) or not isinstance(correct, int) or not 0 <= correct < len(opts):
+            raise UserError("Выбери правильный ответ")
+        solution = str(solution or "").strip()
+        if Engine._u16(solution) > POLL_SOLUTION_MAX:
+            raise UserError(f"Объяснение — не длиннее {POLL_SOLUTION_MAX} знаков")
+        return {**form, "correct": correct, "solution": solution}
+
+    async def send_poll(self, cid, question, options, anonymous=True, multiple=False, quiz=False, correct=None,
+                        solution="", reply_to=None) -> dict:
+        """Свой опрос или викторина — по щелчку в окне: в группе, в канале, где ты пишешь (там всегда анонимный), в чате
+        с ботом; в личке с человеком Telegram опросы не принимает. Ушедшее — в окно и в журнал «[опрос] вопрос»."""
+        cid = str(cid)
+        self._check_can_post(cid)
+        form = self._poll_form(question, options, anonymous, multiple, quiz, correct, solution)
+        info = self.tg.chat_info(cid)
+        bot = self._bot_chat(cid)
+        if info["kind"] == "private" and not bot:
+            raise UserError(POLL_PRIVATE)
+        if info["kind"] == "channel":
+            form["anonymous"] = True  # неанонимный опрос в канал Telegram не берёт
+        lv = self._live(cid)
+        if lv["job"] and lv["job"]["status"] == "waiting" and not lv["job"].get("manual"):  # твой текст с паузой уйдёт
+            self._cancel_job(lv["job"], "ты отправил опрос")
+        self._remember_ours(cid, [""])
+        try:
+            m = await self.tg.send_poll(cid, form["question"], form["options"], anonymous=form["anonymous"],
+                                        multiple=form["multiple"], quiz=form["quiz"], correct=form["correct"],
+                                        solution=form["solution"], reply_to=reply_to, mark_read=not self._ghost("read"))
+        except FloodWait as e:
+            self._flood(e)
+            raise
+        if m.get("id"):  # без id — ушёл, но Telegram его не вернул: показать в окне нечего
+            self.bus.emit("message", chat_id=cid, name=info["name"], msg=m)
+            if bot:
+                self._kbd_add(cid, [m])
+        self._after_send()
+        lv.update(suggest=None, waiting=None, error=None)
+        self._emit_live(cid)
+        self._log("you_sent", cid, f"[опрос] {form['question']}", "через Yukogram")
+        return m
+
+    async def msg_press(self, cid, mid, row, col, text) -> dict:
+        """Нажать кнопку бота под сообщением — по месту (ряд, столбец) и надписи, только по щелчку в окне; чат
+        прочитанным не отмечается. Ответ бота — {"text", "alert"}, а если бот дал адрес — ещё "url": окно открывает его
+        только через проверку ссылок ("verdict" — когда она включена). Кнопки уже другие — окно получает их как сейчас
+        из того же свежего сообщения, что прочитал tg (без второго запроса), и отказ BUTTONS_CHANGED."""
+        cid = str(cid)
+        self._closed(cid)
+        mid = self._mid(mid)
+        try:
+            got = await self._ask_tg(self.tg.press(cid, mid, self._cell(row), self._cell(col), str(text or "")))
+        except ButtonsChanged as e:
+            if e.msg:
+                await self._msg_patch(cid, e.msg)
+            raise
+        self._after_send()
+        out = {"text": got["text"], "alert": got["alert"]}
+        if got.get("url"):
+            out["url"] = got["url"]
+            if self.settings["protect_links"]:
+                out["verdict"] = self.link_check(got["url"])
+        return out
+
+    async def bot_info(self, cid) -> dict:
+        """Команды и описание бота — для списка команд по «/» и «Запустить»: {"commands", "about"}. Только у бота."""
+        cid = str(cid)
+        self._closed(cid)
+        if not self._bot_chat(cid):
+            raise UserError(NOT_BOT)
+        return await self._ask_tg(self.tg.bot_info(cid))
+
+    def _on_poll(self, cid, mid, poll) -> None:
+        """Итоги опроса поменялись — проголосовал кто-то ещё, ты с телефона, опрос закрыли: пузырь в окне меняется сам.
+        tg зовёт это без await — поэтому обычная функция."""
+        if str(cid) == SERVICE_CHAT:
+            return
+        self.bus.emit("msg_patch", chat_id=str(cid), id=int(mid), patch={"poll": poll}, min=False)
+
     def job_action(self, job_id: str, action: str) -> None:
         job = self._jobs.get(job_id)
         if not job or job["status"] != "waiting":
@@ -5007,11 +5264,16 @@ class Engine:
             raise UserError("Неизвестное действие")
 
     def chat_config(self, cid: str, changes: dict) -> dict:
+        bot = self._bot_chat(cid)
+        if bot and changes.get("mode") not in (None, "off"):
+            raise UserError(BOT_MODE)
         info = self.tg.chat_info(cid)
         before = self.chats.get(cid)
         if changes.get("mode") not in (None, "off") and (info.get("kind") == "channel" or not info.get("joined", True)):
             raise UserError("В каналах и в чатах, где ты не участвуешь, Yukogram не отвечает — только показывает")
-        cfg = self.chats.set(cid, mode=changes.get("mode"), tone=changes.get("tone"), note=changes.get("note"),
+        # у бота режим всегда «Выкл»: и старую запись в chats.json любое изменение здесь поправит
+        cfg = self.chats.set(cid, mode="off" if bot else changes.get("mode"), tone=changes.get("tone"),
+                             note=changes.get("note"),
                              name=info["name"], star=changes.get("star"),
                              **{k: changes.get(k) for k in Chats.ARCHIVE_KEYS})
         argue = bool(self.tones.get(cfg["tone"]).get("argue"))
@@ -5058,7 +5320,8 @@ class Engine:
         for it in items:
             cfg = self.chats.get(it["id"])
             lv = self.live.get(it["id"]) or {}
-            out.append({**it, "mode": cfg["mode"], "tone": cfg["tone"], "star": bool(cfg.get("star")),
+            out.append({**it, "mode": "off" if it.get("bot") else cfg["mode"], "tone": cfg["tone"],  # бот — «Выкл»
+                        "star": bool(cfg.get("star")),
                         "flag": ("busy" if lv.get("busy") else "job" if lv.get("job")
                                  else "needs" if (lv.get("suggest") or {}).get("needs_you")
                                  else "suggest" if lv.get("suggest") or lv.get("waiting") else "")})
@@ -5077,9 +5340,11 @@ class Engine:
         await self._protect_marks(cid, history)
         cfg = self.chats.get(cid)
         info = self.tg.chat_info(cid)
-        return {"chat": {"id": cid, **info, **{k: cfg[k] for k in ("mode", "tone", "note", "star")},
-                         "rights": {"type": chat_type(cid, info["kind"]), **self.tg.rights(cid)}},
-                "messages": history, "live": self.live_public(cid)}
+        chat = {"id": cid, **info, **{k: cfg[k] for k in ("mode", "tone", "note", "star")},
+                "rights": {"type": chat_type(cid, info["kind"]), **self.tg.rights(cid)}}
+        if info.get("bot"):  # с ботом — всегда «Выкл»; клавиатура — та, что сейчас (и ушедшая дальше этой страницы)
+            chat.update(mode="off", keyboard=self._kbd_page(cid, history, newest=True))
+        return {"chat": chat, "messages": history, "live": self.live_public(cid)}
 
     async def update_settings(self, changes: dict) -> dict:
         texts_before = self.settings["journal_texts"]
@@ -5146,7 +5411,8 @@ class Engine:
 
     async def _person_model(self, key: str, name: str, kind: str, fetch: bool = True) -> dict | None:
         key = str(key)
-        if fetch and key != SERVICE_CHAT and self.tg.ready() and self.people.needs_recent(key):
+        if fetch and key != SERVICE_CHAT and self.tg.ready() and self.people.needs_recent(key) \
+                and not self._bot_chat(key):  # переписку бота «Собеседник» не качает
             lock = self._person_locks.setdefault(key, asyncio.Lock())
             async with lock:
                 if self.people.needs_recent(key):
@@ -5228,6 +5494,8 @@ class Engine:
         return await self.person_summary(key, fetch=False)
 
     async def person_card_build(self, key: str) -> dict:
+        if self._bot_chat(key):
+            raise UserError(BOT_AI)
         key = str(key)
         name, kind = self._person_name(key)
         await self._person_model(key, name, kind)  # скачает свежую переписку, если чат не выучен
@@ -5373,6 +5641,9 @@ class Engine:
         ids = [str(c) for c in chat_ids or [] if str(c) != SERVICE_CHAT][:1000 if only_new else 100]
         if not ids:
             raise UserError("Выбери хотя бы один чат")
+        ids = [c for c in ids if not self._bot_chat(c)]  # ботов — молча мимо
+        if not ids:
+            raise UserError(BOT_LEARN)
         limit = int(limit or 0)
         limit = None if limit <= 0 else max(100, min(limit, LEARN_MAX))  # 0 — весь чат
         self.learning = {"running": True, "done": 0, "total": len(ids), "current": "", "added": 0, "error": "",
@@ -5502,8 +5773,22 @@ class Engine:
         from . import demo
         cid = str(cid or "")
         if name in ("flood", "injection", "style", "money", "photo", "voice", "video", "sticker",
-                    "reactions") and not cid:
+                    "reactions", "poll") and not cid:
             raise UserError("Открой чат, в котором проверить")
+        if name == "poll":  # кто-то ещё проголосовал: проценты в пузыре меняются сами (живые итоги)
+            polls = [m for m in (self.tg._chats.get(cid) or {}).get("msgs") or []
+                     if m.get("poll") and not m["poll"].get("closed") and not m.get("deleted")]
+            if not polls:
+                raise UserError("В этом чате нет открытых опросов — открой «Друзья»")
+            mid = max(m["id"] for m in polls)
+
+            async def vote() -> None:
+                await asyncio.sleep(1)
+                await self.tg.simulate_poll_vote(cid, mid, 0)
+
+            self._spawn(vote())
+            return {"message": "Через секунду кто-то проголосует в последнем опросе этого чата — проценты поменяются "
+                               "сами."}
         if name == "reactions":  # реакция и закреп с телефона: окно узнаёт о них само, без перезагрузки
             msgs = [m for m in (self.tg._chats.get(cid) or {}).get("msgs") or [] if not m.get("service")]
             if not msgs:
