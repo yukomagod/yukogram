@@ -119,6 +119,10 @@ func NewWithOptions(options WebViewOptions) WebView {
 	_ = settings.PutAreDefaultContextMenusEnabled(true)
 	// disable developer tools
 	_ = settings.PutAreDevToolsEnabled(options.Debug)
+	// Yukogram: без всплывающей строки состояния с адресом ссылки (127.0.0.1:8765/...?token=...)
+	if err := settings.PutIsStatusBarEnabled(false); err != nil {
+		log.Printf("PutIsStatusBarEnabled: %v", err)
+	}
 
 	return w
 }
