@@ -1920,3 +1920,7 @@ span.vw-dl { color: #fff; display: inline-flex; align-items: center; gap: 6px; f
 .cname > .cn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cname > :not(.cn) { flex: none; }
 .cline .ctime, .cline .cflags { flex: none; }
+
+/* Значок без класса ic в кнопке (ICON.plus в «Добавить контакт» и т. п.): без размера SVG становится 300×150 и раздувает
+   кнопку. :where — нулевая специфичность, любое более точное правило важнее. */
+:where(.btn > svg:not(.ic)) { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
