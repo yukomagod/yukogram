@@ -1916,3 +1916,35 @@ span.vw-dl { color: #fff; display: inline-flex; align-items: center; gap: 6px; f
 .cname > .cn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cname > :not(.cn) { flex: none; }
 .cline .ctime, .cline .cflags { flex: none; }
+
+/* ---- опросы и боты ---- */
+.poll { min-width: min(280px, 100%); white-space: normal; margin: 2px 0 4px; }
+.poll-q { font-size: 15px; font-weight: 600; }
+.poll-sub { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.popt { display: block; position: relative; overflow: hidden; padding: 8px 10px; border-radius: 10px; margin: 4px 0; font-size: 14px; }
+.popt.vote { width: 100%; text-align: left; border: 0; font: inherit; font-size: 14px; color: inherit; cursor: pointer; background: color-mix(in srgb, var(--double) 10%, transparent); }
+.popt.vote:hover:not(:disabled) { background: color-mix(in srgb, var(--double) 18%, transparent); }
+.popt.vote:disabled { cursor: default; opacity: .7; }
+.popt.pick { display: flex; gap: 8px; cursor: pointer; background: color-mix(in srgb, var(--double) 10%, transparent); }
+.popt.pick input { accent-color: var(--double); }
+.popt.res { display: flex; gap: 8px; }
+.popt.res .pp { font-weight: 600; min-width: 40px; font-variant-numeric: tabular-nums; }
+.popt.res .pt, .popt.res .pp { position: relative; z-index: 1; }
+.pbar { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--double) 16%, transparent); transition: width .3s; }
+.popt.mine .pbar { background: color-mix(in srgb, var(--double) 28%, transparent); }
+.popt.right .pbar { background: var(--green-soft); }
+.popt.wrong .pbar { background: var(--red-soft); }
+.pmark { margin-left: 6px; color: var(--double); }
+.poll-go { margin-top: 6px; }
+.poll-sol { font-size: 12.5px; background: var(--amber-soft); padding: 6px 10px; border-radius: 8px; margin-top: 6px; }
+.poll-foot { font-size: 12px; color: var(--muted); margin-top: 6px; }
+.b:has(.poll) > .media { display: none; }
+.b.out .popt.vote { color: inherit; }
+@media (prefers-reduced-motion: reduce) { .pbar { transition: none; } }
+.poll-panel { width: min(480px, 100%); height: auto; max-height: min(calc(100vh / var(--zoom, 1) - 48px), 860px); }
+.pf-opt { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
+.pf-opt .inp { flex: 1; }
+.poll-panel .lbl { font-size: 13px; }
+:root.streamer .poll-panel .inp { filter: blur(6px); transition: filter .15s; }
+:root.streamer .poll-panel .inp:hover, :root.streamer .poll-panel .inp:focus { filter: none; }
+@media (max-width: 760px) { .poll-panel { height: auto; border-radius: 14px; } }

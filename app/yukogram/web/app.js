@@ -1972,6 +1972,7 @@ function renderChat() {
           <option value="sticker">Прислали стикер</option>
           <option value="deleted">Изменили и удалили сообщение</option>
           <option value="reactions">Реакция и закреп с телефона</option>
+          <option value="poll">Кто-то проголосовал в опросе</option>
           <option value="flood">10 сообщений за 3 секунды</option>
           <option value="injection">Попытка взломать промпт</option>
           <option value="money">Просят деньги</option>
@@ -2730,7 +2731,7 @@ function msgHtml(m, fresh) {
     ? `<span class="remind-opts">Напомнить: ${REMIND.map(([n, lbl]) => `<button class="chip" data-act="remind" data-id="${esc(m.id)}" data-m="${n}">${lbl}</button>`).join('')}<button class="linkbtn" data-act="remind-menu" data-id="">отмена</button></span>`
     : `<button class="rmbtn" data-act="remind-menu" data-id="${esc(m.id)}" title="Напомнить про это сообщение" aria-label="Напомнить">${ICON.alarm}</button>`) : '';
   const stickerOnly = m.media === 'sticker' && !m.text && !m.deleted ? ' sticker' : '';
-  return out + scamHtml(m) + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}${stickerOnly}" data-mid="${esc(m.id)}">${remind}${msgBtn(m)}${who}${fwdHtml(m)}${quoteHtml(m)}${photo}${playerHtml(m)}${media}${dlPill(m)}${msgTextHtml(m)}${heard}${trHtml}${editsHtml(m)}${reactsHtml(m)}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : m.edit_t ? '<span class="editmark plain" title="Сообщение изменено">изменено</span> ' : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span>${kbdHtml(m)}</div>`;
+  return out + scamHtml(m) + `<div class="b ${m.out ? 'out' : 'in'}${fresh ? ' fresh' : ''}${m.deleted ? ' del' : ''}${stickerOnly}" data-mid="${esc(m.id)}">${remind}${msgBtn(m)}${who}${fwdHtml(m)}${quoteHtml(m)}${photo}${playerHtml(m)}${media}${pollHtml(m)}${dlPill(m)}${msgTextHtml(m)}${heard}${trHtml}${editsHtml(m)}${reactsHtml(m)}<span class="t">${m.deleted ? `<span class="delmark" title="Удалено ${esc(fullTime(m.deleted))}">${ICON.trash}удалено</span> ` : ''}${m.edits && m.edits.length ? `<button class="editmark" data-act="edits-toggle" data-id="${esc(m.id)}" title="Показать, как было">изменено</button> ` : m.edit_t ? '<span class="editmark plain" title="Сообщение изменено">изменено</span> ' : ''}${m.ttl ? '<span class="ttlmark" title="Исчезающее">⏱</span> ' : ''}${tfmt(m.t)}${m.out && !m.deleted ? '<span class="tick">✓</span>' : ''}</span>${kbdHtml(m)}</div>`;
 }
 
 // Как было до правки — под сообщением, по кнопке «изменено»
@@ -3263,7 +3264,7 @@ function closeMenu() {
   $('#ctxmenu')?.remove();
 }
 document.addEventListener('click', (e) => {
-  if (!$('#ctxmenu') || e.target.closest?.('#ctxmenu, [data-act="chat-menu"], [data-act="new-menu"]')) return;
+  if (!$('#ctxmenu') || e.target.closest?.('#ctxmenu, [data-act="chat-menu"], [data-act="new-menu"], [data-act="attach"]')) return;
   closeMenu();
 }, true);
 document.addEventListener('scroll', (e) => { if (e.target?.id === 'clist' && $('#ctxmenu')) closeMenu(); }, true);
@@ -4051,7 +4052,8 @@ const QUICK_REACTIONS = ['👍', '❤', '🔥', '🤣', '😱', '😢', '🙏', 
 const EDITABLE = new Set(['', 'photo', 'video', 'gif', 'audio', 'file']);
 const MSG_MENU = [['reply', 'Ответить', 'msg-reply', 'reply'], ['forward', 'Переслать', 'msg-forward', 'forward'],
   ['copy', 'Копировать текст', 'msg-copy', 'copy'], ['edit', 'Изменить', 'msg-edit', 'edit'],
-  ['pin', 'Закрепить', 'msg-pin', 'pin'], ['select', 'Выбрать', 'msg-select', 'select'],
+  ['pin', 'Закрепить', 'msg-pin', 'pin'], ['retract', 'Отменить голос', 'msg-retract', 'undo'],
+  ['select', 'Выбрать', 'msg-select', 'select'],
   ['save', 'Скачать', 'msg-save', 'download'], ['delete', 'Удалить', 'msg-delete', 'trash']];
 
 const msgById = (id) => S.view?.messages.find((x) => String(x.id) === String(id)) || null;
@@ -4077,7 +4079,8 @@ function msgCan(m) {
     copy: !!String(m?.text || '').trim() && !rights.noforwards,
     edit: real && !!m.out && !m.fwd && !!String(m.text || '').trim() && EDITABLE.has(m.media || '')
       && (S.view.chat.kind === 'channel' || Date.now() / 1000 - m.t < EDIT_WINDOW) && canSendHere(),
-    pin: real && !!rights.pin, select: real,
+    pin: real && !!rights.pin, retract: real && !!m.poll?.voted && !m.poll.closed && !m.poll.quiz && S.view.chat.joined !== false,
+    select: real,
     save: real && SAVE_KINDS.has(m.media || '') && !rights.noforwards && !m.ttl,
     delete: real && (rights.type === 'private' || rights.type === 'basic' || !!m.out || !!rights.delete_any),
     react: real && S.view.chat.joined !== false };
@@ -5206,6 +5209,197 @@ function onDownload(ev) {
 function downloadsDirHtml() {
   return `<div class="datadir"><span class="lbl">Папка загрузок</span><code>${esc((S.state && S.state.downloads_dir) || '')}</code><button class="btn small" data-act="downloads-open">Открыть</button></div><p class="help">Сюда Yukogram сохраняет фото, видео, голосовые и файлы по кнопке «Скачать». Сам он их не открывает.</p>`;
 }
+
+// ------------------------------------------------------------------ опросы
+
+Object.assign(ICON, {
+  poll: '<svg viewBox="0 0 24 24"><path d="M5 20V10M12 20V4M19 20v-7"/></svg>',
+  undo: '<svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>',
+});
+// pollPick: «чат:номер» → Set выбранных вариантов (несколько ответов); pollBusy: у каких опросов голос в пути;
+// pollForm: окно «Новый опрос» (или null)
+Object.assign(S, { pollPick: {}, pollBusy: new Set(), pollForm: null });
+const pollKey = (cid, id) => `${cid}:${id}`;
+
+const pollShow = (p) => !!(p && (p.voted || p.closed));
+function pollLabel(p) {
+  return p.quiz ? (p.anon ? 'Анонимная викторина' : 'Викторина') : (p.anon ? 'Анонимный опрос' : 'Опрос');
+}
+function pollFoot(p) {
+  const n = Number(p.total) || 0;
+  let t = p.quiz
+    ? (n ? `${fmtNum(n)} ${plural(n, 'ответ', 'ответа', 'ответов')}` : 'Пока никто не ответил')
+    : (n ? `${fmtNum(n)} ${plural(n, 'голос', 'голоса', 'голосов')}` : 'Пока никто не голосовал');
+  if (p.closed) t += p.quiz ? ' · викторина закрыта' : ' · опрос закрыт';
+  return t;
+}
+// Без пробелов и переводов строк между тегами: у пузыря white-space: pre-wrap
+function pollHtml(m) {
+  if (m.media !== 'poll' || !m.poll || !m.id || m.deleted) return '';
+  const p = m.poll, id = esc(m.id), key = pollKey(S.cur, m.id), busy = S.pollBusy.has(key);
+  const picks = S.pollPick[key] || new Set(), show = pollShow(p), dis = busy ? ' disabled' : '';
+  const opts = (p.opts || []).map((o, i) => {
+    if (show) {
+      const pct = Math.max(0, Math.min(100, Number(o.pct) || 0));
+      const cls = `${o.chosen ? ' mine' : ''}${p.quiz && o.correct ? ' right' : ''}${p.quiz && o.chosen && !o.correct ? ' wrong' : ''}`;
+      return `<div class="popt res${cls}"><span class="pp">${pct}%</span><span class="pt">${esc(o.text)}${o.chosen ? '<b class="pmark">✓</b>' : ''}</span><i class="pbar" style="width:${pct}%"></i></div>`;
+    }
+    if (p.multi) return `<label class="popt pick"><input type="checkbox" data-poll-pick="${id}" value="${i}"${picks.has(i) ? ' checked' : ''}${dis}><span class="pt">${esc(o.text)}</span></label>`;
+    return `<button class="popt vote" type="button" data-act="poll-vote" data-id="${id}" data-i="${i}"${dis}><span class="pt">${esc(o.text)}</span></button>`;
+  }).join('');
+  const go = !show && p.multi
+    ? `<button class="btn small primary poll-go" type="button" data-act="poll-go" data-id="${id}"${!picks.size || busy ? ' disabled' : ''}>${busy ? '<span class="spin"></span>' : ''}Голосовать</button>` : '';
+  const sol = show && p.quiz && p.solution ? `<div class="poll-sol">💡 ${esc(p.solution)}</div>` : '';
+  const spin = busy && !p.multi ? '<span class="spin"></span> ' : '';
+  return `<div class="poll${show ? ' res' : ''}" data-poll="${id}"><div class="poll-q">${esc(p.q)}</div><div class="poll-sub"${p.anon ? '' : ' title="Кто как голосовал, видят все участники"'}>${esc(pollLabel(p))}</div>${opts}${go}${sol}<div class="poll-foot">${spin}${esc(pollFoot(p))}</div></div>`;
+}
+
+// ---- голос: по номеру варианта (байты вариантов в окно не приходят)
+async function pollVote(mid, picks) {
+  const cid = S.cur, m = msgById(mid);
+  if (!m || !m.poll) return;
+  const key = pollKey(cid, m.id);
+  if (S.pollBusy.has(key)) return;
+  S.pollBusy.add(key);
+  redrawMsg(m);
+  try {
+    const r = await api(`/api/chats/${enc(cid)}/msgs/vote`, { mid: Number(mid), options: picks });
+    delete S.pollPick[key];
+    patchMsg(cid, mid, { poll: r.poll });
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    S.pollBusy.delete(key);
+    if (S.cur === cid) { const m2 = msgById(mid); if (m2) redrawMsg(m2); }
+  }
+}
+async function pollRetract(mid) {
+  const cid = S.cur;
+  const r = await run(() => api(`/api/chats/${enc(cid)}/msgs/vote_retract`, { mid: Number(mid) }));
+  if (r && r.poll) patchMsg(cid, mid, { poll: r.poll });
+}
+// Галочка в опросе с несколькими ответами: пузырь не перерисовываем — только «Голосовать» серая или нет
+document.addEventListener('change', (e) => {
+  const t = e.target, id = t.dataset?.pollPick;
+  if (id === undefined) return;
+  const key = pollKey(S.cur, id), set = S.pollPick[key] || (S.pollPick[key] = new Set());
+  const i = Number(t.value);
+  if (t.checked) set.add(i); else set.delete(i);
+  const go = t.closest('.poll')?.querySelector('[data-act="poll-go"]');
+  if (go) go.disabled = !set.size || S.pollBusy.has(key);
+});
+
+// ---- новый опрос: меню у 📎 и окно «Новый опрос»
+const pollAllowed = () => canSendHere() && (S.view.chat.kind !== 'private' || !!S.view.chat.bot);
+function attachMenu(a) {
+  if ($('#ctxmenu[data-attach]')) { closeMenu(); return; }
+  const r = a.getBoundingClientRect();
+  const m = popMenu(r.left, r.top - 4, `<button class="ctx-item ic" role="menuitem" data-act="attach-file">${ICON.clip}<span>Фото, видео или файл</span></button><button class="ctx-item ic" role="menuitem" data-act="poll-new">${ICON.poll}<span>Опрос</span></button>`);
+  m.dataset.attach = '1';
+  m.style.top = Math.max(8, r.top - m.offsetHeight - 4) + 'px';
+}
+function openPollForm() {
+  if (!pollAllowed()) { toast('Здесь опрос не отправить', 'err'); return; }
+  S.pollForm = { cid: S.cur, q: '', opts: ['', ''], anon: true, multi: false, quiz: false, right: null, sol: '', busy: false,
+    channel: S.view.chat.kind === 'channel' };
+  renderPollForm();
+  $('#pf-q')?.focus();
+}
+function renderPollForm() {
+  const f = S.pollForm;
+  if (!f) return;
+  const ae = document.activeElement;
+  const keep = ae && $('#pollmodal')?.contains(ae) ? (ae.id ? '#' + ae.id : ae.dataset?.pfOpt !== undefined ? `[data-pf-opt="${ae.dataset.pfOpt}"]` : '') : '';
+  const m = modalHost('pollmodal');
+  const q = quoteFor(f.cid), qm = q != null && f.cid === S.cur ? quoteOf(msgById(q)) : null;
+  const rows = f.opts.map((t, i) => `<div class="pf-opt">${f.quiz ? `<input type="radio" name="pf-right" data-pf-right="${i}" aria-label="Правильный ответ"${f.right === i ? ' checked' : ''}>` : ''}<input class="inp" data-pf-opt="${i}" maxlength="100" placeholder="Вариант ${i + 1}" value="${esc(t)}">${f.opts.length > 2 ? `<button class="iconbtn" data-act="pf-rm" data-i="${i}" aria-label="Убрать вариант">${ICON.close}</button>` : ''}</div>`).join('');
+  m.innerHTML = `<div class="sm-back" data-act="poll-close"></div>
+    <div class="sm-panel poll-panel" role="dialog" aria-label="Новый опрос">
+      <header class="sm-head"><b>Новый опрос</b><span class="spacer"></span>
+        <button class="iconbtn" data-act="poll-close" aria-label="Закрыть">${ICON.close}</button></header>
+      <div class="sheet-body">
+        <div><div class="lbl">Вопрос</div><input class="inp" id="pf-q" maxlength="255" placeholder="Задай вопрос" value="${esc(f.q)}"></div>
+        <div><div class="lbl">Варианты ответа</div>${rows}${f.opts.length < 10
+    ? '<button class="linkbtn pf-add" data-act="pf-add">+ Добавить вариант</button>' : '<p class="help">Вариантов — не больше 10</p>'}</div>
+        <label class="sheet-opt"><input type="checkbox" id="pf-anon"${f.channel || f.anon ? ' checked' : ''}${f.channel ? ' disabled' : ''}><span>Анонимный<em>${f.channel ? 'в канале опрос всегда анонимный' : 'никто не увидит, кто как голосовал'}</em></span></label>
+        <label class="sheet-opt"><input type="checkbox" id="pf-multi"${f.multi && !f.quiz ? ' checked' : ''}${f.quiz ? ' disabled' : ''}><span>Несколько ответов<em>можно выбрать больше одного</em></span></label>
+        <label class="sheet-opt"><input type="checkbox" id="pf-quiz"${f.quiz ? ' checked' : ''}><span>Викторина<em>один правильный ответ — отметь его кружком</em></span></label>
+        ${f.quiz ? `<div><div class="lbl">Объяснение (необязательно)</div><textarea class="inp" id="pf-sol" maxlength="200" rows="2" placeholder="Покажется после ответа">${esc(f.sol)}</textarea></div>` : ''}
+        ${qm ? `<p class="help">Уйдёт ответом: ${esc(qWho(qm))} — «${esc(qText(qm))}»</p>` : ''}
+      </div>
+      <footer class="sheet-foot"><span class="spacer"></span>
+        <button class="btn ghost" data-act="poll-close">Отмена</button>
+        <button class="btn primary" data-act="pf-send"${f.busy ? ' disabled' : ''}>${f.busy ? 'Отправляю…' : 'Отправить'}</button></footer>
+    </div>`;
+  if (keep) { const el = $(keep, m); if (el) { el.focus(); if (el.setSelectionRange && el.value) el.setSelectionRange(el.value.length, el.value.length); } }
+}
+function pollFormBody(f) {
+  const options = [], at = {};
+  (f.opts || []).forEach((t, i) => { const s = String(t || '').trim(); if (s) { at[i] = options.length; options.push(s); } });
+  const quiz = !!f.quiz;
+  const correct = quiz && f.right != null && at[f.right] !== undefined ? at[f.right] : null;
+  return { question: String(f.q || '').trim(), options, anonymous: f.channel ? true : !!f.anon, multiple: !quiz && !!f.multi,
+    quiz, correct, solution: quiz ? String(f.sol || '').trim() : '' };
+}
+function pollFormCheck(b) {
+  if (!b.question) return 'Напиши вопрос';
+  if (b.options.length < 2) return 'Нужно хотя бы два варианта ответа';
+  if (b.quiz && b.correct == null) return 'Выбери правильный ответ';
+  return '';
+}
+async function pollFormSend() {
+  const f = S.pollForm;
+  if (!f || f.busy) return;
+  const body = pollFormBody(f), bad = pollFormCheck(body);
+  if (bad) { toast(bad, 'err'); return; }
+  const reply = replyToNow(f.cid);
+  f.busy = true;
+  renderPollForm();
+  try {
+    await api(`/api/chats/${enc(f.cid)}/poll`, { ...body, reply_to: reply });
+  } catch (e) {
+    toast(e.message, 'err');
+    f.busy = false;
+    if (S.pollForm === f) renderPollForm();
+    return;
+  }
+  quoteSent(f.cid, reply);
+  pollFormClose();
+}
+function pollFormClose() {
+  S.pollForm = null;
+  closeModal($('#pollmodal'));
+}
+document.addEventListener('input', (e) => {
+  const f = S.pollForm, t = e.target;
+  if (!f || !t.closest?.('#pollmodal')) return;
+  if (t.id === 'pf-q') f.q = t.value;
+  else if (t.id === 'pf-sol') f.sol = t.value;
+  else if (t.dataset.pfOpt !== undefined) f.opts[Number(t.dataset.pfOpt)] = t.value;
+});
+document.addEventListener('change', (e) => {
+  const f = S.pollForm, t = e.target;
+  if (!f || !t.closest?.('#pollmodal')) return;
+  if (t.dataset.pfRight !== undefined) f.right = Number(t.dataset.pfRight);
+  else if (t.id === 'pf-anon') f.anon = t.checked;
+  else if (t.id === 'pf-multi') f.multi = t.checked;
+  else if (t.id === 'pf-quiz') { f.quiz = t.checked; if (t.checked) f.multi = false; renderPollForm(); }
+});
+document.addEventListener('keydown', (e) => {
+  const f = S.pollForm, t = e.target;
+  if (!f || !$('#pollmodal:not(.closing)') || S.askDone || $('#ctxmenu') || e.isComposing) return;
+  const stop = () => { e.preventDefault(); e.stopImmediatePropagation(); };
+  if (e.key === 'Escape') { stop(); pollFormClose(); return; }
+  if (e.key !== 'Enter') return;
+  if (e.ctrlKey || e.metaKey) { stop(); pollFormSend(); return; }
+  if (t.id === 'pf-q') { stop(); $('[data-pf-opt="0"]')?.focus(); }
+  else if (t.dataset?.pfOpt !== undefined) {
+    stop();
+    const i = Number(t.dataset.pfOpt);
+    if (i + 1 < f.opts.length) $(`[data-pf-opt="${i + 1}"]`)?.focus();
+    else if (f.opts.length < 10) { f.opts.push(''); renderPollForm(); $(`[data-pf-opt="${f.opts.length - 1}"]`)?.focus(); }
+  }
+});
 
 // ------------------------------------------------------------------ собеседник
 
@@ -7212,8 +7406,9 @@ const ACT = {
 
 // Отправка вложений
 Object.assign(ACT, {
-  attach: () => {
+  attach: (a) => {
     if (!canSendHere()) { toast('В этот чат писать нельзя', 'err'); return; }
+    if (pollAllowed()) { attachMenu(a); return; }
     $('#attach-in')?.click();
   },
   'sheet-close': () => closeSendSheet(),
@@ -7375,6 +7570,24 @@ Object.assign(ACT, {
   'dl-cancel': (a) => dlCancel(a.dataset.id),
   'dl-show': (a) => run(() => api('/api/open-folder', { path: a.dataset.path })),
   'downloads-open': () => run(() => api('/api/open-folder', {})),
+});
+// Опросы и боты
+Object.assign(ACT, {
+  'poll-vote': (a) => pollVote(a.dataset.id, [Number(a.dataset.i)]),
+  'poll-go': (a) => pollVote(a.dataset.id, [...(S.pollPick[pollKey(S.cur, a.dataset.id)] || [])].sort((x, y) => x - y)),
+  'msg-retract': (a) => { closeMenu(); pollRetract(a.dataset.id); },
+  'attach-file': () => { closeMenu(); $('#attach-in')?.click(); },
+  'poll-new': () => { closeMenu(); openPollForm(); },
+  'poll-close': () => pollFormClose(),
+  'pf-add': () => { const f = S.pollForm; if (!f || f.opts.length >= 10) return; f.opts.push(''); renderPollForm(); $(`[data-pf-opt="${f.opts.length - 1}"]`)?.focus(); },
+  'pf-rm': (a) => {
+    const f = S.pollForm, i = Number(a.dataset.i);
+    if (!f || f.opts.length <= 2) return;
+    f.opts.splice(i, 1);
+    if (f.right === i) f.right = null; else if (f.right > i) f.right -= 1;
+    renderPollForm();
+  },
+  'pf-send': () => pollFormSend(),
 });
 // Панель закрывается щелчком мимо (поле ввода — не мимо: можно печатать и вставлять эмодзи) и по Esc
 document.addEventListener('click', (e) => {

@@ -1139,3 +1139,102 @@ class PollBotRoutes(T.EngineCase):
         self.assertEqual((st, r["error"]), (400, "Служебный чат Telegram Yukogram не открывает: туда приходят коды входа"))
         st, r = await post("/api/chats/-1005/msgs/vote", {"mid": "все", "options": [0]})
         self.assertEqual((st, r["error"]), (400, "Не понял, какое сообщение"))
+
+
+# ---- окно: чистые функции app.js, в node
+
+class NodeJS:
+    """Чистые функции окна (app.js) — в node, как WebLinkHelpers в test_protect.py. Нет node — пропуск."""
+    NAMES: tuple = ()
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.node = shutil.which("node")
+        if not cls.node:
+            raise unittest.SkipTest("node не установлен — проверка функций окна пропущена")
+        src = (T.ROOT / "app" / "yukogram" / "web" / "app.js").read_text(encoding="utf-8")
+        cls.code = "\n".join(_js_piece(src, n) for n in cls.NAMES)
+
+    def js(self, expr: str, prelude: str = ""):
+        """Значение выражения JS (JSON; промис дожидается) после объявлений NAMES; S — минимальное состояние окна."""
+        prog = ("'use strict';\nconst S = {state: {settings: {protect_links: true}}, cur: '-1005', view: null, typing: {},"
+                " pollPick: {}, pollBusy: new Set(), pressing: new Set(), kbd: {}};\n" + prelude + "\n" + self.code
+                + "\n(async () => process.stdout.write(JSON.stringify(await (" + expr + "))))();\n")
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "web.js"
+            p.write_text(prog, encoding="utf-8")
+            r = subprocess.run([self.node, str(p)], capture_output=True, encoding="utf-8", timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+
+class WebPolls(NodeJS, unittest.TestCase):
+    NAMES = ("esc", "plural", "fmtNum", "pollKey", "pollShow", "pollLabel", "pollFoot", "pollHtml", "pollFormBody",
+             "pollFormCheck")
+
+    def test_poll_bubble(self):
+        got = self.js("""(() => {
+          const P = (x) => ({q: 'Во сколько <b>?', total: 3, voted: false, closed: false, multi: false, quiz: false,
+            anon: false, opts: [{text: 'в 12', n: 2, pct: 67, chosen: false, correct: false},
+                                {text: '<i>в 14</i>', n: 1, pct: 33, chosen: false, correct: false}], ...x});
+          const voted = P({voted: true}); voted.opts[1] = {...voted.opts[1], chosen: true};
+          S.pollPick['-1005:7'] = new Set([1]);
+          const quiz = P({quiz: true, anon: true, voted: true, solution: 'Сначала <умножение>', opts: [
+            {text: '8', n: 1, pct: 33, chosen: true, correct: false}, {text: '6', n: 2, pct: 67, chosen: false, correct: true}]});
+          const out = {open: pollHtml({id: 5, media: 'poll', poll: P({})}), voted: pollHtml({id: 6, media: 'poll', poll: voted}),
+            multi: pollHtml({id: 7, media: 'poll', poll: P({multi: true, anon: true})}),
+            quiz: pollHtml({id: 8, media: 'poll', poll: quiz}), quizOpen: pollHtml({id: 9, media: 'poll', poll: P({quiz: true})}),
+            gone: [pollHtml({id: 11, media: 'poll', deleted: 1, poll: P({})}), pollHtml({id: 12, media: 'poll'}),
+                   pollHtml({id: 13, media: 'photo', poll: P({})})],
+            label: [pollLabel({anon: true}), pollLabel({anon: false}), pollLabel({quiz: true, anon: false}),
+                    pollLabel({quiz: true, anon: true})],
+            foot: [pollFoot({total: 0}), pollFoot({total: 1}), pollFoot({total: 3, closed: true}), pollFoot({total: 5, quiz: true}),
+                   pollFoot({total: 0, quiz: true}), pollFoot({total: 2, quiz: true, closed: true})]};
+          S.pollBusy.add('-1005:10');
+          out.busy = pollHtml({id: 10, media: 'poll', poll: P({})});
+          return out;
+        })()""")
+        o = got["open"]
+        self.assertEqual(o.count('data-act="poll-vote"'), 2)
+        self.assertIn('data-i="1"', o)
+        self.assertIn("&lt;b&gt;", o)
+        self.assertIn("&lt;i&gt;в 14&lt;/i&gt;", o)
+        self.assertNotIn("<i>в 14", o)
+        self.assertNotIn("pbar", o)                                      # до голоса процентов не видно
+        self.assertIn('title="Кто как голосовал, видят все участники"', o)
+        self.assertNotIn("> <", o)                                       # без пробелов между тегами
+        v = got["voted"]
+        self.assertIn('class="popt res mine"', v)
+        self.assertIn("33%", v)
+        self.assertIn("✓", v)
+        self.assertNotIn("poll-vote", v)
+        mu = got["multi"]
+        self.assertEqual(mu.count('type="checkbox"'), 2)
+        self.assertIn('value="1" checked', mu)
+        self.assertIn('data-act="poll-go" data-id="7">', mu)            # выбрано — «Голосовать» не серая
+        q = got["quiz"]
+        self.assertIn('class="popt res mine wrong"', q)
+        self.assertIn('class="popt res right"', q)
+        self.assertIn("Сначала &lt;умножение&gt;", q)
+        self.assertNotIn("poll-sol", got["quizOpen"])
+        self.assertIn("disabled", got["busy"])
+        self.assertIn('class="spin"', got["busy"])
+        self.assertEqual(got["gone"], ["", "", ""])
+        self.assertEqual(got["label"], ["Анонимный опрос", "Опрос", "Викторина", "Анонимная викторина"])
+        self.assertEqual(got["foot"], ["Пока никто не голосовал", "1 голос", "3 голоса · опрос закрыт", "5 ответов",
+                                       "Пока никто не ответил", "2 ответа · викторина закрыта"])
+
+    def test_poll_form_body(self):
+        got = self.js("""({
+          quiz: pollFormBody({q: ' Кто? ', opts: ['а', '', ' б ', 'в'], quiz: true, right: 2, sol: ' потому ', anon: false, multi: true}),
+          lost: pollFormBody({q: 'Кто?', opts: ['а', '', 'б'], quiz: true, right: 1, sol: ''}),
+          chan: pollFormBody({q: 'Кто?', opts: ['а', 'б'], anon: false, channel: true, sol: 'не викторина'}),
+          checks: [pollFormCheck({question: '', options: ['а', 'б']}), pollFormCheck({question: 'Кто?', options: ['а']}),
+                   pollFormCheck({question: 'Кто?', options: ['а', 'б'], quiz: true, correct: null}),
+                   pollFormCheck({question: 'Кто?', options: ['а', 'б'], quiz: true, correct: 0})],
+        })""")
+        self.assertEqual(got["quiz"], {"question": "Кто?", "options": ["а", "б", "в"], "anonymous": False, "multiple": False,
+                                       "quiz": True, "correct": 1, "solution": "потому"})
+        self.assertIsNone(got["lost"]["correct"])                       # правильным отметили пустой вариант
+        self.assertEqual((got["chan"]["anonymous"], got["chan"]["solution"]), (True, ""))
+        self.assertEqual(got["checks"], ["Напиши вопрос", "Нужно хотя бы два варианта ответа", "Выбери правильный ответ", ""])
