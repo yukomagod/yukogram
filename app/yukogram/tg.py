@@ -2634,10 +2634,11 @@ class TG:
             self._media_cache.pop(next(iter(self._media_cache)))
         return m
 
-    async def media_info(self, chat_id: str, msg_id: int) -> dict | None:
+    async def media_info(self, chat_id: str, msg_id: int, fresh: bool = False) -> dict | None:
         """Что во вложении — для проигрывания и скачивания: {"kind", "size", "mime", "name", "doc", "stream", "ttl"};
-        None — такого сообщения в этом чате нет. Сообщение — свежее из Telegram: удалённое не кажется живым."""
-        m = await self._media_msg(chat_id, msg_id, fresh=True)
+        None — такого сообщения в этом чате нет. Сообщение — из памяти, как у кусков (окно спрашивает на каждый Range
+        и перемотку); fresh — свежее из Telegram (перед скачиванием: удалённое не должно казаться живым)."""
+        m = await self._media_msg(chat_id, msg_id, fresh=fresh)
         if m is None:
             return None
         kind = media_kind(m)[0]

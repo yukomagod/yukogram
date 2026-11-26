@@ -211,17 +211,23 @@ class TgPlayback(TgCase):
         await t.stop()
         self.assertEqual(t._media_cache, {})                                    # вышел — память пуста
 
-    async def test_info_save_and_listened_ask_telegram_afresh(self):
-        # голосовое играло минуту назад (оно в памяти), потом его удалили или прослушали с телефона: сведения,
-        # скачивание и «прослушано» спрашивают Telegram заново — удалённое не кажется живым
+    async def test_info_is_from_memory_unless_fresh_save_and_listened_ask_afresh(self):
+        # окно играет: сведения на каждый Range и перемотку и сами куски — один запрос к Telegram на 10 минут; потом
+        # голосовое удалили или прослушали с телефона: fresh=True (перед скачиванием), скачивание и «прослушано»
+        # спрашивают Telegram заново — удалённое не кажется живым
         t, asked = await self._tg()
         msgs = [voice(5), voice(6, media_unread=True)]
         gets = self.store(t, msgs)
         self.files(t, bytes(4096))
         for mid in (5, 6):
+            self.assertEqual((await t.media_info("101", mid))["size"], 4096)
             self.assertEqual(len(b"".join([c async for c in t.stream("101", mid, 0, 9)])), 10)
+            self.assertTrue((await t.media_info("101", mid))["stream"])
+        self.assertEqual(gets, [5, 6])
         msgs[:] = [voice(6, media_unread=False)]                                # 5 удалили, 6 прослушали с телефона
-        self.assertIsNone(await t.media_info("101", 5))
+        self.assertEqual((await t.media_info("101", 5))["kind"], "voice")      # проигрыванию хватает памяти
+        self.assertIsNone(await t.media_info("101", 5, fresh=True))             # перед скачиванием — у Telegram
+        self.assertIsNone(await t.media_info("101", 5))                         # и память теперь это знает
         with self.assertRaises(UserError) as cm:
             await t.save_media("101", 5, "C:/x/a.part")
         self.assertEqual(str(cm.exception), "Этого сообщения уже нет в Telegram")
