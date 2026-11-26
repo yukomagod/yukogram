@@ -13,6 +13,7 @@ import tempfile
 import time
 import unicodedata
 import unittest
+import uuid
 from pathlib import Path
 
 import test_safety as T  # noqa: F401 — пути к app/ и временная папка данных, до импорта yukogram
@@ -2188,23 +2189,29 @@ class AccountProtection(T.EngineCase):
         self.assertLessEqual(len(again.alerts(10 ** 6)), protect.Protect.ALERTS + protect.Protect.LOGIN_KEEP)
 
     async def test_login_code_ephemeral(self) -> None:
+        # проба — код, которого в данных не бывает: «12345» демо совпадало с отметками времени и размерами в файлах
+        probe = "77" + uuid.uuid4().hex
+
+        async def latest():
+            return probe
+        self.engine.tg.latest_login_code = latest
         with _Capture() as logs:
             before = int(time.time())
             r = await self.engine.login_code()
-            self.assertEqual(r["code"], "12345")
+            self.assertEqual(r["code"], probe)
             self.assertTrue(before + 59 <= r["until"] <= int(time.time()) + 60)
             await self.engine.tg.on_service("code")
             await self.engine.devices()
         self.engine.protect.flush()
-        self.assertNotIn("12345", json.dumps(list(self.engine.journal.recent), ensure_ascii=False))
-        self.assertNotIn("12345", json.dumps(self.engine.protect.alerts(100), ensure_ascii=False))
-        self.assertNotIn("12345", "\n".join(logs.lines))
-        self.assertNotIn("12345", json.dumps(self.notified(), ensure_ascii=False))
+        self.assertNotIn(probe, json.dumps(list(self.engine.journal.recent), ensure_ascii=False))
+        self.assertNotIn(probe, json.dumps(self.engine.protect.alerts(100), ensure_ascii=False))
+        self.assertNotIn(probe, "\n".join(logs.lines))
+        self.assertNotIn(probe, json.dumps(self.notified(), ensure_ascii=False))
         seen = 0
         for f in T.DATA.rglob("*"):
             if f.is_file() and f.suffix in (".json", ".txt", ".log", ".jsonl"):
                 seen += 1
-                self.assertNotIn("12345", f.read_text(encoding="utf-8", errors="ignore"), f.name)
+                self.assertNotIn(probe, f.read_text(encoding="utf-8", errors="ignore"), f.name)
         self.assertTrue((T.DATA / "protect.json").exists(), "итоги на диске есть — и кода в них нет")
         self.assertGreater(seen, 0)
 
