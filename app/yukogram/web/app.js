@@ -1873,6 +1873,7 @@ async function openChat(id) {
   S.editing = null;
   S.pick = null;
   playerStop();
+  viewerClose();
   S.msgEdit = null;
   const c = S.chats.find((x) => x.id === id);
   if (c) c.unread = 0;
@@ -2710,7 +2711,7 @@ function msgHtml(m, fresh) {
       : `<span class="vbox ${pv}"${mediaAttrs(m)}><img loading="lazy" alt="" data-photo src="${photoUrl(S.cur, m.id)}">${vboxExtra(m)}<i>▶${esc(dur)}</i></span>`)
     : '';
   const media = m.media === 'file' && m.id && !m.deleted ? fileCard(m)
-    : m.media ? `<span class="media">${esc(mediaLabel(m.media, m.emoji))}</span>${m.text ? ' ' : ''}` : '';
+    : m.media ? `<span class="media"${labelAct(m)}>${esc(mediaLabel(m.media, m.emoji))}</span>${m.text ? ' ' : ''}` : '';
   const heard = m.heard ? `<span class="heard" title="Расшифровка Telegram — её же видит ИИ">«${esc(m.heard)}»</span>` : '';
   const who = !m.out && S.view?.chat.kind === 'group' && m.who
     ? `<span class="who" style="color:${nameColor(m.sid || m.who)}"${m.sid ? ` data-act="profile" data-id="${esc(m.sid)}" role="button" title="Профиль"` : ''}>${esc(m.who)}</span>` : '';
@@ -4418,6 +4419,7 @@ function dropMsgs(cid, ids) {
   const pl = S.pins[cid]?.list;
   if (pl && pl.some((q) => gone.has(String(q.id)))) loadPins(cid);
   if (S.play && S.play.cid === cid && gone.has(S.play.mid)) playerStop();
+  if (S.viewer && S.viewer.cid === cid && gone.has(S.viewer.id)) viewerClose();
   if (S.cur !== cid || !S.view) return;
   S.view.messages = S.view.messages.filter((m) => !gone.has(String(m.id)));
   if (S.pick) { for (const id of gone) S.pick.delete(id); if (!S.pick.size) S.pick = null; }
@@ -4557,7 +4559,8 @@ function playerHtml(m) {
   return `<div class="vplayer${music ? ' music' : ''}" data-mid="${id}"><button class="vp-btn" type="button" data-act="vp-toggle" data-id="${id}" aria-label="Слушать">${ICON.play}</button><div class="vp-main">${main}<div class="vp-meta"><span class="vp-time">${fmtLeft(m.dur || 0)}</span>${m.unheard && !m.out ? '<i class="vdot" title="Не прослушано"></i>' : ''}<button class="vp-rate" type="button" data-act="vp-rate" title="Скорость">${rateLabel()}</button></div></div></div>`;
 }
 function mediaAttrs(m) {
-  return m.media === 'videonote' && m.id ? ` data-act="round-toggle" data-id="${esc(m.id)}" role="button" tabindex="0" aria-label="Смотреть кружок"` : '';
+  if (m.media === 'videonote' && m.id) return ` data-act="round-toggle" data-id="${esc(m.id)}" role="button" tabindex="0" aria-label="Смотреть кружок"`;
+  return VW_KINDS.includes(m.media) && m.id ? ` data-act="view-open" data-id="${esc(m.id)}" role="button" tabindex="0" aria-label="Открыть"` : '';
 }
 function vboxExtra(m) {
   if (m.media === 'videonote') {
@@ -4766,6 +4769,197 @@ document.addEventListener('keydown', (e) => {
   if (!act) return;
   e.preventDefault();
   ACT[act]?.(t, e);
+});
+
+// ---- просмотр фото и видео
+Object.assign(S, { viewer: null });
+const vwFit = (w, h, W, H) => Math.min(1, W / w, H / h);
+// точка (px, py) сцены остаётся под курсором
+const vwZoomAt = (z, px, py, ns) => ({ s: ns, x: px - (px - z.x) * ns / z.s, y: py - (py - z.y) * ns / z.s });
+// меньше сцены — по центру, больше — без пустых краёв
+function vwClamp(z, w, h, W, H) {
+  const cw = w * z.s, ch = h * z.s;
+  return { s: z.s, x: cw <= W ? (W - cw) / 2 : Math.min(0, Math.max(W - cw, z.x)),
+    y: ch <= H ? (H - ch) / 2 : Math.min(0, Math.max(H - ch, z.y)) };
+}
+const VW_KINDS = ['photo', 'video', 'gif'];
+function labelAct(m) {
+  return S.state?.settings?.ui_media === false && m.id && !m.deleted && VW_KINDS.includes(m.media)
+    ? ` data-act="view-open" data-id="${esc(m.id)}" role="button" tabindex="0" aria-label="Открыть"` : '';
+}
+function viewItems() {
+  return (S.view?.messages || []).filter((m) => m.id && !(m.filtered && !S.unfiltered.has(String(m.id)))
+    && ((m.media === 'photo' && (!m.deleted || m.saved_photo)) || ((m.media === 'video' || m.media === 'gif') && !m.deleted)));
+}
+function vwStopVideo() {
+  const v = $('#viewmodal video');
+  if (!v) return;
+  v.pause();
+  v.removeAttribute('src');
+  v.load();
+}
+function viewerOpen(mid) {
+  if (!msgById(mid)) return;
+  playerStop();
+  S.viewer = { cid: S.cur, id: String(mid), z: null, drag: null, dragged: false, loading: false,
+    alone: !viewItems().some((x) => String(x.id) === String(mid)) };
+  renderViewer();
+}
+function viewerClose() {
+  if (!S.viewer) return;
+  vwStopVideo();
+  S.viewer = null;
+  closeModal($('#viewmodal'));
+}
+function viewerBarHtml(m) {
+  const who = m.out ? 'Ты' : (m.who || chatName(S.viewer ? S.viewer.cid : S.cur));
+  const cap = String(m.text || '').trim() ? `<p class="vw-cap">${esc(m.text)}</p>` : '';
+  return `<div class="vw-info"><b class="vw-who">${esc(who)}</b><span class="vw-when">${fullTime(m.t)}${m.deleted ? ' · удалено' : ''}</span>${cap}</div>`
+    + '<div class="vw-acts"><button class="btn small" data-act="vw-jump">Показать в чате</button>'
+    + `${msgCan(m).forward ? '<button class="btn small" data-act="vw-forward">Переслать</button>' : ''}</div>`;
+}
+function vwNav(items) {
+  const i = items.findIndex((x) => String(x.id) === S.viewer.id);
+  const first = i <= 0, last = i < 0 || i >= items.length - 1;
+  const more = S.view?.more !== false;
+  return { i, prevHidden: S.viewer.alone || (first && !more), nextHidden: S.viewer.alone || last,
+    spin: S.viewer.loading };
+}
+function vwButtons() {
+  const host = $('#viewmodal');
+  if (!host || !S.viewer) return;
+  const n = vwNav(viewItems());
+  const p = host.querySelector('.vw-nav.prev'), x = host.querySelector('.vw-nav.next');
+  if (p) { p.hidden = n.prevHidden; p.innerHTML = n.spin ? '<span class="spin"></span>' : '‹'; }
+  if (x) x.hidden = n.nextHidden;
+}
+function renderViewer() {
+  const V = S.viewer, m = V && msgById(V.id);
+  if (!m) { viewerClose(); return; }
+  if (S.play) playerStop();
+  vwStopVideo();
+  const items = viewItems();
+  const n = vwNav(items);
+  const url = (id) => `${photoUrl(V.cid, id)}&full=1`;
+  let att;
+  if (m.media === 'photo') att = `<img class="vw-img" alt="" draggable="false" data-act="vw-zoom" src="${url(m.id)}">`;
+  else if (S.state?.demo) att = '<p class="vw-err">В демо видео не проигрывается</p>';
+  else if (m.media === 'gif') att = `<video class="vw-video" autoplay loop muted playsinline src="${streamUrl(V.cid, m.id)}"></video>`;
+  else att = `<video class="vw-video" controls autoplay playsinline src="${streamUrl(V.cid, m.id)}"></video>`;
+  const host = modalHost('viewmodal', 'viewmodal');
+  host.innerHTML = '<div class="sm-back vw-back" data-act="vw-back"></div>'
+    + `<div class="vw-stage" data-act="vw-back">${att}</div>`
+    + `<button class="vw-nav prev" data-act="vw-prev" title="Предыдущее (←)" aria-label="Предыдущее"${n.prevHidden ? ' hidden' : ''}>‹</button>`
+    + `<button class="vw-nav next" data-act="vw-next" title="Следующее (→)" aria-label="Следующее"${n.nextHidden ? ' hidden' : ''}>›</button>`
+    + `<button class="iconbtn vw-x" data-act="vw-close" title="Закрыть (Esc)" aria-label="Закрыть">${ICON.close}</button>`
+    + `<div class="vw-bar">${viewerBarHtml(m)}</div>`;
+  const stage = host.querySelector('.vw-stage');
+  const img = stage.querySelector('img.vw-img');
+  if (img) {
+    img.addEventListener('load', () => { if (S.viewer === V && V.id === String(m.id)) { V.z = null; vwApply(); } });
+    img.addEventListener('error', () => { stage.innerHTML = '<p class="vw-err">Фото не загрузилось</p>'; });
+  }
+  const vid = stage.querySelector('video.vw-video');
+  if (vid) {
+    vid.addEventListener('error', () => {
+      stage.innerHTML = `<p class="vw-err">${S.state?.demo ? 'В демо видео не проигрывается' : 'Видео не проигрывается в окне — скачай его и открой в плеере'}</p>`;
+    });
+  }
+  if (!V.alone && n.i >= 0) {
+    for (const k of [n.i - 1, n.i + 1]) if (items[k] && items[k].media === 'photo') new Image().src = url(items[k].id);
+  }
+}
+async function viewerGo(step) {
+  const V = S.viewer;
+  if (!V || V.alone || V.loading) return;
+  let items = viewItems();
+  let i = items.findIndex((x) => String(x.id) === V.id);
+  if (i === 0 && step < 0 && S.view?.more !== false) {
+    V.loading = true;
+    vwButtons();
+    try { await loadOlder(); } finally { V.loading = false; }
+    if (S.viewer !== V) return;
+    items = viewItems();
+    i = items.findIndex((x) => String(x.id) === V.id);
+  }
+  const nb = items[i + step];
+  if (i < 0 || !nb) { vwButtons(); return; }
+  V.id = String(nb.id);
+  V.z = null;
+  renderViewer();
+}
+function vwSize() {
+  const img = $('#viewmodal .vw-img'), st = $('#viewmodal .vw-stage');
+  if (!img || !st || !img.naturalWidth) return null;
+  return { img, w: img.naturalWidth, h: img.naturalHeight, W: st.clientWidth, H: st.clientHeight, st };
+}
+function vwApply() {
+  const V = S.viewer, d = V && vwSize();
+  if (!d) return;
+  const f = vwFit(d.w, d.h, d.W, d.H);
+  V.fs = f;
+  V.z = vwClamp(V.z || { s: f, x: 0, y: 0 }, d.w, d.h, d.W, d.H);
+  d.img.style.transform = `translate(${V.z.x}px, ${V.z.y}px) scale(${V.z.s})`;
+  d.img.classList.toggle('big', V.z.s > f + 1e-6);
+}
+function vwClick(e) {
+  const V = S.viewer, d = V && vwSize();
+  if (!d) return;
+  if (V.dragged) { V.dragged = false; return; }
+  if (!V.z) vwApply();
+  const f = vwFit(d.w, d.h, d.W, d.H);
+  if (V.z.s > f + 1e-6) V.z = null;
+  else {
+    const r = d.st.getBoundingClientRect();
+    V.z = vwZoomAt(V.z, e.clientX - r.left, e.clientY - r.top, f < 1 ? 1 : 2);
+  }
+  vwApply();
+}
+document.addEventListener('wheel', (e) => {
+  const st = e.target.closest?.('#viewmodal .vw-stage');
+  const V = S.viewer, d = st && V && vwSize();
+  if (!d) return;
+  e.preventDefault();
+  if (!V.z) vwApply();
+  const f = vwFit(d.w, d.h, d.W, d.H);
+  const ns = Math.min(8, Math.max(Math.min(f, 1), e.deltaY < 0 ? V.z.s * 1.25 : V.z.s / 1.25));
+  if (ns === V.z.s) return;
+  const r = d.st.getBoundingClientRect();
+  V.z = vwZoomAt(V.z, e.clientX - r.left, e.clientY - r.top, ns);
+  vwApply();
+}, { passive: false });
+document.addEventListener('pointerdown', (e) => {
+  const V = S.viewer, d = V && e.target.closest?.('#viewmodal .vw-img') && vwSize();
+  if (!d || e.button !== 0) return;
+  V.dragged = false;
+  if (!V.z) vwApply();
+  if (d.w * V.z.s <= d.W && d.h * V.z.s <= d.H) return;
+  V.drag = { x: e.clientX, y: e.clientY, zx: V.z.x, zy: V.z.y };
+  try { d.img.setPointerCapture(e.pointerId); } catch (_) { /* не страшно */ }
+});
+document.addEventListener('pointermove', (e) => {
+  const V = S.viewer;
+  if (!V || !V.drag) return;
+  const dx = e.clientX - V.drag.x, dy = e.clientY - V.drag.y;
+  if (Math.abs(dx) > 4 || Math.abs(dy) > 4) V.dragged = true;
+  if (!V.dragged) return;
+  V.z = { s: V.z.s, x: V.drag.zx + dx, y: V.drag.zy + dy };
+  vwApply();
+});
+document.addEventListener('pointerup', () => { if (S.viewer) S.viewer.drag = null; });
+document.addEventListener('pointercancel', () => { if (S.viewer) S.viewer.drag = null; });
+window.addEventListener('resize', () => {
+  const V = S.viewer;
+  if (!V || !V.z) return;
+  if (Math.abs(V.z.s - (V.fs || 0)) < 1e-6) V.z = null;
+  vwApply();
+});
+document.addEventListener('keydown', (e) => {
+  if (!S.viewer || !$('#viewmodal:not(.closing)')) return;
+  if ($('#ctxmenu') || S.askDone || S.danger || $('#fwdmodal')) return;
+  if (e.key !== 'Escape' && e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (e.key === 'Escape') viewerClose(); else viewerGo(e.key === 'ArrowLeft' ? -1 : 1);
 });
 
 // ------------------------------------------------------------------ собеседник
@@ -6913,6 +7107,17 @@ Object.assign(ACT, {
   },
   'vp-rate': () => rateNext(),
   'round-toggle': (a) => playerToggle(a.dataset.id),
+});
+// Просмотр фото и видео
+Object.assign(ACT, {
+  'view-open': (a) => viewerOpen(a.dataset.id),
+  'vw-prev': () => viewerGo(-1),
+  'vw-next': () => viewerGo(1),
+  'vw-close': () => viewerClose(),
+  'vw-back': (a, e) => { if (e && e.target === a) viewerClose(); },
+  'vw-zoom': (a, e) => vwClick(e),
+  'vw-jump': () => { const id = S.viewer && S.viewer.id; viewerClose(); if (id) jumpTo(id); },
+  'vw-forward': () => { const id = S.viewer && S.viewer.id; viewerClose(); if (id) openForward([id]); },
 });
 // Панель закрывается щелчком мимо (поле ввода — не мимо: можно печатать и вставлять эмодзи) и по Esc
 document.addEventListener('click', (e) => {
