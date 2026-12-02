@@ -1,0 +1,216 @@
+// This is the source code of Yukogram Desktop, a fork of AyuGram Desktop,
+// which is a fork of Telegram Desktop.
+//
+// It is distributed under the GNU GPL v3 with the same terms as the code
+// it is based on, see LICENSE and LEGAL in the repository root.
+#include "yukogram/yukogram_compose.h"
+
+#include "data/data_peer.h"
+#include "data/data_peer_id.h"
+#include "ui/effects/ripple_animation.h"
+#include "ui/painter.h"
+#include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/popup_menu.h"
+#include "window/window_session_controller.h"
+#include "yukogram/yukogram_box.h"
+#include "yukogram/yukogram_brain.h"
+#include "styles/style_chat_helpers.h"
+
+namespace Yukogram {
+namespace {
+
+constexpr auto kGlyph = 0x2726; // BLACK FOUR POINTED STAR
+constexpr auto kGlyphSize = 20;
+constexpr auto kMenuTextLimit = 90;
+
+// The chat id the way Telegram's API (and so the brain) writes it.
+[[nodiscard]] QString BrainChatId(PeerId id) {
+	if (peerIsUser(id)) {
+		return QString::number(qint64(peerToUser(id).bare));
+	} else if (peerIsChat(id)) {
+		return QString::number(-qint64(peerToChat(id).bare));
+	} else if (peerIsChannel(id)) {
+		return QString::number(
+			-1000000000000LL - qint64(peerToChannel(id).bare));
+	}
+	return QString();
+}
+
+[[nodiscard]] QString MenuText(const QString &text) {
+	auto result = text.simplified();
+	if (result.size() > kMenuTextLimit) {
+		result = result.left(kMenuTextLimit - 1) + QChar(0x2026);
+	}
+	// A single ampersand would make the next letter a hot key.
+	return result.replace(QLatin1Char('&'), QStringLiteral("&&"));
+}
+
+} // namespace
+
+SuggestButton::SuggestButton(QWidget *parent, const style::IconButton &st)
+: RippleButton(parent, st.ripple)
+, _st(st) {
+	resize(_st.width, _st.height);
+	setCursor(style::cur_pointer);
+}
+
+void SuggestButton::setBusy(bool busy) {
+	if (_busy == busy) {
+		return;
+	}
+	_busy = busy;
+	update();
+}
+
+void SuggestButton::paintEvent(QPaintEvent *e) {
+	Painter p(this);
+	PainterHighQualityEnabler hq(p);
+
+	const auto over = isDown() || isOver() || forceRippled();
+	paintRipple(p, _st.rippleAreaPosition);
+
+	auto font = st::semiboldFont->f;
+	font.setPixelSize(kGlyphSize);
+	p.setFont(font);
+	p.setPen(over ? st::historyComposeIconFgOver : st::historyComposeIconFg);
+	p.setOpacity(_busy ? 0.4 : 1.);
+	p.drawText(rect(), Qt::AlignCenter, QString(QChar(kGlyph)));
+}
+
+void SuggestButton::onStateChanged(State was, StateChangeSource source) {
+	RippleButton::onStateChanged(was, source);
+	update();
+}
+
+QImage SuggestButton::prepareRippleMask() const {
+	return Ui::RippleAnimation::EllipseMask(
+		QSize(_st.rippleAreaSize, _st.rippleAreaSize));
+}
+
+QPoint SuggestButton::prepareRippleStartPosition() const {
+	const auto result = mapFromGlobal(QCursor::pos()) - _st.rippleAreaPosition;
+	const auto rect = QRect(0, 0, _st.rippleAreaSize, _st.rippleAreaSize);
+	return rect.contains(result)
+		? result
+		: DisabledRippleStartPosition();
+}
+
+ComposeSuggest::ComposeSuggest(
+	not_null<QWidget*> parent,
+	not_null<Window::SessionController*> controller,
+	not_null<Ui::InputField*> field,
+	Fn<PeerData*()> peer)
+: _controller(controller)
+, _field(field)
+, _peer(std::move(peer))
+, _button(base::make_unique_q<SuggestButton>(
+	parent,
+	st::historyAttach)) {
+	_button->hide();
+	_button->setAccessibleName(QString::fromUtf8("Yukogram: подсказать ответ"));
+	_button->setClickedCallback([=] {
+		request(QString());
+	});
+}
+
+bool ComposeSuggest::setShown(bool shown) {
+	const auto enabled = shown && Brain::Instance().settings().enabled;
+	if (_button->isHidden() == !enabled) {
+		return false;
+	}
+	_button->setVisible(enabled);
+	return true;
+}
+
+bool ComposeSuggest::shown() const {
+	return !_button->isHidden();
+}
+
+int ComposeSuggest::width() const {
+	return _button->width();
+}
+
+void ComposeSuggest::moveToRight(int right, int top) {
+	_button->moveToRight(right, top);
+}
+
+void ComposeSuggest::request(const QString &hint) {
+	const auto peer = _peer();
+	if (!peer) {
+		return;
+	}
+	if (_busy) {
+		_controller->showToast(
+			QString::fromUtf8("Yukogram уже думает над ответом…"));
+		return;
+	}
+	const auto chatId = BrainChatId(peer->id);
+	if (chatId.isEmpty()) {
+		return;
+	}
+	const auto peerId = peer->id;
+	_busy = true;
+	_button->setBusy(true);
+	Brain::Instance().suggest(chatId, hint, crl::guard(this, [=](Suggestion result) {
+		_busy = false;
+		_button->setBusy(false);
+		const auto current = _peer();
+		if (!current || current->id != peerId) {
+			return; // The user went to another chat meanwhile.
+		}
+		if (!result.ok) {
+			_controller->showToast(result.error);
+			return;
+		}
+		const auto summary = result.needsYou
+			? (QString::fromUtf8("Лучше ответить самому")
+				+ (result.reason.isEmpty()
+					? QString()
+					: QString::fromUtf8(": ") + result.reason))
+			: QString();
+		showVariants(peerId, summary, std::move(result.variants));
+	}));
+}
+
+void ComposeSuggest::showVariants(
+		PeerId peerId,
+		const QString &summary,
+		std::vector<QStringList> variants) {
+	Q_UNUSED(peerId);
+	_menu = base::make_unique_q<Ui::PopupMenu>(_button.get());
+	if (!summary.isEmpty()) {
+		_menu->addAction(MenuText(QString(QChar(0x26A0)) + QLatin1Char(' ') + summary), [] {});
+		_menu->addSeparator();
+	}
+	for (const auto &messages : variants) {
+		const auto text = messages.join(QLatin1Char('\n'));
+		_menu->addAction(MenuText(text), crl::guard(this, [=] {
+			insert(text);
+		}));
+	}
+	_menu->addSeparator();
+	_menu->addAction(
+		QString::fromUtf8("Ещё варианты"),
+		crl::guard(this, [=] { request(QString()); }));
+	_menu->addAction(
+		QString::fromUtf8("Настроить Yukogram…"),
+		crl::guard(this, [=] { openSettings(); }));
+	_menu->popup(QCursor::pos());
+}
+
+void ComposeSuggest::insert(const QString &text) {
+	_field->setText(text);
+	auto cursor = _field->textCursor();
+	cursor.movePosition(QTextCursor::End);
+	_field->setTextCursor(cursor);
+	_field->setFocus();
+}
+
+void ComposeSuggest::openSettings() {
+	const auto controller = _controller;
+	controller->show(Box<SettingsBox>([=](QString text) {
+		controller->showToast(text);
+	}));
+}
+
+} // namespace Yukogram

@@ -223,6 +223,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/utils/telegram_helpers.h"
 #include "ayu/features/message_shot/message_shot.h"
 #include "ayu/features/forward/ayu_forward.h"
+
+// Yukogram includes
+#include "yukogram/yukogram_compose.h"
 #include "boxes/abstract_box.h"
 
 
@@ -602,6 +605,11 @@ HistoryWidget::HistoryWidget(
 
 	setupFastButtonMode();
 	initAiButton();
+	_yukogram = std::make_unique<Yukogram::ComposeSuggest>(
+		this,
+		controller,
+		_field.data(),
+		[=] { return _peer; });
 	initSendAsFileButton();
 	initExpandButton();
 	initDiscardRichDraftButton();
@@ -7444,7 +7452,21 @@ bool HistoryWidget::textExceedsMaxSize() const {
 			> Data::PremiumLimits(&session()).messageLengthCurrent());
 }
 
+void HistoryWidget::updateYukogramVisibility() {
+	if (!_yukogram) {
+		return;
+	}
+	const auto shown = (_peer != nullptr)
+		&& _send->isVisible()
+		&& _field->isVisible()
+		&& !_voiceRecordBar->isActive();
+	if (_yukogram->setShown(shown)) {
+		updateFieldSize();
+	}
+}
+
 void HistoryWidget::updateAiButtonVisibility() {
+	updateYukogramVisibility();
 	const auto hidden = !hasEnoughLinesForAi()
 		|| !_send->isVisible()
 		|| !_field->isVisible();
@@ -7654,6 +7676,10 @@ void HistoryWidget::moveFieldControls() {
 		_scheduled->moveToRight(right, buttonsBottom);
 		right += _scheduled->width();
 	}
+	if (_yukogram && _yukogram->shown()) {
+		_yukogram->moveToRight(right, buttonsBottom);
+		right += _yukogram->width();
+	}
 	if (_ttlInfo) {
 		_ttlInfo->move(width() - right - _ttlInfo->width(), buttonsBottom);
 	}
@@ -7725,6 +7751,9 @@ void HistoryWidget::updateFieldSize() {
 	}
 	if (_scheduled && !_scheduled->isHidden()) {
 		fieldWidth -= _scheduled->width();
+	}
+	if (_yukogram && _yukogram->shown()) {
+		fieldWidth -= _yukogram->width();
 	}
 	if (_ttlInfo && _ttlInfo->isVisible() && settings.showAutoDeleteButtonInMessageField()) {
 		fieldWidth -= _ttlInfo->width();

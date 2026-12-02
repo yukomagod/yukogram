@@ -261,11 +261,21 @@ if (NOT DESKTOP_APP_DISABLE_SWIFT6)
     telegram_add_apple_swift_runtime(Telegram)
 endif()
 
+set(yukogram_files
+        yukogram/yukogram_box.cpp
+        yukogram/yukogram_box.h
+        yukogram/yukogram_brain.cpp
+        yukogram/yukogram_brain.h
+        yukogram/yukogram_compose.cpp
+        yukogram/yukogram_compose.h
+)
+
 target_precompile_headers(Telegram PRIVATE $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:${src_loc}/stdafx.h>)
 nice_target_sources(Telegram ${src_loc}
 PRIVATE
     ${style_files}
     ${ayugram_files}
+    ${yukogram_files}
 
     api/api_attached_stickers.cpp
     api/api_attached_stickers.h

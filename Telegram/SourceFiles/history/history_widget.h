@@ -139,6 +139,10 @@ using AiTooltipManager = ComposeTooltipManager;
 struct VoiceToSend;
 } // namespace HistoryView::Controls
 
+namespace Yukogram {
+class ComposeSuggest;
+} // namespace Yukogram
+
 class BotKeyboard;
 class HistoryInner;
 
@@ -568,6 +572,7 @@ private:
 	void updateFieldSize();
 	void initAiButton();
 	void updateAiButtonVisibility();
+	void updateYukogramVisibility();
 	void updateAiButtonGeometry();
 	void showAiComposeBox();
 	void triggerAiApplyInPlace();
@@ -955,6 +960,7 @@ private:
 	rpl::lifetime _subsectionCheckLifetime;
 	rpl::lifetime _subsectionTopicsLifetime;
 	std::unique_ptr<HistoryView::Controls::AiTooltipManager> _aiTooltipManager;
+	std::unique_ptr<Yukogram::ComposeSuggest> _yukogram;
 	std::unique_ptr<HistoryView::Controls::AiTooltipManager> _sendAsFileTooltipManager;
 	std::shared_ptr<Ui::ChatStyle> _fieldChatStyle;
 	bool _cmdStartShown = false;
