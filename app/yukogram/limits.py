@@ -27,10 +27,10 @@ from .config import load_json, save_json
 
 WINDOWS = {  # окно → как назвать его по-русски
     "five_hour": "5 часов",
-    "seven_day": "Неделя",
-    "seven_day_opus": "Неделя · Opus",
-    "seven_day_sonnet": "Неделя · Sonnet",
-    "seven_day_overage_included": "Неделя · с доплатой",
+    "seven_day": "Неделя — все модели",
+    "seven_day_opus": "Неделя — Opus",
+    "seven_day_sonnet": "Неделя — Sonnet",
+    "seven_day_overage_included": "Неделя — Fable",  # так Claude Code называет это окно у себя («Fable limit»)
     "overage": "Доплата",
 }
 ORDER = list(WINDOWS)
