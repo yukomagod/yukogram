@@ -617,45 +617,50 @@ jobs:
             throw "configure.bat failed with exit code $LASTEXITCODE."
           }
 
-      # The memory log is for diagnosing "C1060: compiler is out of heap
-      # space", which the 2-core 8 GB runner hit after ~2 hours of
-      # compiling: a sample every 2 minutes, printed when the build ends.
+      # With /MP (which cmake_helpers sets) MSBuild runs one long-lived
+      # cl.exe worker per core over all the sources of the project, and
+      # each worker's memory grows with every file it compiles, from
+      # 0.3 GB to 8 GB in two hours: the build died with "C1060: compiler
+      # is out of heap space" and "C3859: Failed to create virtual memory
+      # for PCH" on both the 8 GB and the 16 GB runners. MultiToolTask
+      # makes MSBuild start a separate cl.exe for every source file, so
+      # the memory is returned after each one.
+      #
+      # The memory samples are written to the log while the build runs
+      # (every 2 minutes), to see that it stays flat.
       - name: Build AyuGram.exe.
         id: build
         if: steps.decide.outputs.build == 'true'
         shell: pwsh
         run: |
-          $log = Join-Path $env:RUNNER_TEMP 'memory.log'
-          Remove-Item $log -ErrorAction SilentlyContinue
-          $pagefiles = (Get-CimInstance Win32_PageFileUsage | ForEach-Object { "$($_.Name) $($_.AllocatedBaseSize) MB" }) -join '; '
-          "Page files: $pagefiles" | Set-Content $log
-          $sampler = Start-Job -ArgumentList $log -ScriptBlock {
-            param($log)
-            while ($true) {
-              $os = Get-CimInstance Win32_OperatingSystem
-              $top = Get-Process -ErrorAction SilentlyContinue `
-                | Sort-Object PrivateMemorySize64 -Descending `
-                | Select-Object -First 4 `
-                | ForEach-Object { '{0} {1:N0} MB' -f $_.ProcessName, ($_.PrivateMemorySize64 / 1MB) }
-              $compilers = @(Get-Process -Name cl -ErrorAction SilentlyContinue).Count
-              '{0:HH:mm} free RAM {1:N0} MB, free commit {2:N0} of {3:N0} MB, cl.exe: {4}; top: {5}' -f `
-                (Get-Date), ($os.FreePhysicalMemory / 1KB), ($os.FreeVirtualMemory / 1KB), `
-                ($os.TotalVirtualMemorySize / 1KB), $compilers, ($top -join ', ') | Add-Content $log
-              Start-Sleep -Seconds 120
-            }
+          function Write-Memory {
+            $os = Get-CimInstance Win32_OperatingSystem
+            $top = Get-Process -ErrorAction SilentlyContinue `
+              | Sort-Object PrivateMemorySize64 -Descending `
+              | Select-Object -First 4 `
+              | ForEach-Object { '{0} {1:N0} MB' -f $_.ProcessName, ($_.PrivateMemorySize64 / 1MB) }
+            $compilers = @(Get-Process -Name cl -ErrorAction SilentlyContinue).Count
+            Write-Host ('[memory {0:HH:mm}] free RAM {1:N0} MB, free commit {2:N0} of {3:N0} MB, cl.exe: {4}; top: {5}' -f `
+              (Get-Date), ($os.FreePhysicalMemory / 1KB), ($os.FreeVirtualMemory / 1KB), `
+              ($os.TotalVirtualMemorySize / 1KB), $compilers, ($top -join ', '))
           }
+          $pagefiles = (Get-CimInstance Win32_PageFileUsage | ForEach-Object { "$($_.Name) $($_.AllocatedBaseSize) MB" }) -join '; '
+          Write-Host "Page files: $pagefiles"
           # As in the Libraries step: no PowerShell 7 modules for children.
           $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
           Set-Location "$env:TBUILD\$env:REPO_NAME\out"
-          & cmake --build . --config Release --parallel
-          $code = $LASTEXITCODE
-          Stop-Job $sampler
-          Remove-Job $sampler -Force
-          Write-Host '::group::Memory during the build'
-          Get-Content $log | ForEach-Object { Write-Host $_ }
-          Write-Host '::endgroup::'
-          if ($code -ne 0) {
-            throw "cmake --build failed with exit code $code."
+          $build = Start-Process -FilePath cmake -NoNewWindow -PassThru -ArgumentList @(
+            '--build', '.', '--config', 'Release', '--parallel', '--',
+            '/p:UseMultiToolTask=true', '/p:EnforceProcessCountAcrossBuilds=true')
+          # Keeps the process handle, without it ExitCode may stay empty.
+          $null = $build.Handle
+          Write-Memory
+          while (-not $build.WaitForExit(120000)) {
+            Write-Memory
+          }
+          Write-Memory
+          if ($build.ExitCode -ne 0) {
+            throw "cmake --build failed with exit code $($build.ExitCode)."
           }
 
       # A portable-style archive, like the canary's: while the
