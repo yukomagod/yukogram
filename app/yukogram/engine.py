@@ -3433,6 +3433,9 @@ class Engine:
             raise UserError("В этом чате пока нет сообщений")
         if for_auto and history[-1]["out"]:
             return None
+        human = lambda m: not m.get("out") and not m.get("from_bot")  # сообщение бота — не тот, кому отвечает ИИ
+        if for_auto and next((m for m in reversed(history) if not m.get("from_bot")), {"out": True})["out"]:
+            return None  # после твоего последнего сообщения писали одни боты — отвечать некому
         target = None
         if to and info["kind"] == "group":  # в группе ты выбрал, кому отвечать
             target = next((m for m in history if m.get("id") == to and not m.get("out")), None)
@@ -3448,13 +3451,13 @@ class Engine:
         res = await self.brain.generate(chat_title=info["name"], chat_kind=info["kind"], note=cfg["note"],
                                         history=history, tone=tone, hint=hint, n=n, for_auto=for_auto,
                                         person=person, target=target, images=seen["images"], extras=extras)
-        last_in_msg = target or next((m for m in reversed(history) if not m.get("out") and m.get("id")), None)
+        last_in_msg = target or next((m for m in reversed(history) if human(m) and m.get("id")), None)
         res["react_to"] = last_in_msg["id"] if last_in_msg else None  # реакция — на это сообщение
         tail = []  # входящие после твоего последнего сообщения — на них и отвечаем (их же видят стоп-слова)
         for m in reversed(history):
             if m.get("out"):
                 break
-            if m.get("id"):
+            if m.get("id") and not m.get("from_bot"):
                 tail.append(m["id"])
         res["last_in_ids"] = [target["id"]] if target else tail[::-1]
         res["seen"] = {"photos": seen.get("photos", 0), "stickers": seen.get("stickers", 0), "voices": seen["voices"],
@@ -3468,7 +3471,7 @@ class Engine:
         res.update(tone=tone["id"], hint=hint, id=uuid.uuid4().hex[:10], created=time.time(), argue=argue,
                    person_used=_person_used(person))
         if info["kind"] == "group" and not target:  # в группе авто-ответ уходит reply на того, кто обратился
-            last_in = next((m for m in reversed(history) if not m.get("out")), None)
+            last_in = next((m for m in reversed(history) if human(m)), None)
             if last_in and last_in.get("id"):
                 res["reply_to"] = last_in["id"]
         self._keep_prompt(res)
@@ -5251,7 +5254,14 @@ class Engine:
     def _bot_chat(self, cid) -> bool:
         """Чат с ботом — единственная проверка «это бот» на входах ИИ: туда ИИ Yukogram не заходит ни одним путём.
         Сообщение бота в группе узнаётся по from_bot у события (_on_message, _protect_message)."""
-        return bool(self.tg.chat_info(str(cid)).get("bot"))
+        cid = str(cid).strip()
+        if cid.lstrip("-").isdigit():
+            cid = str(int(cid))  # «0950» — тот же чат, что «950»
+        info = self.tg.chat_info(cid)
+        if "bot" in info:
+            return bool(info["bot"])
+        # Telegram ещё не назвал чат (первые секунды после запуска) — берём то, что помнит снимок списка чатов
+        return bool((self.snap.chat(cid) or {}).get("bot"))
 
     # Клавиатура бота под полем ввода: движок помнит то, что её решает (_kbd_tail), — по новым сообщениям чата с ботом
     # (его и твоим) и по страницам переписки. Она держится, пока бот её не скрыл, даже когда её сообщение ушло дальше
@@ -5419,6 +5429,8 @@ class Engine:
         """Команды и описание бота — для списка команд по «/» и «Запустить»: {"commands", "about"}. Только у бота."""
         cid = str(cid)
         self._closed(cid)
+        if not self.tg.ready():
+            raise self._no_tg()  # окно уже знает бота из снимка — «Это не чат с ботом» ему ни к чему
         if not self._bot_chat(cid):
             raise UserError(NOT_BOT)
         return await self._ask_tg(self.tg.bot_info(cid))
@@ -6035,6 +6047,8 @@ class Engine:
     async def sandbox(self, data: dict) -> dict:
         self.style_check()
         key = str(data.get("person") or "").strip()
+        if key and self._bot_chat(key):
+            raise UserError(BOT_AI)
         name, kind = self._person_name(key) if key else ("", "private")
         who = (str(data.get("who") or "").strip() or name or "Собеседник")[:60]
         history = sandbox_history(data.get("lines", ""), who)

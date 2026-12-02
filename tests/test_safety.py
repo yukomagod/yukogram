@@ -87,6 +87,7 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
     CHAT = "102"  # Макс, личка
 
     async def asyncSetUp(self) -> None:
+        asyncio.get_running_loop().slow_callback_duration = 2.0  # отладочный режим unittest иначе сыплет «took 0.2 seconds»
         clean_data()
         demo.CHAOS.update(ai_down=0, style=0, flood_wait=0)
         self.engine = Engine(demo=True)

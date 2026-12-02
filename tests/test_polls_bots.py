@@ -838,12 +838,105 @@ class BotsNeverReachAI(T.EngineCase):
             self.assertTrue(await T.until(lambda: not e.learning["running"]))
         self.assertEqual(self.fake.calls, 0)
 
+    # ---- ответ ИИ в группе адресован человеку, а не боту, что написал позже ----
+
+    def bot_in_group(self, text="Розыгрыш! Жми кнопку"):
+        """Бот пишет в группе «Друзья»: в переписке — со from_bot, как его отдаёт msg_dict."""
+        e = self.engine
+        e.tg._next += 1
+        bot = {"id": e.tg._next, "out": False, "t": int(time.time()), "who": "Бот раздач", "text": text, "media": "",
+               "emoji": "", "fwd": False, "sid": "5550001", "from_bot": True}
+        e.tg._chats["-1005"]["msgs"].append(bot)
+        return bot
+
+    async def test_group_auto_reply_goes_to_the_person_not_to_a_bot(self):
+        e = self.engine
+        e.settings.update({"groups_only_mentions": False})
+        self.set_chat("-1005", mode="auto")
+        await e.tg.simulate("-1005", "кто в субботу едет? отпишитесь")
+        human = e.tg._chats["-1005"]["msgs"][-1]["id"]
+        bot = self.bot_in_group()
+        await e._on_message({"chat_id": "-1005", "name": "Друзья", "kind": "group", "mentioned": False,
+                             "reply_to_me": False, "contact": False, "tg_scam": False, "bot": False,
+                             "from_bot": True}, dict(bot))
+        self.assertTrue(await T.until(lambda: bool(self.outs("-1005")), 5))
+        self.assertEqual([m.get("reply_to") for m in self.outs("-1005")], [human])
+
+    async def test_generate_skips_bot_messages_for_reply_and_reaction(self):
+        e = self.engine
+        await e.tg.simulate("-1005", "кто в субботу едет? отпишитесь")
+        human = e.tg._chats["-1005"]["msgs"][-1]["id"]
+        bot = self.bot_in_group()
+        res = await e._generate("-1005", for_auto=True)
+        self.assertEqual((res["reply_to"], res["react_to"], res["last_in_ids"]), (human, human, [human]))
+        self.assertNotEqual(res["reply_to"], bot["id"])
+
+    async def test_generate_for_auto_does_nothing_when_only_bots_spoke_after_me(self):
+        e = self.engine
+        mine = {"id": 990701, "out": True, "t": int(time.time()), "who": "", "text": "я буду", "media": "", "emoji": "",
+                "fwd": False, "sid": ""}
+        e.tg._chats["-1005"]["msgs"].append(mine)
+        self.bot_in_group()
+        self.assertIsNone(await e._generate("-1005", for_auto=True))
+        self.assertEqual(self.fake.calls, 0)
+
+    async def test_msg_dict_marks_messages_from_bots(self):
+        from types import SimpleNamespace as NS
+        m = FakeMsg("привет")
+        self.assertNotIn("from_bot", tg.msg_dict(m))
+        m.sender = NS(bot=True)
+        self.assertTrue(tg.msg_dict(m)["from_bot"])
+        m.sender = NS(bot=False)
+        self.assertNotIn("from_bot", tg.msg_dict(m))
+        m.sender, m.out = NS(bot=True), True
+        self.assertNotIn("from_bot", tg.msg_dict(m))           # своё — не «от бота»
+
     async def test_bot_message_in_a_group_translates_on_click(self):
         """«Перевести» у сообщения бота в группе — можно: это твой щелчок; закрыт только чат с ботом (PF10)."""
         e = self.engine
         mod = next(m for m in e.tg._chats["-1006"]["msgs"] if m.get("buttons"))     # «Модератор» с «✅ Я не бот»
         self.assertTrue(await e.translate("-1006", mod["id"]))
         self.assertEqual(self.fake.calls, 1)
+
+
+class BotGateEarly(T.EngineCase):
+    """Первые секунды после запуска: список чатов из снимка, а Telegram ещё не сказал, кто бот (tg._chats пуст)."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await self.engine.chats_list()                       # чаты попадают в снимок, в том числе «Демо-бот» (950)
+        self.assertTrue(self.engine.snap.chat("950")["bot"])
+        self.engine.tg._chats.clear()
+        self.engine.tg.state = "connecting"
+
+    async def test_bot_chat_falls_back_to_the_snapshot(self):
+        e = self.engine
+        self.assertEqual((e._bot_chat("950"), e._bot_chat("102"), e._bot_chat("424242")), (True, False, False))
+
+    async def test_bot_chat_ids_are_normalised(self):
+        e = self.engine
+        self.assertEqual((e._bot_chat("0950"), e._bot_chat(950), e._bot_chat(" 950 "), e._bot_chat("0102")),
+                         (True, True, True, False))
+        e.tg.state = "ready"
+        await e.tg.start()                                   # Telegram знает чаты: решает он, а не снимок
+        self.assertEqual((e._bot_chat("0950"), e._bot_chat("00102")), (True, False))
+
+    async def test_ai_doors_closed_before_telegram_knows_the_chat(self):
+        e = self.engine
+        e.fchecks.put("tg:950:9", {"key": "tg:950:9", "cid": "950", "mid": 9, "name": "x.exe", "status": "warn",
+                                   "title": "Программа", "reasons": [], "engines": [], "origin": [], "facts": {}})
+        with self.assertRaises(UserError) as cm:
+            await e.file_check_explain("tg:950:9")
+        self.assertEqual(str(cm.exception), engine.BOT_AI)
+        with self.assertRaises(UserError) as cm:
+            await e.suggest("0950")
+        self.assertEqual(str(cm.exception), engine.BOT_AI)
+        self.assertEqual(self.fake.calls, 0)
+
+    async def test_bot_info_says_connecting_not_a_human(self):
+        with self.assertRaises(UserError) as cm:
+            await self.engine.bot_info("950")
+        self.assertEqual(str(cm.exception), tg.CONNECTING_TEXT)
 
 
 class EnginePollsBots(T.EngineCase):
@@ -1315,8 +1408,17 @@ class WebBots(NodeJS, unittest.TestCase):
         self.assertEqual([c["id"] for c in got["group"]], ["a"])
 
 
+STALE_PRELUDE = """const log = [];
+let api = async () => null;
+const enc = encodeURIComponent, $ = () => null, autoGrow = () => {}, syncSendMic = () => {};
+const renderChatHead = () => {}, renderMsgs = () => {}, renderCbar = () => {}, renderChat = () => {};
+const botChatAfterRender = () => log.push('botChatAfterRender'), loadBot = (c) => log.push('loadBot:' + c);
+const loadPerson = () => log.push('loadPerson'), personShown = () => false, loadScheduled = () => {}, loadPins = () => {};
+const document = {activeElement: null};"""
+
+
 class WebBotChat(NodeJS, unittest.TestCase):
-    NAMES = ("esc", "BUTTON_PHONE", "cmdMatch", "botKbdHtml", "botKbdOpen", "botKbdPlaceholder", "botOnKeyboard",
+    NAMES = ("archNothingSaved", "archWarnHtml", "refreshStaleChat", "globHtml", "KIND_RU", "transferHtml", "readSandboxForm", "esc", "BUTTON_PHONE", "cmdMatch", "botKbdHtml", "botKbdOpen", "botKbdPlaceholder", "botOnKeyboard",
              "botOnMessage", "cmdsHtml", "cmdsLive")
 
     def test_commands_and_keyboard(self):
@@ -1370,6 +1472,81 @@ class WebBotChat(NodeJS, unittest.TestCase):
         got = self.js("[botKbdPlaceholder(null), botKbdPlaceholder({force: true, placeholder: 'Твоё имя'}), "
                       "botKbdPlaceholder({rows: [], placeholder: ''}), botKbdPlaceholder({rows: [[{}]], placeholder: 'Выбери кнопку'})]")
         self.assertEqual(got, ["Сообщение", "Твоё имя", "Сообщение", "Выбери кнопку"])
+
+    def test_stale_bot_chat_gets_keyboard_and_commands_when_telegram_connects(self):
+        """Чат с ботом открыт из снимка: когда приходит свежий вид, клавиатура рисуется, а команды запрашиваются."""
+        got = self.js("""(async () => {
+          S.cur = '950'; S.refreshing = null;
+          S.view = {stale: true, chat: {kind: 'private', can_post: true, joined: true, bot: true}, messages: []};
+          const fresh = {chat: {kind: 'private', can_post: true, joined: true, bot: true, keyboard: {mid: 3, rows: []}}, messages: []};
+          api = async () => fresh;
+          await refreshStaleChat();
+          return {log, shown: S.view === fresh};
+        })()""", prelude=STALE_PRELUDE)
+        self.assertEqual(got["shown"], True)
+        self.assertEqual([x for x in got["log"] if x in ("botChatAfterRender", "loadBot:950", "loadPerson")],
+                         ["botChatAfterRender", "loadBot:950"])
+        human = self.js("""(async () => {
+          S.cur = '101'; S.refreshing = null;
+          S.view = {stale: true, chat: {kind: 'private', can_post: true, joined: true, bot: false}, messages: []};
+          api = async () => ({chat: {kind: 'private', can_post: true, joined: true, bot: false}, messages: []});
+          await refreshStaleChat();
+          return log;
+        })()""", prelude=STALE_PRELUDE)
+        self.assertEqual([x for x in human if x in ("botChatAfterRender", "loadBot:101", "loadPerson")], ["loadPerson"])
+
+    def test_global_search_calls_a_bot_a_bot(self):
+        got = self.js("""(() => {
+          S.chats = [];
+          S.globHits = [{id: '9', name: 'Погода', kind: 'private', bot: true, username: 'weather_bot'},
+                        {id: '8', name: 'Макс', kind: 'private', username: 'max'}];
+          return globHtml();
+        })()""", prelude="const ICON = {}, avatar = () => '', fmtNum = String, plural = () => '';")
+        bot_row, human_row = got.split('data-act="glob-open"')[1:]
+        self.assertIn("@weather_bot · бот", bot_row)
+        self.assertIn("🤖", bot_row)
+        self.assertNotIn("человек", bot_row)
+        self.assertIn("@max · человек", human_row)
+        self.assertNotIn("🤖", human_row)
+
+    def test_failed_style_offers_no_save_links(self):
+        """«Мой стиль» с ошибкой чтения: сервер копию не отдаст (409), поэтому ссылок «Сохранить … в файл» нет."""
+        got = self.js("""({bad: (S.style = {error: 'не прочитался'}, transferHtml()),
+                          ok: (S.style = {messages: 3}, transferHtml())})""",
+                      prelude="const TOKEN = 't', enc = encodeURIComponent, dataDirHtml = () => '';")
+        self.assertNotIn("/api/backup", got["bad"])
+        self.assertIn('data-act="restore-pick"', got["bad"])
+        self.assertEqual(got["ok"].count("/api/backup"), 2)
+
+    def test_sandbox_keeps_the_chosen_person_while_the_list_reloads(self):
+        got = self.js("""(() => {
+          S.sb = {who: '', note: '', lines: '', hint: '', effort: '', person: '950'};
+          S.people = null;                                   // событие style: список людей обнулён, в select — только «Никто»
+          readSandboxForm();
+          const during = S.sb.person;
+          S.people = [{key: '950'}];
+          els['#sb-person'].value = '';                      // в select выбрали «Никто»
+          readSandboxForm();
+          return [during, S.sb.person];
+        })()""", prelude="const els = {'#sb-who': {value: 'Ann'}, '#sb-note': {value: ''}, '#sb-lines': {value: ''}, "
+                         "'#sb-hint': {value: ''}, '#sb-effort': {value: ''}, '#sb-person': {value: ''}}; "
+                         "const $ = (q) => els[q];")
+        self.assertEqual(got[0], "950")              # пока список грузится, выбор не стирается
+        self.assertEqual(got[1], "")                 # а когда список есть, читается то, что в select
+
+    def test_archive_warns_when_only_chosen_chats_and_none_chosen(self):
+        got = self.js("""(() => {
+          const t = (st, rows) => (S.state = {settings: st, archive_chats: rows}, archNothingSaved());
+          return [t({archive_on: true, archive_mode: 'only'}, []),
+                  t({archive_on: true, archive_mode: 'only'}, [{id: '1', keep_deleted: 'off'}, {id: '2', keep_photos: 'on'}]),
+                  t({archive_on: true, archive_mode: 'only'}, [{id: '1', keep_deleted: 'on'}]),
+                  t({archive_on: true, archive_mode: 'all'}, []),
+                  t({archive_on: false, archive_mode: 'only'}, []),
+                  (S.state = {settings: {archive_on: true, archive_mode: 'only'}, archive_chats: []}, archWarnHtml())];
+        })()""")
+        self.assertEqual(got[:5], [True, True, False, False, False])
+        self.assertIn("Сейчас ничего не сохраняется", got[5])
+        self.assertIn("Во всех чатах", got[5])
 
     def test_command_list_markup(self):
         got = self.js("(S.cmds = {items: [{command: 'start', description: 'Начать <и>'}, {command: 'help', description: ''}], i: 1}, cmdsHtml())")

@@ -265,6 +265,11 @@ def msg_dict(m, who: str = "") -> dict:
             d["edit_t"] = int(m.edit_date.timestamp())
     except Exception:
         pass
+    try:  # входящее от бота (в группе тоже): ИИ Yukogram не отвечает и не ставит реакцию на такие сообщения
+        if not d["out"] and getattr(getattr(m, "sender", None), "bot", False):
+            d["from_bot"] = True
+    except Exception:
+        pass
     try:  # опрос: вопрос, варианты и итоги (poll_dict)
         if kind == "poll":
             p = _poll_of(m)

@@ -300,7 +300,7 @@ class Snapshot:
     def _drop_file(self, gen: int) -> None:
         with self._disk:  # запись, которая уже идёт, закончится раньше — и файл не воскреснет
             with self._lock:
-                if self._file_gen == gen:
+                if self._file_gen >= gen:
                     return  # после clear() уже записан новый снимок (другой аккаунт) — его не трогаем
             try:
                 self.path.unlink()

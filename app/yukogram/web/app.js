@@ -283,12 +283,14 @@ function onEvent(ev) {
       if (S.limOpen) renderLimits();
       break;
     case 'style':
+      if (S.page === 'sandbox') readSandboxForm(); // пока список людей ещё не обнулён: выбранный собеседник запоминается
       S.style = ev.summary;
       S.people = null;
       if (S.page === 'style') renderStyle();
       if (S.page === 'chats' && S.person && S.person.key === S.cur && !S.view?.chat?.bot) loadPerson(S.cur, S.person.later ?? false);
+      else if (S.person?.loading) S.person.redo = true; // «Стиль загружается…» обновится, когда вернёшься к чату
       if (S.page === 'stats') loadStats();
-      if (S.page === 'sandbox') { readSandboxForm(); renderSandbox(); }
+      if (S.page === 'sandbox') renderSandbox();
       break;
     case 'learn':
       if (S.state) S.state.learning = ev.learning;
@@ -317,6 +319,12 @@ function setState(st) {
     return;
   }
   renderNav();
+  if (S.style?.loading && !st.style?.loading) { // событие style могло потеряться — «Стиль загружается…» не должно залипнуть
+    S.style = null;
+    S.people = null;
+    if (S.page === 'style') renderStylePage();
+    else if (S.page === 'sandbox') renderSandbox();
+  }
   if (S.page === 'chats') {
     if (tgBefore !== st.tg.state) { S.chatsLoaded = false; loadChats(); }
     if (S.view) renderChatHead(); else renderChat();
@@ -1748,6 +1756,7 @@ function renderChatsPage() {
   renderChatList();
   renderTop();
   if (S.cur && S.view) renderChat(); else if (S.cur) openChat(S.cur); else renderChat();
+  if (S.person?.redo && S.person.key === S.cur && !S.view?.chat?.bot) loadPerson(S.cur, S.person.later ?? false); // стиль дозагрузился, пока была другая страница
   if (!S.chatsLoaded) loadChats();
 }
 
@@ -1847,8 +1856,8 @@ function globHtml() {
   if (!items.length) return '';
   return '<div class="hits-title">Глобальный поиск</div>' + items.map((x) => `<div class="citem hit" data-act="glob-open" data-id="${esc(x.id)}" data-kind="${esc(x.kind)}" role="button" tabindex="0">
       ${avatar(x.name, x.id)}
-      <div class="cbody"><div class="cline"><span class="cname">${x.kind === 'channel' ? `<span class="gicon">${ICON.megaphone}</span>` : x.kind === 'group' ? `<span class="gicon">${ICON.group}</span>` : ''}${esc(x.name)}${x.verified ? ' <span class="vbadge">✓</span>' : ''}</span></div>
-      <div class="cline"><span class="clast">${x.username ? '@' + esc(x.username) + ' · ' : ''}${esc(KIND_RU[x.kind] || '')}${x.members ? ` · ${fmtNum(x.members)} ${plural(x.members, 'участник', 'участника', 'участников')}` : ''}</span></div></div>
+      <div class="cbody"><div class="cline"><span class="cname">${x.bot ? '<span class="gicon bot" title="Бот">🤖</span>' : ''}${x.kind === 'channel' ? `<span class="gicon">${ICON.megaphone}</span>` : x.kind === 'group' ? `<span class="gicon">${ICON.group}</span>` : ''}${esc(x.name)}${x.verified ? ' <span class="vbadge">✓</span>' : ''}</span></div>
+      <div class="cline"><span class="clast">${x.username ? '@' + esc(x.username) + ' · ' : ''}${esc(x.bot ? 'бот' : KIND_RU[x.kind] || '')}${x.members ? ` · ${fmtNum(x.members)} ${plural(x.members, 'участник', 'участника', 'участников')}` : ''}</span></div></div>
     </div>`).join('');
 }
 
@@ -1922,7 +1931,7 @@ async function openChat(id) {
     enterMessages();
     $('#compose')?.focus();
     if (!v.chat.bot) loadPerson(id, personShown());
-    else loadBot(id);
+    else if (!v.stale) loadBot(id); // из снимка бота пока не спросить — команды придут вместе со свежим видом
     loadScheduled(id);
     loadPins(id);
     if (v.stale && S.state?.tg?.state === 'ready') refreshStaleChat(); // Telegram подключился, пока шёл ответ
@@ -1965,7 +1974,7 @@ async function refreshStaleChat() {
     if (nt && draft) { nt.value = draft; autoGrow(nt); syncSendMic(); }
     if (nt && focused) nt.focus();
   }
-  if (!v.chat.bot) loadPerson(cid, personShown());
+  if (v.chat.bot) { botChatAfterRender(); loadBot(cid); } else loadPerson(cid, personShown()); // клавиатура и «/» — теперь, когда сервер их отдаёт
   loadScheduled(cid);
   loadPins(cid);
 }
@@ -2964,7 +2973,19 @@ function archListHtml() {
   const word = (v) => (v === 'on' ? 'да' : 'нет');
   return `<div class="arch-list">${rows.map((r) => `<div class="arch-li"><span class="fmeta"><span class="fname">${esc(r.name)}</span><span class="fsub">${esc(ARCH_KEYS.filter(([k]) => r[k]).map(([k, label]) => `${label.toLowerCase()}: ${word(r[k])}`).join(' · '))}</span></span><button class="linkbtn" data-act="arch-reset-chat" data-id="${esc(r.id)}">Как везде</button></div>`).join('')}</div>`;
 }
-const renderArchList = () => { const el = $('#arch-list'); if (el) el.innerHTML = archListHtml(); };
+// «Только в выбранных», а ни один чат не включён (в списке «Чаты, где иначе» нет «да») — Yukogram ничего не сохраняет
+function archNothingSaved() {
+  const s = S.state?.settings || {};
+  return !!s.archive_on && s.archive_mode === 'only' && !(S.state?.archive_chats || []).some((r) => r.keep_deleted === 'on');
+}
+function archWarnHtml() {
+  return archNothingSaved() ? '<div class="dnote warn">Сейчас ничего не сохраняется: выбрано «Только в выбранных», а ни один чат не включён. Выбери «Во всех чатах» или включи сохранение в нужных чатах.</div>' : '';
+}
+const renderArchList = () => {
+  const el = $('#arch-list'), w = $('#arch-warn');
+  if (el) el.innerHTML = archListHtml();
+  if (w) w.innerHTML = archWarnHtml();
+};
 function renderArchBlocks(cid) {  // открытый профиль этого чата — с новыми переключателями
   document.querySelectorAll(`.arch-chat[data-id="${CSS.escape(String(cid))}"]`).forEach((box) => { box.outerHTML = archBlock(cid, box.dataset.kind); });
 }
@@ -5808,7 +5829,7 @@ function renderSandbox() {
             <option value="">Никто — только то, что написано ниже</option>
             ${(S.people || []).map((p) => `<option value="${esc(p.key)}" ${f.person === p.key ? 'selected' : ''}>${esc(p.name)}${p.kind === 'group' ? ' (группа)' : ''}${p.mine ? ` — ${fmtNum(p.mine)} ${plural(p.mine, 'твоё сообщение', 'твоих сообщения', 'твоих сообщений')}` : ''}${p.card ? ', есть карточка' : ''}</option>`).join('')}
           </select>
-          <span class="help">${S.people === null ? 'Загружаю список…' : S.people.length ? 'Yukogram учтёт, какой это человек: его карточку и то, как он пишет.' : 'Список появится, когда Yukogram выучит твои переписки.'}</span></label>
+          <span class="help">${S.people === null ? 'Загружаю список…' : S.state?.style?.loading ? 'Стиль загружается…' : S.people.length ? 'Yukogram учтёт, какой это человек: его карточку и то, как он пишет.' : 'Список появится, когда Yukogram выучит твои переписки.'}</span></label>
         <div class="two">
           <label>Кто пишет<input class="inp" id="sb-who" value="${esc(f.who)}" maxlength="60"></label>
           <label>Кто это для тебя<input class="inp" id="sb-note" value="${esc(f.note)}" placeholder="подруга, общаемся легко"></label>
@@ -5835,9 +5856,11 @@ function renderSandbox() {
   renderSbOut();
   if (S.people === null && !S.peopleLoading) {
     S.peopleLoading = true;
-    api('/api/people').then((r) => { S.people = r.people; }).catch(() => { S.people = []; }).finally(() => {
+    api('/api/people').then((r) => r.people).catch(() => []).then((list) => {
       S.peopleLoading = false;
-      if (S.page === 'sandbox') { readSandboxForm(); renderSandbox(); }
+      if (S.page === 'sandbox') readSandboxForm(); // список ещё null: выбранный собеседник запоминается, а не теряется
+      S.people = list;
+      if (S.page === 'sandbox') renderSandbox();
     });
   }
 }
@@ -5876,7 +5899,7 @@ function readSandboxForm() {
   f.lines = $('#sb-lines').value;
   f.hint = $('#sb-hint').value;
   f.effort = $('#sb-effort')?.value || '';
-  f.person = $('#sb-person')?.value || '';
+  if (S.people !== null) f.person = $('#sb-person')?.value || ''; // пока список грузится, в списке только «Никто»
 }
 
 async function sandboxRun() {
@@ -5961,6 +5984,7 @@ function renderStyle() {
 function transferHtml() {
   const href = (full) => `/api/backup?full=${full ? 1 : 0}&token=${enc(TOKEN)}`;
   const R = S.restore;
+  const bad = !!S.style?.error; // стиль не прочитался — сервер копию не отдаст (409), ссылки на неё только уведут окно на JSON
   let ask = '';
   if (R && R.busy) ask = `<div class="dnote"><span class="spin"></span><span>Загружаю «${esc(R.name)}»…</span></div>`;
   else if (R) {
@@ -5970,16 +5994,16 @@ function transferHtml() {
   return `<section class="sec" id="sec-transfer"><h2>Перенос и резервная копия</h2>
     <p class="hint">Новые версии Yukogram подхватывают твой стиль сами: он хранится в общей папке на этом компьютере, а не рядом с программой. Файл нужен, чтобы перенести стиль на другой компьютер или сохранить копию на всякий случай.</p>
     <div class="actions">
-      <a class="btn primary" href="${href(false)}" download data-act="backup-style">Сохранить стиль в файл</a>
+      ${bad ? '' : `<a class="btn primary" href="${href(false)}" download data-act="backup-style">Сохранить стиль в файл</a>`}
       <button class="btn" data-act="restore-pick">Загрузить из файла</button>
       <input type="file" id="restore-in" accept=".zip,application/zip" hidden>
     </div>
     ${ask}
     <p class="help">В файле стиля — выученные переписки, портрет, режимы ответа, заметки о людях и карточки собеседников. Ключей и входа в Telegram в нём нет. Загрузить можно и архив папки data от старой версии.</p>
-    <details class="how"><summary>Перенести всё, включая вход в Telegram</summary>
+    ${bad ? '<p class="help">Пока стиль не прочитался, сохранить его в файл нельзя. Загрузить его из файла — можно.</p>' : `<details class="how"><summary>Перенести всё, включая вход в Telegram</summary>
       <p>Файл «всё» содержит ещё настройки, ключи ИИ и вход в Telegram — на новом компьютере не придётся входить заново. Это доступ к твоему аккаунту: храни файл как пароль и никому не отправляй.</p>
       <div class="actions"><a class="btn" href="${href(true)}" download data-act="backup-full">Сохранить всё в файл</a></div>
-    </details>
+    </details>`}
     ${dataDirHtml()}
   </section>`;
 }
@@ -6715,7 +6739,8 @@ function renderSettings() {
     <section class="sec" id="sec-archive"><h2>Удалённые и изменённые</h2>
       <p class="hint">Yukogram хранит у себя копию переписки — поэтому видно, что удалили и как было до правки. Только то, что пришло, пока Yukogram работал. Всё лежит на этом компьютере.</p>
       ${field('archive_on', 'Сохранять сообщения', sw('archive_on'), 'Удалённые сообщения остаются в чате с пометкой «удалено», у изменённых — кнопка «изменено» с прошлым текстом. Все сразу — в разделе «Удалённые».')}
-      ${field('archive_mode', 'Где сохранять', `<div class="seg">${[['all', 'Во всех чатах'], ['only', 'Только в выбранных']].map(([v, n]) => `<button class="${(s.archive_mode || 'all') === v ? 'on' : ''}" data-act="set-ui" data-k="archive_mode" data-v="${v}">${n}</button>`).join('')}</div>`, 'В самом чате можно включить или выключить отдельно: нажми на имя в шапке чата → «Удалённые и правки в этом чате». «Во всех, кроме…» — это «Во всех чатах» и выключить в нужных.')}
+      ${field('archive_mode', 'Где сохранять', `<div class="seg">${[['all', 'Во всех чатах'], ['only', 'Только в выбранных']].map(([v, n]) => `<button class="${(s.archive_mode || 'all') === v ? 'on' : ''}" data-act="set-ui" data-k="archive_mode" data-v="${v}">${n}</button>`).join('')}</div>`, 'В самом чате можно включить или выключить отдельно: нажми на имя или фото в шапке чата — откроется профиль, и под сведениями о человеке будет блок «Удалённые и правки в этом чате». «Во всех, кроме…» — это «Во всех чатах» и выключить в нужных.')}
+      <div id="arch-warn">${archWarnHtml()}</div>
       <div class="row"><label>Чаты, где иначе</label><div id="arch-list">${archListHtml()}</div></div>
       ${field('archive_photos', 'Сохранять фото из личек', sw('archive_photos'), 'Тогда видно и удалённые фото, и исчезающие.')}
       ${field('notify_deleted', 'Уведомлять об удалении', sw('notify_deleted'), 'Кто-то удалил сообщение — придёт уведомление с его текстом.')}
