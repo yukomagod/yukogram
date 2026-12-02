@@ -6,6 +6,8 @@ Yukogram запускает программу `claude` в неинтеракт�
 """
 from __future__ import annotations
 
+import copy
+import datetime as dt
 import hashlib
 import json
 import logging
@@ -15,6 +17,8 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 log = logging.getLogger("yukogram")
@@ -403,6 +407,266 @@ def plan_name(sub: str, tier: str = "") -> str:
     return sub.capitalize()
 
 
+# ------------------------------------------------------------------ тариф и лимиты прямо от Anthropic
+#
+# Так их спрашивает и сам Claude Code (разобрано по установленной программе, см. docs): тариф —
+# GET /api/oauth/profile (organization.plan_display_name — «Ultra», «Max 20×»…), проценты — GET /api/oauth/usage
+# (five_hour, seven_day, … и limits[] с моделями). Ключ доступа берём из файла входа Claude Code и держим только
+# в памяти на время запроса: он уходит лишь на api.anthropic.com по HTTPS, нигде не пишется, не логируется и
+# не возвращается. Обновлять ключ (/v1/oauth/token) не пытаемся — это разлогинило бы Claude Code.
+
+API_HOST = "https://api.anthropic.com"
+OAUTH_BETA = "oauth-2025-04-20"
+USAGE_TIMEOUT = 8
+USAGE_CACHE = 60            # секунд: чаще Anthropic не спрашиваем
+PLAN_CACHE = 3600           # тариф меняется редко
+TOKEN_MARGIN = 60           # ключ, которому осталось меньше минуты, считаем просроченным
+NOTE_EXPIRED = "вход Claude обновится после следующего ответа ИИ"
+NOTE_NO_LOGIN = "нет входа Claude Code — войди в Настройках → ИИ"
+NOTE_DOWN = "Anthropic сейчас не отвечает — показываю то, что известно"
+NOTE_BUSY = "Anthropic просит не спрашивать так часто — повторю позже"
+
+_cfg_dir = ""               # папка входа из `claude auth status` (путь, не секрет)
+_usage_cache: dict[str, tuple[float, dict, bool]] = {}   # папка → (до какого времени годится, ответ, это отсрочка 429)
+_plan_cache: dict[str, tuple[float, str]] = {}
+_usage_lock = threading.Lock()
+
+
+def _config_dir() -> str:
+    return _cfg_dir or os.environ.get("CLAUDE_CONFIG_DIR", "").strip() or str(Path.home() / ".claude")
+
+
+def clear_usage_cache() -> None:
+    with _usage_lock:
+        _usage_cache.clear()
+        _plan_cache.clear()
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Переадресации не идём: urllib повторил бы заголовок с ключом на чужой адрес."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _http_get(url: str, headers: dict, timeout: float = USAGE_TIMEOUT) -> tuple[int, str, dict]:
+    """GET по HTTPS с тем TLS-контекстом, что и весь Yukogram: (код, тело, заголовки ответа). Нет связи — OSError."""
+    from . import llm  # позже, чтобы не кружить: llm сам импортирует этот модуль
+    if not url.startswith(API_HOST + "/"):
+        raise OSError("чужой адрес")
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=llm._ctx()))
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            return r.status, r.read(2_000_000).decode("utf-8", "replace"), {k.lower(): v for k, v in r.headers.items()}
+    except urllib.error.HTTPError as e:
+        return e.code, "", {k.lower(): v for k, v in (e.headers or {}).items()}
+
+
+def _read_oauth(config_dir: str) -> tuple[str, float | None, str]:
+    """(ключ доступа, до какого времени действует — unix-секунды или None, тариф из файла). Всё — в память."""
+    try:
+        with open(Path(config_dir) / ".credentials.json", "r", encoding="utf-8") as f:
+            oauth = json.load(f).get("claudeAiOauth")
+    except (OSError, ValueError, AttributeError, TypeError):
+        return "", None, ""
+    if not isinstance(oauth, dict):
+        return "", None, ""
+    token, exp = oauth.get("accessToken"), oauth.get("expiresAt")
+    sub, tier = oauth.get("subscriptionType"), oauth.get("rateLimitTier")
+    plan = plan_name(sub if isinstance(sub, str) else "", tier if isinstance(tier, str) else "")
+    expires = exp / 1000 if isinstance(exp, (int, float)) and not isinstance(exp, bool) and exp > 0 else None
+    return (token if isinstance(token, str) else ""), expires, plan
+
+
+def _num(v) -> float | None:
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if x == x and abs(x) != float("inf") else None
+
+
+def _pct(v) -> float | None:
+    x = _num(v)
+    return None if x is None else round(max(0.0, min(100.0, x)), 2)
+
+
+def _when(v) -> int | None:
+    """Когда обнулится: дата ISO 8601 (с «Z» и дробными секундами) или число — в unix-секунды."""
+    if isinstance(v, str) and v.strip():
+        try:
+            d = dt.datetime.fromisoformat(v.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=dt.timezone.utc)
+        return int(d.timestamp())
+    x = _num(v)
+    if x is None or x <= 0:
+        return None
+    return int(x / 1000 if x > 1e12 else x)
+
+
+MODEL_LEGACY = {"seven_day_opus": "Opus", "seven_day_sonnet": "Sonnet"}
+
+
+def parse_usage(data) -> tuple[list[dict], dict | None]:
+    """Ответ /api/oauth/usage → (окна, доплата). Лишние и непонятные поля пропускаем. Проценты — 0–100.
+
+    Окно: {key, label, percent, resets_at (unix-секунды или None)}. Ключи: five_hour, seven_day (все модели),
+    model:<имя> (неделя по модели). Одну модель в двух видах ответа показываем один раз."""
+    if not isinstance(data, dict):
+        return [], None
+    found: dict[str, dict] = {}
+
+    def put(key: str, label: str, percent, resets) -> None:
+        p = _pct(percent)
+        if p is not None and key not in found:
+            found[key] = {"key": key, "label": label, "percent": p, "resets_at": _when(resets)}
+
+    def top(name: str) -> dict:
+        w = data.get(name)
+        return w if isinstance(w, dict) else {}
+    for key, label in (("five_hour", "5 часов"), ("seven_day", "Неделя — все модели")):
+        put(key, label, top(key).get("utilization"), top(key).get("resets_at"))
+    for name, model in MODEL_LEGACY.items():
+        put("model:" + model.lower(), f"Неделя — {model}", top(name).get("utilization"), top(name).get("resets_at"))
+    rows = data.get("limits")
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        kind = row.get("kind")
+        if kind == "session":
+            put("five_hour", "5 часов", row.get("percent"), row.get("resets_at"))
+        elif kind == "weekly_all":
+            put("seven_day", "Неделя — все модели", row.get("percent"), row.get("resets_at"))
+        elif kind == "weekly_scoped":
+            scope = row.get("scope")
+            model = (scope.get("model") if isinstance(scope, dict) else None) or {}
+            name = model.get("display_name") if isinstance(model, dict) else None
+            if isinstance(name, str) and name.strip() and len(name.strip()) <= 40:
+                name = name.strip()
+                put("model:" + name.lower(), f"Неделя — {name}", row.get("percent"), row.get("resets_at"))
+    order = {"five_hour": 0, "seven_day": 1}
+    windows = sorted(found.values(), key=lambda w: order.get(w["key"], 2))  # sorted устойчива: модели — как пришли
+    extra = None
+    raw = data.get("extra_usage")
+    if isinstance(raw, dict):
+        used, limit = _num(raw.get("used_credits")), _num(raw.get("monthly_limit"))
+        if raw.get("is_enabled") is True or used is not None or limit is not None:
+            cur = raw.get("currency")
+            extra = {"enabled": raw.get("is_enabled") is True,
+                     "limit": None if limit is None else round(limit / 100, 2),   # в ответе — центы
+                     "used": None if used is None else round(used / 100, 2),
+                     "percent": _pct(raw.get("utilization")),
+                     "currency": cur.strip().upper() if isinstance(cur, str) and cur.strip() else "USD"}
+    return windows, extra
+
+
+def weekly_all(windows) -> dict | None:
+    """Недельное окно «все модели» — по нему Yukogram предупреждает и бережёт лимит (не по окну одной модели)."""
+    return next((w for w in windows or [] if isinstance(w, dict) and w.get("key") == "seven_day"), None)
+
+
+_PLAN_OK = re.compile(r"^[\w][\w .+()×-]{0,38}$")
+
+
+def _plan_readable(raw: str) -> str:
+    s = re.sub(r"[_\s]+", " ", raw.replace("(", " ").replace(")", " ")).strip()
+    s = re.sub(r"^(claude|anthropic)\s+", "", s, flags=re.I).strip()
+    m = re.fullmatch(r"max\s*(5|20)\s*[x×]", s, flags=re.I)
+    if m:
+        return f"Max {m.group(1)}×"
+    if not s:
+        return ""
+    return s[:1].upper() + s[1:] if s == s.lower() else s
+
+
+def parse_plan(profile) -> str:
+    """Тариф так, как его называет Anthropic (organization.plan_display_name); нет — по типу организации.
+    Неизвестное название — читаемо, без приставок; «Ultra» никогда не угадываем."""
+    org = profile.get("organization") if isinstance(profile, dict) else None
+    if not isinstance(org, dict):
+        return ""
+    name = org.get("plan_display_name")
+    if isinstance(name, str) and _PLAN_OK.match(name.strip()):
+        got = _plan_readable(name.strip())
+        if got:
+            return got
+    kind, tier = org.get("organization_type"), str(org.get("rate_limit_tier") or "").lower()
+    if kind == "claude_max":
+        return "Max 20×" if "20x" in tier else "Max 5×" if "5x" in tier else "Max"
+    return {"claude_pro": "Pro", "claude_team": "Team", "claude_enterprise": "Enterprise"}.get(kind, "")
+
+
+def _fallback(plan: str, note: str, now: float) -> dict:
+    return {"plan": plan, "windows": [], "extra": None, "source": "file", "note": note, "updated": now}
+
+
+def _fetch_usage(cfg: str, now: float) -> tuple[dict, float, bool]:
+    """(ответ, на сколько секунд запомнить, это отсрочка 429). Любая беда — запасной ответ с короткой заметкой."""
+    token, expires, file_plan = _read_oauth(cfg)
+    if not token:
+        return _fallback(file_plan, NOTE_NO_LOGIN, now), 0, False
+    if expires is not None and now >= expires - TOKEN_MARGIN:
+        return _fallback(file_plan, NOTE_EXPIRED, now), 0, False
+    head = {"Authorization": f"Bearer {token}", "User-Agent": "Yukogram", "Content-Type": "application/json"}
+    try:
+        status, body, resp = _http_get(API_HOST + "/api/oauth/usage", {**head, "anthropic-beta": OAUTH_BETA},
+                                       USAGE_TIMEOUT)
+    except (OSError, ValueError) as e:
+        log.info("Лимиты Claude: нет ответа (%s)", type(e).__name__)
+        return _fallback(file_plan, NOTE_DOWN, now), USAGE_CACHE, False
+    if status in (401, 403):
+        return _fallback(file_plan, NOTE_EXPIRED, now), USAGE_CACHE, False
+    if status == 429:
+        wait = _num(resp.get("retry-after"))
+        return _fallback(file_plan, NOTE_BUSY, now), max(USAGE_CACHE, min(wait or 300, 3600)), True
+    try:
+        data = json.loads(body) if status == 200 else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        log.info("Лимиты Claude: Anthropic ответил %s", status)
+        return _fallback(file_plan, NOTE_DOWN, now), USAGE_CACHE, False
+    windows, extra = parse_usage(data)
+    cached = _plan_cache.get(cfg)
+    plan = cached[1] if cached and now < cached[0] else ""
+    if not plan:
+        try:
+            st, pbody, _ = _http_get(API_HOST + "/api/oauth/profile", {**head, "Cache-Control": "no-cache"},
+                                     USAGE_TIMEOUT)
+            plan = parse_plan(json.loads(pbody)) if st == 200 else ""
+        except (OSError, ValueError):
+            plan = ""
+        if plan:
+            _plan_cache[cfg] = (now + PLAN_CACHE, plan)
+    return {"plan": plan or file_plan, "windows": windows, "extra": extra, "source": "anthropic", "note": "",
+            "updated": now}, USAGE_CACHE, False
+
+
+def live_usage(config_dir: str = "", now: float | None = None, force: bool = False) -> dict:
+    """Тариф и проценты лимитов от Anthropic: {plan, windows, extra, source: "anthropic"|"file", note, updated}.
+
+    Минуту держим в кэше (force — спросить сразу, кроме отсрочки после 429). Любая ошибка — запасной ответ с
+    тарифом из файла входа и короткой заметкой. Зовут из потока: сеть."""
+    now = time.time() if now is None else now
+    cfg = config_dir or _config_dir()
+    with _usage_lock:  # один запрос за раз: остальные получат уже готовый ответ
+        hit = _usage_cache.get(cfg)
+        if hit and now < hit[0] and (not force or hit[2]):
+            return copy.deepcopy(hit[1])
+        res, ttl, busy = _fetch_usage(cfg, now)
+        if ttl > 0:
+            _usage_cache[cfg] = (now + ttl, res, busy)
+        else:
+            _usage_cache.pop(cfg, None)
+        return copy.deepcopy(res)
+
+
 def status_sync(custom_path: str = "") -> dict:
     """Установлен ли Claude Code и вошёл ли он в аккаунт."""
     binary = find_binary(custom_path)
@@ -427,6 +691,9 @@ def status_sync(custom_path: str = "") -> dict:
     cfg = data.get("configDirectory")
     c_sub, c_tier = _creds_plan(cfg if isinstance(cfg, str) else "")
     plan = plan_name(c_sub or sub, c_tier if c_sub.lower() == sub.lower() or not sub else "")
+    global _cfg_dir
+    if isinstance(cfg, str) and cfg.strip():
+        _cfg_dir = cfg.strip()  # живые лимиты читают вход из той же папки (это путь, не секрет)
     return {**info, "logged_in": logged, "method": method, "account": account.strip(), "plan": plan}
 
 

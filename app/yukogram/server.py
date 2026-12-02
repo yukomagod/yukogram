@@ -877,6 +877,9 @@ def create_app(engine: Engine, port: int) -> Starlette:
     async def limits_probe(request, body):
         return await engine.limits_probe()
 
+    async def claude_usage(request, body):
+        return await engine.claude_usage(bool(body.get("force")))
+
     async def quit_(request, body):
         log.info("Выключение по кнопке в интерфейсе")
         asyncio.get_running_loop().call_later(0.3, quit_app)
@@ -1071,6 +1074,7 @@ def create_app(engine: Engine, port: int) -> Starlette:
         r("/api/learn/forget", learn_forget, P),
         r("/api/learn/reset", learn_reset, P),
         r("/api/limits/probe", limits_probe, P),
+        r("/api/claude/usage", claude_usage, P),
         Route("/api/control/{action}", control, methods=["GET", "POST"]),
         Mount("/static", Static(directory=str(WEB)), name="static"),
     ]

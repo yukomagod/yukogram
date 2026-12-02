@@ -568,6 +568,8 @@ function limitsMain(L) {
   if (!L) return null;
   if (L.kind === 'local') return { local: true, left: 1 };
   if (L.kind === 'subscription') {
+    const wk = L.live && L.live.source === 'anthropic' && (L.live.windows || []).find((x) => x.key === 'seven_day');
+    if (wk) return { left: 1 - Math.min(1, Math.max(0, wk.percent / 100)), w: { name: wk.label, resets: wk.resets_at } };  // значок — неделя «все модели» от Anthropic
     const w = (L.windows || []).find((x) => x.id === L.main) || (L.windows || [])[0];
     return w ? { left: 1 - Math.min(1, w.used), w } : null;
   }
@@ -651,6 +653,37 @@ function animateLimits(root) {
   }));
 }
 
+// Лимиты от Anthropic: тариф и по строке на окно — полоса, проценты, когда сбросится
+const LIM_MONTHS = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+const limPctLevel = (p) => (p >= 95 ? 'crit' : p >= 80 ? 'warn' : 'ok');
+function limResetText(ts, now = Date.now() / 1000) {
+  if (!ts) return '';
+  const d = new Date(ts * 1000), n = new Date(now * 1000);
+  if (d.toDateString() === n.toDateString()) return `сброс в ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return `сброс ${d.getDate()} ${LIM_MONTHS[d.getMonth()]}`;
+}
+function limLiveHtml(L, now = Date.now() / 1000) {
+  if (!L || (!L.plan && !(L.windows || []).length && !L.note)) return '';
+  const rows = (L.windows || []).map((w) => {
+    const p = Math.max(0, Math.min(100, +w.percent || 0)), reset = limResetText(w.resets_at, now);
+    return `<div class="ll-row ${limPctLevel(p)}"><div class="ll-top"><span>${esc(w.label)}</span><b>${Math.floor(p)}%</b></div>`
+      + `<div class="ll-track"><i style="width:${p}%"></i></div>${reset ? `<span class="ll-reset muted">${esc(reset)}</span>` : ''}</div>`;
+  }).join('');
+  const plan = L.plan ? `<div class="ll-plan"><span class="muted">Подписка Claude</span><b>${esc(L.plan)}</b></div>` : '';
+  const note = L.note ? `<p class="lim-note muted">${esc(L.note)}</p>` : '';
+  return `<div class="lim-live">${plan}${rows}${note}</div>`;
+}
+
+let limPoll = 0;
+async function limReload(force) {
+  try {
+    if (force) await api('/api/claude/usage', { force: true });
+    const L = await api('/api/limits');
+    if (S.state) S.state.limits = L;
+  } catch (e) { /* покажем то, что уже знаем */ }
+  if (S.limOpen) { renderLimits(); renderNav(); }
+}
+
 function limitsRail() {
   const L = S.state?.limits, M = limitsMain(L);
   const cls = L?.status === 'rejected' ? 'rejected' : (L?.status === 'allowed_warning' || (M && !M.local && M.left <= 0.1)) ? 'warning' : '';
@@ -666,19 +699,23 @@ function limitsRail() {
 async function openLimits() {
   S.limOpen = true;
   renderLimits();
-  try { const L = await api('/api/limits'); if (S.state) S.state.limits = L; } catch (e) { /* покажем то, что уже знаем */ }
-  if (S.limOpen) { renderLimits(); renderNav(); }
+  clearInterval(limPoll);
+  limPoll = setInterval(() => { if (S.limOpen) limReload(false); else { clearInterval(limPoll); limPoll = 0; } }, 300000);  // пока окно открыто — раз в 5 минут
+  await limReload(false);
 }
 
 function limProvName(L, ai) {
-  const plan = L.provider === 'claude_code' && ai.cc && ai.cc.plan;
+  const plan = L.provider === 'claude_code' && ((L.live && L.live.plan) || (ai.cc && ai.cc.plan));
   return plan ? `Claude ${plan} по подписке` : (LIM_PROV[L.provider] || 'ИИ');
 }
 
 function limSubHtml(L) {
   const wins = L.windows || [];
+  const live = limLiveHtml(L.live);
+  const why = L.guard && L.guard.reason ? L.guard.reason.replace(/^беречь лимит:\s*/i, '') : '';
+  const guard = why ? `<div class="lim-banner warn">${ICON.alarm}<div><b>Беречь лимит</b><span>${esc(why[0].toUpperCase() + why.slice(1))}</span></div></div>` : '';
   if (!wins.length) {
-    return `<div class="lim-empty"><div class="lim-orbit"><i></i><i></i><i></i>${LOGO}</div><b>Лимиты появятся после первого ответа</b>
+    return live + guard + `<div class="lim-empty"><div class="lim-orbit"><i></i><i></i><i></i>${LOGO}</div><b>Лимиты появятся после первого ответа</b>
       <p class="muted">Claude Code сообщает их вместе с каждым ответом — отдельно ничего не тратится. Узнать прямо сейчас — кнопкой «Проверить».</p></div>`;
   }
   const banner = L.status === 'rejected'
@@ -701,7 +738,7 @@ function limSubHtml(L) {
   const ov = L.overage || {};
   const ovText = ov.using ? 'Сейчас идёт доплата за сверхлимит.' : ov.status === 'rejected' && ov.reason
     ? `Доплата за сверхлимит: ${LIM_OVERAGE[ov.reason] || 'недоступна'}. Когда лимит кончится — авто-ответы подождут сброса.` : '';
-  return banner + `<div class="lim-cards">${cards}</div><p class="lim-note muted">Лимит общий: Claude Code, claude.ai и Yukogram</p>` + (ovText ? `<p class="lim-note muted">${esc(ovText)}</p>` : '');
+  return live + guard + banner + `<div class="lim-cards">${cards}</div><p class="lim-note muted">Лимит общий: Claude Code, claude.ai и Yukogram</p>` + (ovText ? `<p class="lim-note muted">${esc(ovText)}</p>` : '');
 }
 
 function limApiHtml(L) {
@@ -725,7 +762,7 @@ function limApiHtml(L) {
 }
 
 function renderLimits() {
-  if (!S.limOpen || !S.state) { closeModal($('#limmodal')); return; }
+  if (!S.limOpen || !S.state) { clearInterval(limPoll); limPoll = 0; closeModal($('#limmodal')); return; }
   const m = modalHost('limmodal', 'limmodal');
   const L = S.state.limits || {}, ai = S.state.ai || {};
   const body = L.kind === 'local'
@@ -739,6 +776,7 @@ function renderLimits() {
       <div class="sm-body lim-body">${body}</div>
       <footer class="lim-foot"><span class="muted">${L.updated ? 'Обновлено ' + esc(ago(L.updated)) : 'Ещё не обновлялось'} · сегодня ${fmtNum(L.calls_today || 0)} ${plural(L.calls_today || 0, 'запрос', 'запроса', 'запросов')} к ИИ${daily}</span>
         <span class="spacer"></span>
+        ${L.kind === 'subscription' ? `<button class="btn" data-act="limits-refresh" ${S.limLive ? 'disabled' : ''} title="Спросить у Anthropic прямо сейчас">${S.limLive ? '<span class="spin"></span> Обновляю…' : 'Обновить'}</button>` : ''}
         ${L.kind === 'local' ? '' : `<button class="btn ${S.limBusy ? '' : 'primary'}" data-act="limits-probe" ${S.limBusy ? 'disabled' : ''} title="Один крошечный запрос${L.kind === 'subscription' ? ' к самой лёгкой модели' : ''} — с ним приходят свежие лимиты">${S.limBusy ? '<span class="spin"></span> Проверяю…' : 'Проверить сейчас'}</button>`}</footer>
     </div>`;
   animateLimits(m);
@@ -2048,6 +2086,7 @@ function renderChat() {
           <option value="injection">Попытка взломать промпт</option>
           <option value="money">Просят деньги</option>
           <option value="style">Ответ не в твоём стиле</option>
+          <option value="limit_week">Неделя Claude 96% (беречь лимит)</option>
           <option value="ai_down">ИИ не отвечает</option>
           <option value="flood_wait">Telegram: «подожди»</option>
           <option value="session">Telegram отозвал вход</option>
@@ -6149,7 +6188,7 @@ const JK = { auto_sent: ['Ответил сам', 'green'], you_sent: ['Отпр
   cancelled: ['Не отправлено', ''], error: ['Ошибка', 'red'], info: ['Событие', ''] };
 const JTRIG = { stop_word: 'стоп-слово', style: 'не похоже на тебя', model: 'решил ИИ', voice: 'голосовое не расшифровано', video: 'видео не посмотрел', gate_after: 'режим сменился, пока ИИ думал',
   gate_send: 'остановлено перед отправкой', mode_switch: 'сменили режим', forced: '«Отправить сейчас»', auto: 'по таймеру',
-  ai_down: 'ИИ недоступен', ai_up: 'ИИ вернулся', ai_login: 'нет входа в ИИ', flood: 'Telegram: подожди', limit80: 'лимит 80%', limit100: 'лимит исчерпан',
+  ai_down: 'ИИ недоступен', ai_up: 'ИИ вернулся', ai_login: 'нет входа в ИИ', flood: 'Telegram: подожди', limit80: 'лимит 80%', limit100: 'лимит исчерпан', limit_week90: 'неделя Claude 90%', limit_week95: 'беречь лимит',
   pause: 'пауза', resume: 'пауза снята' };
 const MODE_RU = { off: 'Выкл', suggest: 'Подсказки', auto: 'Авто' };
 
@@ -6790,6 +6829,7 @@ function renderSettings() {
            <p class="hint">Сколько лимита осталось, видно в настройках claude.ai (раздел об использовании) или командой /usage в Claude Code.</p>`
         : `<p>Сегодня ${money(st.usage.today)}, в этом месяце ${money(st.usage.month)}, всего ${money(st.usage.total)}. Запросов: ${fmtNum(st.usage.calls)}.</p>
            <p class="hint">Примерно: Haiku 5.5 — доли цента за ответ, Sonnet 5.5 — 1–2 цента. Точные цены — на platform.claude.com.</p>`}
+      ${field('limit_guard', 'Беречь лимит Claude', sw('limit_guard'), 'Когда неделя Claude (все модели) дошла до 95%, Yukogram сам не ходит к ИИ — не отвечает за тебя и не дочитывает сообщения — до сброса лимита. Всё, что запускаешь кнопкой, работает. О 90% он предупредит заранее. Проценты спрашивает у Anthropic, как это делает сам Claude Code.')}
       ${field('daily_max_calls', 'Дневной лимит запросов', `<div class="pair">${num('daily_max_calls', 0, 100000, 'в день')}</div>`, `Сегодня: ${fmtNum((st.limit || {}).today || 0)}. При 80% Yukogram предупредит, при 100% — до завтра перестанет отвечать и подбирать варианты сам (по кнопке — можно). 0 — без лимита.`)}
     </section>
 
@@ -7894,6 +7934,17 @@ Object.assign(ACT, {
   'dl-cancel': (a) => dlCancel(a.dataset.id),
   'dl-show': (a) => run(() => api('/api/open-folder', { path: a.dataset.path })),
   'downloads-open': () => run(() => api('/api/open-folder', {})),
+});
+// Лимиты Claude от Anthropic
+Object.assign(ACT, {
+  'limits-refresh': async () => {
+    if (S.limLive) return;
+    S.limLive = true;
+    renderLimits();
+    await limReload(true);
+    S.limLive = false;
+    renderLimits();
+  },
 });
 // Опросы и боты
 Object.assign(ACT, {

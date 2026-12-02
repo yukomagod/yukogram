@@ -1037,6 +1037,20 @@ input[type="color"] { width: 44px; height: 30px; border: 1px solid var(--line); 
 @keyframes infrun { to { stroke-dashoffset: -300; } }
 .lim-foot { display: flex; align-items: center; gap: 12px; padding: 12px 20px 16px; border-top: 1px solid var(--line); flex-wrap: wrap; }
 .lim-foot .muted { font-size: 12.5px; }
+/* Лимиты от Anthropic: тариф и строка на окно (5 часов, неделя, неделя по модели) */
+.lim-live { display: grid; gap: 10px; }
+.ll-plan { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 10px 14px; border-radius: 14px; background: var(--panel-2); border: 1px solid var(--line); }
+.ll-plan b { font-family: var(--display); font-size: 18px; font-weight: 600; letter-spacing: -.02em; }
+.ll-row { display: grid; gap: 5px; padding: 10px 14px; border-radius: 14px; background: var(--panel-2); border: 1px solid var(--line); }
+.ll-top { display: flex; justify-content: space-between; gap: 10px; }
+.ll-top b { font-variant-numeric: tabular-nums; }
+.ll-track { height: 9px; border-radius: 999px; background: color-mix(in srgb, var(--ink) 9%, transparent); overflow: hidden; }
+.ll-track i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #8b7bff, #3fc6ff); transition: width .6s cubic-bezier(.22, 1, .36, 1); }
+.ll-row.warn .ll-track i { background: linear-gradient(90deg, #ffc24a, #ff8a3d); }
+.ll-row.warn .ll-top b { color: var(--amber); }
+.ll-row.crit .ll-track i { background: linear-gradient(90deg, #ff6b7d, #e8306d); }
+.ll-row.crit .ll-top b { color: var(--red); }
+.ll-reset { font-size: 12.5px; }
 @media (max-width: 560px) {
   .lim-card { flex-direction: column; text-align: center; }
   .lim-name { justify-content: center; }

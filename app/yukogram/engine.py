@@ -81,6 +81,23 @@ QUICK_WAIT = 3  # сек тишины после сообщения: не нач
 TYPING_FRESH = 6  # сек: столько Telegram показывает «печатает…» после последнего сигнала
 TYPING_WAIT_MAX = 120  # сек: дольше этого «печатает…» ответа не держит
 DAILY_BACKUP_EVERY = 6 * 3600
+# Лимиты Claude от Anthropic (по подписке): спрашиваем не чаще раза в 5 минут (и кэш в claude_code — минута)
+USAGE_FIRST_WAIT = 45
+USAGE_EVERY = 300
+WEEK_WARN = 90.0   # неделя (все модели) на столько процентов — одно предупреждение за период
+WEEK_GUARD = 95.0  # а на столько «Беречь лимит» останавливает всё, что Yukogram запускает сам
+_MONTHS = ("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
+
+
+def reset_words(ts: float | None, now: float | None = None) -> str:
+    """Когда обнулится лимит: «в 20:00» — если сегодня, иначе «8 дек»."""
+    if not ts:
+        return "позже"
+    now = time.time() if now is None else now
+    d, n = time.localtime(ts), time.localtime(now)
+    if (d.tm_year, d.tm_yday) == (n.tm_year, n.tm_yday):
+        return time.strftime("в %H:%M", d)
+    return f"{d.tm_mday} {_MONTHS[d.tm_mon - 1]}"
 HISTORY_PAGE = 50  # сколько сообщений подгружать за раз, когда листаешь переписку
 # Запуск: стиль (у кого выучено много — это десятки секунд) читается, когда окно уже показало чаты, — или через
 # столько секунд, если окно не открывали (запуск у часов). Решили мы: Telegram и окно его не ждут.
@@ -485,6 +502,14 @@ class Engine:
         self._tg_state = ""
         self.learning: dict | None = None
         self.cc: dict = {"found": None, "logged_in": None, "path": "", "method": "", "account": "", "plan": ""}
+        # Лимиты и тариф от Anthropic (claude_code.live_usage): последний ответ, настоящий тариф, «неделя ≥ 95%»
+        self._cc_live: dict | None = None
+        self._live_plan = ""
+        self._hold_week: tuple[float, float] | None = None  # (когда обнулится, процент): держим, пока не обнулится
+        self._week_logged: set[str] = set()
+        self._learn_skipped = ""
+        self._demo_week: float | None = None
+        self._demo_resets: tuple[int, int] | None = None
         # Проверка файлов: итоги проверок, проверки, которые идут сейчас, и не больше двух одновременно
         self.fchecks = filecheck.Checks(data_path("filecheck.json"))
         # Отправка вложений: загрузки окна лежат во временной папке, в чате идёт не больше одной отправки
@@ -541,6 +566,9 @@ class Engine:
         self.limits.listener = lambda: loop.call_soon_threadsafe(self._emit_limits)  # зовут из потоков ИИ
         if self.demo:
             self._demo_limits()
+            self._spawn(self.claude_usage())
+        else:
+            self._spawn(self._usage_loop())
         if self._style_later:
             self._spawn(self._load_style(STYLE_AFTER_PAINT))
         self._spawn(self.tg.start())
@@ -750,7 +778,7 @@ class Engine:
     async def refresh_cc(self) -> dict:
         """Проверяет, установлен ли Claude Code и вошёл ли он в аккаунт (для ИИ по подписке)."""
         if self.demo or self.settings["llm_provider"] != "claude_code":
-            return self.cc
+            return self._cc_public()
         self.cc = await asyncio.to_thread(claude_code.status_sync, self.settings["claude_path"])
         down_auth = bool(self._ai_down and self._ai_down.get("kind") == "auth")
         if self.cc.get("found") and self.cc.get("logged_in") is False and not down_auth:
@@ -759,7 +787,7 @@ class Engine:
         elif self.cc.get("logged_in") and down_auth:
             self._ai_ok()
         self._emit_state()
-        return self.cc
+        return self._cc_public()
 
     # ------------------------------------------------------------------ распознавание голосовых
 
@@ -918,7 +946,7 @@ class Engine:
         else:
             ready, model = llm.is_configured(self.settings), self.settings["model"]
         down = self._ai_down if self._ai_down and self._ai_down["until"] > time.time() else None
-        return {"ready": ready or self.demo, "provider": prov, "model": model, "cc": self.cc, "down": down}
+        return {"ready": ready or self.demo, "provider": prov, "model": model, "cc": self._cc_public(), "down": down}
 
     # ------------------------------------------------------------------ проверка файлов
 
@@ -1596,7 +1624,109 @@ class Engine:
             snap["spent"] = self.usage.summary()
         snap["calls_today"] = self.usage.calls_today()
         snap["daily_max"] = self.settings["daily_max_calls"]
+        if self._cc_live is not None:
+            snap["live"] = self._cc_live  # тариф и проценты от Anthropic (без ключа и почты — их тут никогда нет)
+        snap["guard"] = {"on": bool(self.settings["limit_guard"]), "reason": self._week_guard()}
         return snap
+
+    # ---- тариф и настоящие проценты лимитов от Anthropic
+
+    def _cc_public(self) -> dict:
+        """Состояние Claude Code для окна: тариф — как его назвал Anthropic, а не как записано в файле входа."""
+        return {**self.cc, "plan": self._live_plan} if self._live_plan else self.cc
+
+    async def claude_usage(self, force: bool = False) -> dict:
+        """Тариф и проценты лимитов от Anthropic (по подписке Claude). Минуту держится в кэше; force — по кнопке."""
+        if self.demo:
+            res = self._demo_usage()
+        elif self.settings["llm_provider"] != "claude_code":
+            return self._cc_live or {}
+        else:
+            try:
+                res = await asyncio.to_thread(claude_code.live_usage, "", None, force)
+            except Exception:
+                log.exception("Лимиты Claude от Anthropic")
+                return self._cc_live or {}
+        self._ingest_usage(res)
+        return self._cc_live or {}
+
+    async def _usage_loop(self) -> None:
+        """Раз в 5 минут узнаём у Anthropic, сколько израсходовано: от этого зависят предупреждение и «Беречь лимит»."""
+        await asyncio.sleep(USAGE_FIRST_WAIT)
+        while True:
+            if self.settings["llm_provider"] == "claude_code" and self.cc.get("found") is not False \
+                    and self.cc.get("logged_in") is not False:
+                try:
+                    await self.claude_usage()
+                except Exception:
+                    log.exception("Проверка лимитов Claude")
+            await asyncio.sleep(USAGE_EVERY)
+
+    def _ingest_usage(self, res: dict) -> None:
+        """Новый ответ про лимиты: запомнить, предупредить на 90%, включить или снять «Беречь лимит»."""
+        if not isinstance(res, dict):
+            return
+        now = time.time()
+        self._cc_live = {k: res.get(k) for k in ("plan", "windows", "extra", "source", "note", "updated")}
+        if res.get("source") == "anthropic" and res.get("plan"):
+            self._live_plan = str(res["plan"])
+        wk = claude_code.weekly_all(res.get("windows")) if res.get("source") == "anthropic" else None
+        if wk:
+            pct, resets = float(wk["percent"]), wk.get("resets_at")
+            if pct >= WEEK_GUARD:
+                self._hold_week = (float(resets or now + 3600), pct)  # неделя не убывает до сброса — держим
+            else:
+                self._hold_week = None  # свежие данные говорят «можно» — они главнее
+            if pct >= WEEK_WARN:
+                self._week_notice(pct, resets, now)
+        self._emit_limits()
+
+    def _week_notice(self, pct: float, resets, now: float) -> None:
+        """Неделя (все модели) дошла до 90% — одно уведомление и одна запись в журнале за период до сброса."""
+        period = str(round((resets or now) / 3600))  # время сброса может дрожать на секунды — берём до часа
+        if self.settings["limit_warn_reset"] != period:
+            self.settings.update({"limit_warn_reset": period})
+            text = f"Недельный лимит Claude израсходован на {int(pct)}% — сброс {reset_words(resets, now)}"
+            self._log("info", "", text, "", trigger="limit_week90")
+            self.bus.emit("notify", chat_id="", title="Yukogram: недельный лимит Claude", body=text, level="warn")
+        if pct >= WEEK_GUARD and self.settings["limit_guard"] and period not in self._week_logged:
+            self._week_logged = {period}
+            self._log("info", "", f"Беречь лимит: неделя Claude на {int(pct)}% — автоматические ответы ИИ ждут сброса "
+                      f"{reset_words(resets, now)}", "по кнопке всё работает", trigger="limit_week95")
+
+    def _week_guard(self) -> str | None:
+        """«Беречь лимит»: неделя (все модели) на 95% и больше — всё, что Yukogram запускает сам, ждёт сброса
+        (причина или None). Читает только то, что уже известно: сюда зовут часто и без сети."""
+        if not self.settings["limit_guard"]:
+            return None
+        if not (self.demo or self.settings["llm_provider"] == "claude_code"):
+            return None  # ИИ не по подписке Claude — подписку не тратит, беречь нечего
+        now = time.time()
+        found: tuple[float, float] | None = None
+        if self._hold_week and self._hold_week[0] > now:
+            found = self._hold_week
+        with self.limits.lock:  # те же проценты из потока ответов Claude Code (доля 0–1)
+            w = ((self.limits.data.get("claude_code") or {}).get("windows") or {}).get("seven_day") or {}
+        used, resets = w.get("used"), w.get("resets")
+        if isinstance(used, (int, float)) and used * 100 >= WEEK_GUARD and isinstance(resets, (int, float)) \
+                and resets > now and (not found or used * 100 > found[1]):
+            found = (float(resets), used * 100)
+        if not found:
+            return None
+        return (f"беречь лимит: недельный лимит Claude израсходован на {int(found[1])}%, поэтому ИИ сам не работает "
+                f"до сброса {reset_words(found[0], now)} (по кнопке — можно)")
+
+    def _demo_usage(self) -> dict:
+        """Демо: Ultra; 5 часов 12%, неделя 47%, Fable 9%. Сценарий «Недельный лимит» поднимает неделю до 96%."""
+        now = time.time()
+        if self._demo_resets is None:
+            self._demo_resets = (int(now - now % 3600 + 2 * 3600), int(now - now % 3600 + 4 * 86400 + 7 * 3600))
+        five, week = self._demo_resets
+        wins = [{"key": "five_hour", "label": "5 часов", "percent": 12.0, "resets_at": five},
+                {"key": "seven_day", "label": "Неделя — все модели", "percent": self._demo_week or 47.0,
+                 "resets_at": week},
+                {"key": "model:fable", "label": "Неделя — Fable", "percent": 9.0, "resets_at": week}]
+        return {"plan": "Ultra", "windows": wins, "extra": None, "source": "anthropic", "note": "", "updated": now}
 
     def _emit_limits(self) -> None:
         self.bus.emit("limits", limits=self.limits_public())
@@ -1604,6 +1734,8 @@ class Engine:
     async def limits_refresh(self) -> dict:
         """Раздел «Лимиты» открыли: у OpenRouter и DeepSeek спрашиваем остаток на счету (не чаще раза в 5 минут)."""
         s = self.settings
+        if self.demo or s["llm_provider"] == "claude_code":
+            await self.claude_usage()  # проценты от Anthropic (кэш — минута)
         if s["llm_provider"] == "openai" and s["openai_key"] and self.limits.balance_due("openai"):
             got = await asyncio.to_thread(fetch_balance, s["openai_base"] or "", s["openai_key"])
             if got:
@@ -2399,6 +2531,12 @@ class Engine:
             return
         today = dt.date.today().isoformat()
         if self.settings["auto_learn_last"] == today:
+            return
+        why = self._week_guard()
+        if why:  # не отмечаем «сегодня уже было»: после сброса лимита докачает
+            if self._learn_skipped != today:
+                self._learn_skipped = today
+                self._log("info", "", "Дообучение стиля отложено: " + why[0].upper() + why[1:], "до сброса лимита")
             return
         ids = [str(s["peer"]) for s in list(self.style.sources.values())  # чаты с ботами — молча мимо
                if s.get("origin") == "telegram" and s.get("peer") and not self._bot_chat(s["peer"])]
@@ -3321,6 +3459,9 @@ class Engine:
         if down and down["until"] > time.time():
             return (f"ИИ сейчас не отвечает ({down['reason']}) — Yukogram ждёт до "
                     f"{time.strftime('%H:%M', time.localtime(down['until']))}")
+        why = self._week_guard()
+        if why:
+            return why
         if self._limit_reached():
             return f"исчерпан дневной лимит запросов к ИИ ({self.settings['daily_max_calls']})"
         return None
@@ -6156,6 +6297,13 @@ class Engine:
             demo.CHAOS["style"] = 1
             await self.tg.simulate(cid, "как прошли выходные?")
             return {"message": "ИИ напишет длинный «книжный» ответ: в режиме «Авто» Yukogram его не отправит."}
+        if name == "limit_week":  # неделя Claude на 96%: предупреждение и пауза ИИ, который запускает сам Yukogram
+            self._demo_week = None if self._demo_week else 96.0
+            await self.claude_usage()
+            if self._demo_week:
+                return {"message": "Неделя Claude — 96%. Yukogram предупредил и «бережёт лимит»: сам к ИИ не ходит "
+                                   "до сброса, а по кнопкам всё работает. Нажми ещё раз — вернётся 47%."}
+            return {"message": "Неделя Claude снова 47% — Yukogram опять отвечает сам."}
         if name == "ai_down":
             demo.CHAOS["ai_down"] = 3
             return {"message": "Следующие 3 запроса к ИИ упадут. Напиши за собеседника в чате с «Авто»: "
