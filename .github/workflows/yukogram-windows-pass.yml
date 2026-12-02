@@ -617,12 +617,46 @@ jobs:
             throw "configure.bat failed with exit code $LASTEXITCODE."
           }
 
+      # The memory log is for diagnosing "C1060: compiler is out of heap
+      # space", which the 2-core 8 GB runner hit after ~2 hours of
+      # compiling: a sample every 2 minutes, printed when the build ends.
       - name: Build AyuGram.exe.
         id: build
         if: steps.decide.outputs.build == 'true'
+        shell: pwsh
         run: |
-          cd %TBUILD%\%REPO_NAME%\out
-          cmake --build . --config Release --parallel
+          $log = Join-Path $env:RUNNER_TEMP 'memory.log'
+          Remove-Item $log -ErrorAction SilentlyContinue
+          $pagefiles = (Get-CimInstance Win32_PageFileUsage | ForEach-Object { "$($_.Name) $($_.AllocatedBaseSize) MB" }) -join '; '
+          "Page files: $pagefiles" | Set-Content $log
+          $sampler = Start-Job -ArgumentList $log -ScriptBlock {
+            param($log)
+            while ($true) {
+              $os = Get-CimInstance Win32_OperatingSystem
+              $top = Get-Process -ErrorAction SilentlyContinue `
+                | Sort-Object PrivateMemorySize64 -Descending `
+                | Select-Object -First 4 `
+                | ForEach-Object { '{0} {1:N0} MB' -f $_.ProcessName, ($_.PrivateMemorySize64 / 1MB) }
+              $compilers = @(Get-Process -Name cl -ErrorAction SilentlyContinue).Count
+              '{0:HH:mm} free RAM {1:N0} MB, free commit {2:N0} of {3:N0} MB, cl.exe: {4}; top: {5}' -f `
+                (Get-Date), ($os.FreePhysicalMemory / 1KB), ($os.FreeVirtualMemory / 1KB), `
+                ($os.TotalVirtualMemorySize / 1KB), $compilers, ($top -join ', ') | Add-Content $log
+              Start-Sleep -Seconds 120
+            }
+          }
+          # As in the Libraries step: no PowerShell 7 modules for children.
+          $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+          Set-Location "$env:TBUILD\$env:REPO_NAME\out"
+          & cmake --build . --config Release --parallel
+          $code = $LASTEXITCODE
+          Stop-Job $sampler
+          Remove-Job $sampler -Force
+          Write-Host '::group::Memory during the build'
+          Get-Content $log | ForEach-Object { Write-Host $_ }
+          Write-Host '::endgroup::'
+          if ($code -ne 0) {
+            throw "cmake --build failed with exit code $code."
+          }
 
       # A portable-style archive, like the canary's: while the
       # TelegramForcePortable folder sits next to AyuGram.exe, the build
