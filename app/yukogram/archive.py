@@ -193,6 +193,12 @@ class Archive:
             rows = self._rows("SELECT * FROM msgs WHERE chat=? AND id=?", [str(chat), int(mid)])
         return rows[0] if rows else None
 
+    def latest(self, chat: str, limit: int = 50) -> list[dict]:
+        """Последние сохранённые сообщения чата (старые сверху) — окно показывает их, пока Telegram подключается."""
+        with self._lock:
+            return self._rows("SELECT * FROM msgs WHERE chat=? ORDER BY t DESC, id DESC LIMIT ?",
+                              [str(chat), int(limit)])[::-1]
+
     def deleted_in(self, chat: str, since: int = 0, limit: int = 300) -> list[dict]:
         """Удалённые сообщения чата начиная с времени since — чтобы вставить их в переписку."""
         with self._lock:

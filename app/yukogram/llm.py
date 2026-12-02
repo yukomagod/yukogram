@@ -77,7 +77,24 @@ def _ssl_context() -> ssl.SSLContext:
     return ctx
 
 
-_CTX = _ssl_context()
+_ctx_made: ssl.SSLContext | None = None
+_ctx_lock = threading.Lock()
+
+
+def _ctx() -> ssl.SSLContext:
+    """Контекст TLS — при первом запросе, а не при запуске: корни certifi читаются полсекунды, окно их не ждёт."""
+    global _ctx_made
+    if _ctx_made is None:
+        with _ctx_lock:
+            if _ctx_made is None:
+                _ctx_made = _ssl_context()
+    return _ctx_made
+
+
+def __getattr__(name: str):
+    if name == "_CTX":  # `from .llm import _CTX` (проверка файлов, базы, лимиты, распознавание речи) — как раньше
+        return _ctx()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # Кому сообщать заголовки ответов сервиса ИИ (там остаток запросов и токенов): функция(провайдер, заголовки)
@@ -97,7 +114,7 @@ def _request(url: str, headers: dict, body: dict | None = None, timeout: int = 1
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=_CTX) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=_ctx()) as resp:
             _report(provider, resp.headers)
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:

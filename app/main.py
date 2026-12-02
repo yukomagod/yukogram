@@ -70,6 +70,8 @@ def stop_running(port: int, wait: float = 25.0) -> bool:
 
 
 def main() -> None:
+    import time
+    started = time.monotonic()  # от этого мгновения журнал считает «окно можно открывать», «Telegram подключился»
     if sys.stdout is None or sys.stderr is None:  # запуск без консоли (pythonw)
         sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")
     if sys.version_info < (3, 10):
@@ -91,11 +93,18 @@ def main() -> None:
     if args.demo:  # демо хранит свои выдуманные данные отдельно
         os.environ["YUKOGRAM_DATA"] = str(paths.data_dir().parent / "data-demo")
 
+    import importlib.util
     needed = ["starlette", "uvicorn", "bs4"] + ([] if args.demo else ["telethon"])
     for mod in needed:
         try:
-            __import__(mod)
-        except ImportError:
+            if mod == "telethon":  # только ищем: загружается он пару секунд — уже в работе, пока окно показывает чаты
+                found = importlib.util.find_spec(mod) is not None
+            else:
+                __import__(mod)
+                found = True
+        except (ImportError, ValueError):
+            found = False
+        if not found:
             print(f"Не хватает библиотеки «{mod}». Запусти Yukogram.exe или выполни: pip install -r requirements.txt")
             sys.exit(1)
 
@@ -150,7 +159,8 @@ def main() -> None:
 
     from yukogram.server import serve
     try:
-        asyncio.run(serve(port, open_browser=not args.no_browser, demo=args.demo, launcher=args.launcher))
+        asyncio.run(serve(port, open_browser=not args.no_browser, demo=args.demo, launcher=args.launcher,
+                          started=started))
     except KeyboardInterrupt:
         pass
     print("Yukogram остановлен.")

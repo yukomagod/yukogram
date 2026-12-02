@@ -575,14 +575,21 @@ class _State:
 class StyleModel:
     ANCHORS = 60
 
-    def __init__(self) -> None:
+    def __init__(self, load: bool = True) -> None:
+        """load=False — с диска пока не читать: программа запускается, и окно не должно ждать, пока прочитаются все
+        выученные переписки (это бывает и десятки секунд). Тогда стиль читает reload() — Engine делает это в потоке."""
         self.src_dir = data_path("style", "sources", "_").parent
         self.owner_file = data_path("style", "owner.json")
         self.profile_file = data_path("style", "profile.md")
         self.version = 0
         self.state = _State()
         self._lock = threading.Lock()
-        self.reload()
+        self.loaded = False  # прочитан ли стиль с диска
+        self.owner: dict = {"fids": [], "names": []}
+        self.profile = ""
+        self.sources: dict[str, dict] = {}
+        if load:
+            self.reload()
 
     def reload(self) -> None:
         """(Пере)читывает стиль с диска — при запуске и после загрузки из файла."""
@@ -599,6 +606,7 @@ class StyleModel:
                 sources[src["id"]] = src
         self.sources = sources
         self.build()
+        self.loaded = True
 
     # ---- кто из авторов — ты ----
 

@@ -549,6 +549,10 @@ details.how p { color: var(--muted); font-size: 13px; }
 .cstatus.warn i { background: var(--amber); }
 .cstatus.err { background: var(--red-soft); color: var(--red); }
 .cstatus.err i { background: var(--red); }
+/* Telegram подключается, а чаты уже на месте (из снимка): тихая строка, как «Соединение…» в Telegram */
+.cstatus.conn { background: none; color: var(--muted); padding: 2px 12px; font-size: 12.5px; }
+.cstatus.conn .spin, .stale-note .spin { width: 11px; height: 11px; border-width: 1.5px; flex: none; }
+.stale-note { color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
 .clist-items { padding: 0 0 8px; }
 .citem { grid-template-columns: 54px minmax(0, 1fr); gap: 12px; padding: 8px 10px; margin: 0 6px; border-radius: 12px; }
 .citem.on { background: var(--double); color: #fff; }
@@ -1165,7 +1169,7 @@ input[type="color"] { width: 44px; height: 30px; border: 1px solid var(--line); 
 .login::after { background: radial-gradient(circle, #ff5fa2, transparent 62%); bottom: -38vmax; right: -28vmax; animation-duration: 23s; animation-direction: alternate-reverse; }
 @keyframes aurora { 50% { transform: translate(14vmax, 9vmax) scale(1.15); } 100% { transform: translate(-6vmax, 15vmax) scale(.92); } }
 .login-card { animation: popin .7s var(--spring) both; }
-.login-card .logo { animation: floaty 4.2s ease-in-out infinite; filter: drop-shadow(0 14px 30px rgba(123, 108, 255, .38)); }
+.login-card .logo { animation: floaty 4.2s ease-in-out infinite; filter: drop-shadow(0 14px 30px rgba(20, 22, 30, .35)); }
 .loading .logo { width: 64px; height: 64px; animation: floaty 2.4s ease-in-out infinite; }
 
 /* смена разделов и темы */
@@ -1184,7 +1188,7 @@ html.vt-theme::view-transition-new(root) { z-index: 2; }
 .loading.boot span { font-family: var(--display); font-size: 21px; font-weight: 600; letter-spacing: -.02em;
   background: linear-gradient(90deg, #3fc6ff, #7457ff, #ff4f9a); -webkit-background-clip: text; background-clip: text; color: transparent; }
 @keyframes bootpulse { 50% { transform: scale(1.08) rotate(-5deg); filter: drop-shadow(0 10px 24px rgba(116, 87, 255, .45)); } }
-.empty-chat .logo { width: 92px; height: 92px; animation: floaty 4.6s ease-in-out infinite; filter: drop-shadow(0 12px 26px rgba(116, 87, 255, .3)); }
+.empty-chat .logo { width: 92px; height: 92px; animation: floaty 4.6s ease-in-out infinite; filter: drop-shadow(0 12px 26px rgba(20, 22, 30, .3)); }
 .dr-head .logo { width: 54px; height: 54px; }
 
 /* 2.1 — проверка файлов: карточка файла со щитом, окно разбора, инструмент «Проверка файлов» */
@@ -1976,3 +1980,6 @@ button.kbtn.cmd { cursor: help; }
 .cmd-item b { color: var(--double); font-weight: 600; }
 .cmd-item span { min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cmd-item.on, .cmd-item:hover { background: var(--double-soft); }
+/* Значок без класса ic в кнопке (ICON.plus в «Добавить контакт» и т. п.): без размера SVG становится 300×150 и раздувает
+   кнопку. :where — нулевая специфичность, любое более точное правило важнее. */
+:where(.btn > svg:not(.ic)) { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
