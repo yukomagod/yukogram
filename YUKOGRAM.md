@@ -160,3 +160,9 @@ git merge v7.X.Y
   - Запуск 1 ([46825425917](https://github.com/yukomagod/yukogram/actions/runs/46825425917)) упал через 7 минут
     на первом же этапе библиотек: `target not found: mingw-w64-x86_64-diffutils` (MSYS2 удалил mingw64-пакеты).
     Перенесено исправление Telegram Desktop `b244f1b346`; `TBuild` перенесён на диск с большим запасом места.
+  - Запуск 2 ([46826976030](https://github.com/yukomagod/yukogram/actions/runs/46826976030)): MSYS2 прошёл, NASM
+    закреплён (в MSYS2 был 3.02 → стал 3.01), собраны первые 10 этапов, но OpenSSL упал: не нашёлся `jom`.
+    Причина — в моём workflow: `win.bat` запускался из шага PowerShell 7, и Windows PowerShell внутри prepare.py
+    подхватила модуль Archive от PowerShell 7, так что `Expand-Archive` молча не распаковал `jom.exe`. Исправлено:
+    сборке отдаётся машинный `PSModulePath`, как в cmd-шаге canary. Сломанный этап, уже попавший в кэш, сборка
+    теперь находит и пересобирает сама (шаг «Check cached tools.»).

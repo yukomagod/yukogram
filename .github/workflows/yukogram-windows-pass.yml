@@ -277,10 +277,11 @@ jobs:
           nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
           nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
 
-      # Each cache is saved under a key that ends with the hash of its
-      # stage keys, so the newest entry for this prepare.py is restored
-      # (the "-latest" key itself never exists). The fallback to any
-      # older prepare.py lets win.bat rebuild only the changed stages.
+      # Each cache is saved under a key with the hash of its stage keys
+      # (and the run, attempt and pass), so the newest entry for this
+      # prepare.py is restored (the "-latest" key itself never exists).
+      # The fallback to any older prepare.py lets win.bat rebuild only the
+      # changed stages.
       - name: ThirdParty cache.
         id: cache-third-party
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -317,6 +318,26 @@ jobs:
           restore-keys: |
             yukogram-win64-qt-${{ env.CACHE_KEY }}-
             yukogram-win64-qt-
+
+      # A download or unpack that fails quietly inside prepare.py still
+      # gets its stage key, and the cache would then keep the broken stage
+      # for good. Drop the key of a cached ThirdParty tool whose main file
+      # is missing, so that win.bat builds it again.
+      - name: Check cached tools.
+        shell: bash
+        run: |
+          check_tool() {
+            local stage=$1 file=$2
+            if [ -f "$TBUILD/ThirdParty/cache_keys/$stage" ] && [ ! -f "$TBUILD/ThirdParty/$file" ]; then
+              echo "::warning::The cached ThirdParty/$stage has no $file, it is built again."
+              rm -f "$TBUILD/ThirdParty/cache_keys/$stage"
+            fi
+          }
+          check_tool msys64 msys64/usr/bin/bash.exe
+          check_tool python python/Scripts/python.exe
+          check_tool NuGet NuGet/nuget.exe
+          check_tool jom jom/jom.exe
+          check_tool rust rust/cargo/bin/cargo.exe
 
       - name: Stage keys before the build.
         shell: bash
@@ -420,6 +441,13 @@ jobs:
             }
           }
 
+          # pwsh puts PowerShell 7's module folders first in PSModulePath,
+          # and the Windows PowerShell that prepare.py runs (powershell
+          # -Command "Expand-Archive ...") would load PowerShell 7's Archive
+          # module from there and fail. The machine-wide value is what a
+          # cmd step, like canary.yml's, gives the build.
+          $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+
           $started = Get-Date
           & $env:ComSpec /d /c "$env:TBUILD\$env:REPO_NAME\Telegram\build\prepare\win.bat" silent
           $code = $LASTEXITCODE
@@ -452,9 +480,12 @@ jobs:
         shell: bash
         run: |
           source "$RUNNER_TEMP/stage_keys.sh"
+          # The run, attempt and pass make every save a new entry: a stage
+          # that "Check cached tools." repaired comes back with the same
+          # stage keys as the broken entry it replaces.
           check() {
             local name=$1 before=$2 after=$3
-            echo "$name-key=yukogram-win64-$name-$CACHE_KEY-$after" >> $GITHUB_OUTPUT
+            echo "$name-key=yukogram-win64-$name-$CACHE_KEY-$after-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ inputs.pass }}" >> $GITHUB_OUTPUT
             if [ "$before" != "$after" ]; then
               echo "$name-changed=true" >> $GITHUB_OUTPUT
               echo "$name: stage keys changed, saving."
@@ -579,6 +610,8 @@ jobs:
             Write-Host '::warning::No TELEGRAM_API_ID / TELEGRAM_API_HASH secrets: built with the TEST ONLY credentials of Telegram Desktop (TDESKTOP_API_TEST=ON), which Telegram limits heavily.'
             $api = @('-D', 'TDESKTOP_API_TEST=ON')
           }
+          # As in the Libraries step: no PowerShell 7 modules for children.
+          $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
           & $env:ComSpec /d /c configure.bat x64 @api -D CMAKE_CONFIGURATION_TYPES=Release -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=
           if ($LASTEXITCODE -ne 0) {
             throw "configure.bat failed with exit code $LASTEXITCODE."
