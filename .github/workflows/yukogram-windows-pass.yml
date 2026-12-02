@@ -1,0 +1,634 @@
+# Yukogram Desktop: one pass of the Windows x64 build.
+#
+# Called by yukogram-windows.yml up to three times in a row. The steps
+# come from the Windows job of AyuGram's canary.yml (which AyuGram took
+# from Telegram Desktop), without its canary versioning, signing and
+# publishing, and with an AyuGram developer build (docs/building-win.md)
+# in the Release configuration instead of the official target.
+#
+# Why passes: Telegram/build/prepare/win.bat builds Qt, WebRTC, FFmpeg,
+# OpenSSL and two dozen other libraries, each in Debug and Release. On
+# the 2-core runners private repositories get, a cold build takes longer
+# than one 6-hour job. prepare.py writes a cache key after every stage it
+# finishes and skips the stages whose key is still good, so each pass:
+#   1. restores the ThirdParty, Libraries and Qt caches,
+#   2. runs win.bat with a time budget and stops it before the job limit,
+#   3. saves the caches whose stage keys changed and drops the entries
+#      they replace (the repository cache holds 10 GB in total),
+#   4. builds AyuGram.exe when the libraries are complete and enough time
+#      is left, otherwise leaves it to the next pass.
+# With warm caches pass 1 goes straight to the AyuGram.exe build.
+
+name: Yukogram Windows x64 pass.
+
+on:
+  workflow_call:
+    inputs:
+      pass:
+        description: 1-based number of this pass.
+        type: number
+        required: true
+      last:
+        description: The last pass fails instead of handing over.
+        type: boolean
+        required: true
+    outputs:
+      state:
+        description: "'built' when AyuGram.exe is uploaded, 'partial' when the next pass has to continue."
+        value: ${{ jobs.windows.outputs.state }}
+
+permissions:
+  contents: read
+  # To drop the cache entries a newer save replaced.
+  actions: write
+
+jobs:
+
+  windows:
+    name: Windows x64 (pass ${{ inputs.pass }})
+    runs-on: windows-2025
+    # GitHub stops a hosted job at 360 minutes.
+    timeout-minutes: 358
+
+    outputs:
+      state: ${{ steps.result.outputs.state }}
+
+    env:
+      PREPARE_PATH: "Telegram/build/prepare/prepare.py"
+      # Everything that has to survive this pass (the cache saves) must be
+      # done by SOFT_LIMIT_MINUTES after the job start: the library build
+      # stops SAVE_RESERVE_MINUTES before it.
+      SOFT_LIMIT_MINUTES: 345
+      SAVE_RESERVE_MINUTES: 35
+      # AyuGram.exe is built in this pass only if at least this much of
+      # the soft limit is left after the libraries, else the next pass
+      # builds it. A cold Release build on a 2-core runner, with margin.
+      APP_BUILD_MINUTES: 240
+      MSBUILDDISABLENODEREUSE: 1
+      PYTHONUNBUFFERED: 1
+
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - name: Start the clock.
+        shell: bash
+        run: echo "JOB_START=$(date +%s)" >> $GITHUB_ENV
+
+      - name: Prepare directories.
+        run: |
+          mkdir %userprofile%\TBuild\Libraries
+          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+
+      - name: Get repository name.
+        shell: bash
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
+
+      - name: Git auth through the TBuild symlink.
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # actions/checkout persists its auth header in the repository's
+          # local git config, which does not take effect for a checkout
+          # path that goes through the TBuild directory symlink: on a
+          # private repository the fetch fails with "could not read
+          # Username". The same header passed through the environment
+          # applies to every git call of the checkout step regardless of
+          # the path.
+          BASIC=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)
+          echo "::add-mask::$BASIC"
+          echo "GIT_AUTH_HEADER=AUTHORIZATION: basic $BASIC" >> $GITHUB_ENV
+
+      - name: Clone.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: http.https://github.com/.extraheader
+          GIT_CONFIG_VALUE_0: ${{ env.GIT_AUTH_HEADER }}
+        with:
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+
+      - name: Runner information.
+        shell: bash
+        run: |
+          echo "Processors: $NUMBER_OF_PROCESSORS"
+          powershell -NoProfile -Command '"Memory: {0:N1} GB" -f ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)'
+          powershell -NoProfile -Command 'Get-PSDrive -PSProvider FileSystem | ForEach-Object { "Drive {0}: {1:N1} GB free" -f $_.Name, ($_.Free / 1GB) }'
+          echo "CMake in PATH: $(cmake --version | head -n 1)"
+          echo "Python in PATH: $(python --version 2>&1)"
+          "/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -all -products '*' -format text \
+            | grep -E '^(displayName|catalog_productDisplayVersion|installationPath):' || true
+
+      - name: First set up.
+        shell: bash
+        run: |
+          DOCPATH=$TBUILD/$REPO_NAME/docs/building-win.md
+          SDK="$(grep "SDK version" $DOCPATH | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/')"
+          echo "SDK=$SDK" >> $GITHUB_ENV
+          echo "Windows SDK from building-win.md: $SDK"
+
+          for MODULE in "$PROGRAMFILES"/CMake/share/cmake*/Modules/Platform/Windows-MSVC.cmake; do
+            if [ -f "$MODULE" ]; then
+              sed -i '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/${_Zi}//' "$MODULE"
+            fi
+          done
+
+          echo "$(sha256sum $TBUILD/$REPO_NAME/$PREPARE_PATH | awk '{ print $1 }')" >> CACHE_KEY.txt
+          echo "$SDK" >> CACHE_KEY.txt
+          echo "CACHE_KEY=$(sha256sum CACHE_KEY.txt | awk '{ print $1 }')" >> $GITHUB_ENV
+
+          echo "Configurate git for cherry-picks."
+          git config --global user.email "you@example.com"
+          git config --global user.name "Sample"
+
+          # A short hash of the prepare.py stage keys in a cache_keys
+          # folder: tells which caches this pass changed.
+          cat > "$RUNNER_TEMP/stage_keys.sh" << 'EOF'
+          # stage_keys FOLDER REGEX [-v]: hash of the keys of the stages
+          # whose names match REGEX (with -v: do not match it).
+          stage_keys() {
+            local list=""
+            if [ -d "$1" ]; then
+              list=$(cd "$1" && for NAME in *; do
+                if [ -f "$NAME" ]; then echo "$NAME=$(cat "$NAME")"; fi
+              done | if [ "${3:-}" = "-v" ]; then grep -v -E "^($2)"; else grep -E "^($2)"; fi | sort || true)
+            fi
+            printf '%s' "$list" | sha256sum | cut -c1-16
+          }
+          EOF
+
+      # The docs build with the v143 14.44 toolset (it still supports
+      # Windows 7) and need ATL for breakpad's dump_syms. Visual Studio
+      # 2022 17.14 has that toolset as its default one, Visual Studio 2026
+      # as an optional component: install whatever this image is missing.
+      - name: Visual Studio toolset.
+        shell: pwsh
+        run: |
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+          $vswhere = Join-Path $installer 'vswhere.exe'
+          $setup = Join-Path $installer 'setup.exe'
+          $tools = 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64'
+          $path = @(& $vswhere -latest -products '*' -requires $tools -property installationPath)[0]
+          if (-not $path) {
+            throw 'No Visual Studio with the C++ build tools on this runner.'
+          }
+          $display = @(& $vswhere -latest -products '*' -requires $tools -property catalog_productDisplayVersion)[0]
+          Write-Host "Visual Studio $display at $path"
+          $msvc = Join-Path $path 'VC\Tools\MSVC'
+          Get-ChildItem $msvc -Directory | ForEach-Object { Write-Host "  MSVC $($_.Name)" }
+
+          function Find-Toolset {
+            Get-ChildItem $msvc -Directory `
+              | Where-Object { $_.Name -like '14.44.*' } `
+              | Sort-Object Name -Descending `
+              | Select-Object -First 1
+          }
+          function Add-Components([string[]] $components) {
+            $arguments = @('modify', '--installPath', "`"$path`"")
+            foreach ($component in $components) {
+              $arguments += @('--add', $component)
+            }
+            $arguments += @('--quiet', '--norestart', '--nocache')
+            Write-Host "Visual Studio Installer: $($components -join ', ')"
+            $process = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList $arguments
+            Write-Host "Visual Studio Installer exited with $($process.ExitCode)."
+          }
+
+          $toolset = Find-Toolset
+          if (-not $toolset) {
+            Add-Components @(
+              'Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64',
+              'Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL')
+            $toolset = Find-Toolset
+            if (-not $toolset) {
+              throw 'The 14.44 MSVC toolset is still missing.'
+            }
+          }
+          $header = Join-Path $toolset.FullName 'atlmfc\include\atlbase.h'
+          if (-not (Test-Path $header)) {
+            Add-Components @('Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL')
+          }
+          if (-not (Test-Path $header)) {
+            Add-Components @('Microsoft.VisualStudio.Component.VC.ATL')
+          }
+          if (-not (Test-Path $header)) {
+            throw "No ATL for MSVC $($toolset.Name) at $header."
+          }
+          Write-Host "Using MSVC $($toolset.Name) with ATL."
+
+          $sdkInclude = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\Include\$env:SDK"
+          if (-not (Test-Path $sdkInclude)) {
+            Add-Components @("Microsoft.VisualStudio.Component.Windows11SDK.$($env:SDK.Split('.')[2])")
+          }
+          if (-not (Test-Path $sdkInclude)) {
+            throw "Windows SDK $env:SDK is missing."
+          }
+          Write-Host "Windows SDK $env:SDK is installed."
+
+      # Pinned to a commit like in canary.yml.
+      - uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
+        name: Native Tools Command Prompt.
+        with:
+          arch: x64
+          sdk: ${{ env.SDK }}
+          toolset: '14.44'
+
+      - name: Verify Visual Studio ATL component.
+        shell: pwsh
+        run: |
+          $atlInclude = Join-Path $env:VCToolsInstallDir 'atlmfc\include'
+          $header = Join-Path $atlInclude 'atlbase.h'
+          if (-not (Test-Path $header)) {
+            throw "The selected toolset has no ATL header at $header."
+          }
+          if (($env:INCLUDE -split ';') -notcontains $atlInclude) {
+            throw "The selected toolset did not add $atlInclude to INCLUDE."
+          }
+          Write-Host "Compiler environment: MSVC $env:VCToolsVersion, Windows SDK $env:WindowsSDKVersion"
+
+      - name: NuGet sources.
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
+
+      # Each cache is saved under a key that ends with the hash of its
+      # stage keys, so the newest entry for this prepare.py is restored
+      # (the "-latest" key itself never exists). The fallback to any
+      # older prepare.py lets win.bat rebuild only the changed stages.
+      - name: ThirdParty cache.
+        id: cache-third-party
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: yukogram-win64-third-party-${{ env.CACHE_KEY }}-latest
+          restore-keys: |
+            yukogram-win64-third-party-${{ env.CACHE_KEY }}-
+            yukogram-win64-third-party-
+
+      - name: Libraries cache.
+        id: cache-libs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\*
+            !${{ env.LibrariesPath }}\cache_keys
+            !${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\*
+            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: yukogram-win64-libs-${{ env.CACHE_KEY }}-latest
+          restore-keys: |
+            yukogram-win64-libs-${{ env.CACHE_KEY }}-
+            yukogram-win64-libs-
+
+      - name: Qt cache.
+        id: cache-qt
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: yukogram-win64-qt-${{ env.CACHE_KEY }}-latest
+          restore-keys: |
+            yukogram-win64-qt-${{ env.CACHE_KEY }}-
+            yukogram-win64-qt-
+
+      - name: Stage keys before the build.
+        shell: bash
+        run: |
+          source "$RUNNER_TEMP/stage_keys.sh"
+          echo "THIRD_PARTY_BEFORE=$(stage_keys "$TBUILD/ThirdParty/cache_keys" '.')" >> $GITHUB_ENV
+          echo "LIBS_BEFORE=$(stage_keys "$LibrariesPath/cache_keys" '[qQ]t[_-]' -v)" >> $GITHUB_ENV
+          echo "QT_BEFORE=$(stage_keys "$LibrariesPath/cache_keys" '[qQ]t[_-]')" >> $GITHUB_ENV
+          for FOLDER in "$TBUILD/ThirdParty/cache_keys" "$LibrariesPath/cache_keys"; do
+            echo "Cached stages in $FOLDER: $(ls "$FOLDER" 2>/dev/null | tr '\n' ' ')"
+          done
+
+      # AyuGram's docs/building-win.md: "Error building libvpx: downgrade
+      # NASM in msys64 to 3.01". A fresh msys64 stage installs the newest
+      # NASM, so on a cold cache that stage runs on its own first and its
+      # NASM is pinned before any library assembles with it.
+      - name: MSYS2.
+        run: |
+          if exist %TBUILD%\ThirdParty\cache_keys\msys64 (
+            echo MSYS2 comes from the cache.
+            exit /b 0
+          )
+          call %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat silent msys64
+
+      - name: NASM 3.01.
+        shell: pwsh
+        run: |
+          $msys = Join-Path $env:TBUILD 'ThirdParty\msys64'
+          $nasm = Join-Path $msys 'mingw64\bin\nasm.exe'
+          if (-not (Test-Path $nasm)) {
+            Write-Host "::warning::No NASM at $nasm."
+            exit 0
+          }
+          $version = (& $nasm -v) -join ' '
+          Write-Host "MSYS2 NASM: $version"
+          if ($version -match 'version 3\.01\b') {
+            exit 0
+          }
+          $repo = 'https://repo.msys2.org/mingw/mingw64'
+          $listing = ''
+          try {
+            $listing = (Invoke-WebRequest -UseBasicParsing -Uri "$repo/").Content
+          } catch {
+            Write-Host "Could not list ${repo}: $_"
+          }
+          $package = [regex]::Matches($listing, 'mingw-w64-x86_64-nasm-3\.01-\d+-any\.pkg\.tar\.zst') `
+            | ForEach-Object { $_.Value } `
+            | Sort-Object -Unique `
+            | Select-Object -Last 1
+          if (-not $package) {
+            Write-Host "::warning::NASM 3.01 is not on repo.msys2.org, keeping $version."
+            exit 0
+          }
+          & (Join-Path $msys 'usr\bin\bash.exe') -lc "pacman -U --noconfirm $repo/$package"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning::Installing $package failed, keeping $version."
+          }
+          Write-Host "NASM now: $((& $nasm -v) -join ' ')"
+          exit 0
+
+      # win.bat runs in the foreground; a watchdog stops it (and every
+      # process it started) when the budget is used up. The state output
+      # is complete, timeout or failed; this step itself never fails, so
+      # the caches below are saved in every case.
+      - name: Libraries.
+        id: libraries
+        shell: pwsh
+        run: |
+          $elapsed = ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [int64]$env:JOB_START) / 60
+          $budget = [math]::Floor([int]$env:SOFT_LIMIT_MINUTES - [int]$env:SAVE_RESERVE_MINUTES - $elapsed)
+          if ($budget -lt 15) {
+            Write-Host "::warning::No time left for the libraries in this pass."
+            "state=timeout" >> $env:GITHUB_OUTPUT
+            "minutes=0" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          Write-Host "Library build budget: $budget minutes."
+
+          $flag = Join-Path $env:RUNNER_TEMP 'libraries-timeout'
+          Remove-Item $flag -ErrorAction SilentlyContinue
+          $watchdog = Start-Job -ArgumentList $budget, $flag -ScriptBlock {
+            param($minutes, $flag)
+            Start-Sleep -Seconds ($minutes * 60)
+            New-Item -ItemType File -Path $flag | Out-Null
+            # prepare.py with everything it started, then the leftovers
+            # outside that process tree (the PDB server, MSBuild nodes,
+            # MSYS2 processes): they would keep files and the step's
+            # output open.
+            & taskkill /F /T /IM python.exe | Out-Null
+            foreach ($name in 'mspdbsrv', 'msbuild', 'vctip', 'cl', 'link', 'lib', 'ninja', 'jom', 'nmake', 'make', 'bash', 'sh', 'perl', 'nasm', 'cargo', 'rustc', 'meson', 'cmake', 'git') {
+              Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+          $started = Get-Date
+          & $env:ComSpec /d /c "$env:TBUILD\$env:REPO_NAME\Telegram\build\prepare\win.bat" silent
+          $code = $LASTEXITCODE
+          $minutes = [math]::Round(((Get-Date) - $started).TotalMinutes)
+          Stop-Job $watchdog
+          Remove-Job $watchdog -Force
+
+          if ($code -eq 0) {
+            $state = 'complete'
+          } elseif (Test-Path $flag) {
+            $state = 'timeout'
+            Write-Host "::warning::The libraries used up the $budget minutes of pass ${{ inputs.pass }}, the next pass continues from the cache."
+          } else {
+            $state = 'failed'
+            Write-Host "::error::Telegram/build/prepare/win.bat failed with exit code $code."
+          }
+          "state=$state" >> $env:GITHUB_OUTPUT
+          "minutes=$minutes" >> $env:GITHUB_OUTPUT
+          Write-Host "Libraries: $state after $minutes minutes."
+          exit 0
+
+      - name: Free up some disk space.
+        shell: bash
+        run: |
+          find $LibrariesPath '(' '(' ! '(' -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' ')' -type f ')' -o -empty ')' -delete \
+            || echo "::warning::Some library files could not be deleted."
+
+      - name: Stage keys after the build.
+        id: keys
+        shell: bash
+        run: |
+          source "$RUNNER_TEMP/stage_keys.sh"
+          check() {
+            local name=$1 before=$2 after=$3
+            echo "$name-key=yukogram-win64-$name-$CACHE_KEY-$after" >> $GITHUB_OUTPUT
+            if [ "$before" != "$after" ]; then
+              echo "$name-changed=true" >> $GITHUB_OUTPUT
+              echo "$name: stage keys changed, saving."
+            else
+              echo "$name: no change."
+            fi
+          }
+          check third-party "$THIRD_PARTY_BEFORE" "$(stage_keys "$TBUILD/ThirdParty/cache_keys" '.')"
+          check libs "$LIBS_BEFORE" "$(stage_keys "$LibrariesPath/cache_keys" '[qQ]t[_-]' -v)"
+          check qt "$QT_BEFORE" "$(stage_keys "$LibrariesPath/cache_keys" '[qQ]t[_-]')"
+
+      - name: Save ThirdParty cache.
+        id: save-third-party
+        if: steps.keys.outputs.third-party-changed == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ steps.keys.outputs.third-party-key }}
+
+      - name: Save Libraries cache.
+        id: save-libs
+        if: steps.keys.outputs.libs-changed == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\*
+            !${{ env.LibrariesPath }}\cache_keys
+            !${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\*
+            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ steps.keys.outputs.libs-key }}
+
+      - name: Save Qt cache.
+        id: save-qt
+        if: steps.keys.outputs.qt-changed == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ steps.keys.outputs.qt-key }}
+
+      # The repository cache holds 10 GB and evicts the least recently
+      # used entries: drop the entry each new save replaced (once the new
+      # one is listed), so the ones still needed are never evicted.
+      - name: Drop replaced caches.
+        if: >-
+          steps.save-third-party.outcome == 'success'
+          || steps.save-libs.outcome == 'success'
+          || steps.save-qt.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          drop() {
+            local saved=$1 new=$2 old=$3
+            if [ "$saved" != "success" ] || [ -z "$old" ] || [ "$old" = "$new" ]; then
+              return 0
+            fi
+            if gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=$new" --jq '.actions_caches[].key' | grep -qxF "$new"; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches?key=$old&ref=$GITHUB_REF" > /dev/null \
+                && echo "Dropped $old." || echo "Could not drop $old."
+            else
+              echo "$new is not listed, keeping $old."
+            fi
+          }
+          drop "${{ steps.save-third-party.outcome }}" "${{ steps.keys.outputs.third-party-key }}" "${{ steps.cache-third-party.outputs.cache-matched-key }}"
+          drop "${{ steps.save-libs.outcome }}" "${{ steps.keys.outputs.libs-key }}" "${{ steps.cache-libs.outputs.cache-matched-key }}"
+          drop "${{ steps.save-qt.outcome }}" "${{ steps.keys.outputs.qt-key }}" "${{ steps.cache-qt.outputs.cache-matched-key }}"
+
+      - name: Decide on the AyuGram.exe build.
+        id: decide
+        shell: bash
+        run: |
+          ELAPSED=$(( ($(date +%s) - JOB_START) / 60 ))
+          LEFT=$(( SOFT_LIMIT_MINUTES - ELAPSED ))
+          echo "Libraries: ${{ steps.libraries.outputs.state }}, $ELAPSED minutes into the job, $LEFT left."
+          if [ "${{ steps.libraries.outputs.state }}" = "complete" ] && [ "$LEFT" -ge "$APP_BUILD_MINUTES" ]; then
+            echo "build=true" >> $GITHUB_OUTPUT
+          else
+            echo "build=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Submodules.
+        if: steps.decide.outputs.build == 'true'
+        shell: bash
+        run: |
+          # Separate from the clone on purpose: with submodules enabled
+          # actions/checkout adds its own Authorization header on top of
+          # the one above and GitHub rejects the duplicate. The submodules
+          # are public repositories and need no credentials.
+          #
+          # Not recursive: the only nested submodule any build needs is
+          # cmake/external/glib/cppgir, which cmake/external adds under
+          # if (LINUX); the other nested submodules are documentation
+          # (range-v3 gh-pages, libcbor doxygen-theme).
+          cd $TBUILD/$REPO_NAME
+          git submodule update --init --depth=1
+
+      # docs/building-win.md: configure.bat x64 with the API credentials,
+      # Release configuration. No official special target: autoupdate and
+      # crash reports stay disabled, like in any AyuGram developer build.
+      # No debug information: no PDB to keep, a faster and lighter link.
+      - name: Configure.
+        if: steps.decide.outputs.build == 'true'
+        shell: pwsh
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          Set-Location "$env:TBUILD\$env:REPO_NAME\Telegram"
+          $id = "$env:TELEGRAM_API_ID".Trim()
+          $hash = "$env:TELEGRAM_API_HASH".Trim()
+          if ($id -and $hash) {
+            if ($id -notmatch '^\d+$' -or $hash -notmatch '^[0-9a-fA-F]{32}$') {
+              throw 'The TELEGRAM_API_ID / TELEGRAM_API_HASH secrets are malformed: a number and 32 hex digits are expected.'
+            }
+            Write-Host 'API credentials: the TELEGRAM_API_ID / TELEGRAM_API_HASH repository secrets.'
+            $api = @('-D', "TDESKTOP_API_ID=$id", '-D', "TDESKTOP_API_HASH=$hash")
+          } else {
+            Write-Host '::warning::No TELEGRAM_API_ID / TELEGRAM_API_HASH secrets: built with the TEST ONLY credentials of Telegram Desktop (TDESKTOP_API_TEST=ON), which Telegram limits heavily.'
+            $api = @('-D', 'TDESKTOP_API_TEST=ON')
+          }
+          & $env:ComSpec /d /c configure.bat x64 @api -D CMAKE_CONFIGURATION_TYPES=Release -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=
+          if ($LASTEXITCODE -ne 0) {
+            throw "configure.bat failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Build AyuGram.exe.
+        id: build
+        if: steps.decide.outputs.build == 'true'
+        run: |
+          cd %TBUILD%\%REPO_NAME%\out
+          cmake --build . --config Release --parallel
+
+      # A portable-style archive, like the canary's: while the
+      # TelegramForcePortable folder sits next to AyuGram.exe, the build
+      # keeps its data there and never touches an installed AyuGram or
+      # Telegram. upload-artifact skips hidden files and empty folders,
+      # hence a README.txt instead of a .keep file.
+      - name: Package.
+        if: steps.decide.outputs.build == 'true'
+        shell: bash
+        run: |
+          cd $TBUILD/$REPO_NAME/out/Release
+          VERSION=$(awk '$1 == "AppVersionStr" { print $2 }' ../../Telegram/build/version)
+          echo "ARTIFACT_NAME=yukogram-desktop-win64-$VERSION-${GITHUB_SHA::7}" >> $GITHUB_ENV
+          rm -rf artifact
+          mkdir -p artifact/TelegramForcePortable
+          cp AyuGram.exe artifact/
+          cp ../../LICENSE artifact/LICENSE.txt
+          printf '%s\r\n' \
+            'Пока эта папка лежит рядом с AyuGram.exe, сборка хранит здесь все свои данные' \
+            '(вход в Telegram, настройки, кэш) и не трогает установленные AyuGram или Telegram.' \
+            '' \
+            'While this folder sits next to AyuGram.exe, the build keeps all its data here' \
+            'and never touches an installed AyuGram or Telegram.' \
+            > artifact/TelegramForcePortable/README.txt
+          (cd artifact && sha256sum AyuGram.exe | tee AyuGram.exe.sha256)
+          ls -lR artifact
+
+      - name: Upload AyuGram.exe.
+        id: upload
+        if: steps.decide.outputs.build == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}\out\Release\artifact\
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Result.
+        id: result
+        if: always()
+        shell: bash
+        run: |
+          LIBRARIES="${{ steps.libraries.outputs.state }}"
+          ELAPSED=$(( ($(date +%s) - JOB_START) / 60 ))
+          {
+            echo "### Pass ${{ inputs.pass }}"
+            echo "- Libraries: ${LIBRARIES:-not run}, ${{ steps.libraries.outputs.minutes || 0 }} min in this pass"
+            echo "- AyuGram.exe: ${{ steps.build.outcome }} (upload: ${{ steps.upload.outcome }})"
+            echo "- Job time so far: $ELAPSED min"
+          } >> $GITHUB_STEP_SUMMARY
+          if [ "$LIBRARIES" = "failed" ]; then
+            echo "::error::The libraries failed to build, see the Libraries step."
+            exit 1
+          fi
+          # A pass that ran out of time without finishing a single stage
+          # would only repeat itself: a stage hangs or needs more than a
+          # whole pass. Stop instead of burning the next passes.
+          if [ "$LIBRARIES" = "timeout" ] \
+            && [ "${{ steps.keys.outputs.third-party-changed }}" != "true" ] \
+            && [ "${{ steps.keys.outputs.libs-changed }}" != "true" ] \
+            && [ "${{ steps.keys.outputs.qt-changed }}" != "true" ]; then
+            echo "::error::No library stage finished in this pass: one of them hangs or needs more than a whole pass, see the Libraries step."
+            exit 1
+          fi
+          if [ "${{ steps.upload.outcome }}" = "success" ]; then
+            echo "state=built" >> $GITHUB_OUTPUT
+          elif [ "${{ inputs.last }}" = "true" ]; then
+            echo "::error::Not finished in the last pass. Run the workflow again: it continues from the cache."
+            exit 1
+          else
+            echo "state=partial" >> $GITHUB_OUTPUT
+            echo "Handing over to the next pass."
+          fi

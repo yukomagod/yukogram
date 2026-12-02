@@ -1,0 +1,80 @@
+# Yukogram Desktop: Windows x64 build of this AyuGram Desktop fork.
+#
+# Builds AyuGram.exe (Release, x64) on GitHub-hosted runners and uploads
+# it as a zipped artifact. Runs on every push to 'desktop' that touches
+# the build (documentation-only pushes are skipped) and by hand from the
+# Actions tab (workflow_dispatch).
+#
+# The work happens in yukogram-windows-pass.yml. A cold build of the
+# libraries takes longer than one 6-hour job, so up to three passes run
+# one after another, each continuing from the caches the previous one
+# saved. With warm caches the first pass builds AyuGram.exe and the
+# other two are skipped. See YUKOGRAM.md for the details.
+#
+# Telegram API credentials: the repository secrets TELEGRAM_API_ID and
+# TELEGRAM_API_HASH when both are set; otherwise Telegram Desktop's
+# public TEST ONLY credentials (TDESKTOP_API_TEST=ON).
+
+name: Yukogram Windows x64.
+
+on:
+  push:
+    branches:
+      - desktop
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - 'changelog.txt'
+      - 'LEGAL'
+      - 'LICENSE'
+      - '.github/**'
+      - '!.github/workflows/yukogram-windows.yml'
+      - '!.github/workflows/yukogram-windows-pass.yml'
+      - 'lib/xdg/**'
+      - 'Telegram/build/docker/**'
+      - 'Telegram/Resources/uwp/**'
+      - 'Telegram/SourceFiles/platform/linux/**'
+      - 'Telegram/SourceFiles/platform/mac/**'
+      - 'Telegram/Telegram/**'
+      - 'Telegram/configure.sh'
+      - 'Telegram/Telegram.plist'
+  workflow_dispatch:
+
+# A newer push replaces a build that is still running.
+concurrency:
+  group: yukogram-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+
+  pass-1:
+    name: Pass 1
+    uses: ./.github/workflows/yukogram-windows-pass.yml
+    with:
+      pass: 1
+      last: false
+    secrets: inherit
+
+  pass-2:
+    name: Pass 2
+    needs: pass-1
+    if: needs.pass-1.outputs.state == 'partial'
+    uses: ./.github/workflows/yukogram-windows-pass.yml
+    with:
+      pass: 2
+      last: false
+    secrets: inherit
+
+  pass-3:
+    name: Pass 3
+    needs: pass-2
+    if: needs.pass-2.outputs.state == 'partial'
+    uses: ./.github/workflows/yukogram-windows-pass.yml
+    with:
+      pass: 3
+      last: true
+    secrets: inherit
