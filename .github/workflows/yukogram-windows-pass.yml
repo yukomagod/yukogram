@@ -76,18 +76,40 @@ jobs:
         shell: bash
         run: echo "JOB_START=$(date +%s)" >> $GITHUB_ENV
 
+      # canary.yml keeps TBuild in the user profile on C: behind a symlink.
+      # On GitHub's windows-2025 image C: has far less free space than the
+      # workspace drive, and the library build trees need tens of GB, so
+      # TBuild goes to whichever of the two drives has more room. Either
+      # way it is reached as %GITHUB_WORKSPACE%\TBuild.
       - name: Prepare directories.
+        shell: pwsh
         run: |
-          mkdir %userprofile%\TBuild\Libraries
-          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
-          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
-          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+          $workspaceTBuild = Join-Path $env:GITHUB_WORKSPACE 'TBuild'
+          $profileTBuild = Join-Path $env:USERPROFILE 'TBuild'
+          function Get-Free([string] $path) {
+            (Get-PSDrive -Name (Split-Path $path -Qualifier).TrimEnd(':')).Free
+          }
+          if ((Get-Free $env:GITHUB_WORKSPACE) -ge (Get-Free $env:USERPROFILE)) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $workspaceTBuild 'Libraries') | Out-Null
+            Write-Host "TBuild on the workspace drive: $workspaceTBuild"
+            "TBUILD_LINKED=false" >> $env:GITHUB_ENV
+          } else {
+            New-Item -ItemType Directory -Force -Path (Join-Path $profileTBuild 'Libraries') | Out-Null
+            New-Item -ItemType SymbolicLink -Path $workspaceTBuild -Target $profileTBuild | Out-Null
+            Write-Host "TBuild in the user profile: $profileTBuild, linked from $workspaceTBuild"
+            "TBUILD_LINKED=true" >> $env:GITHUB_ENV
+          }
+          "TBUILD=$workspaceTBuild" >> $env:GITHUB_ENV
+          "LibrariesPath=$workspaceTBuild\Libraries\win64" >> $env:GITHUB_ENV
 
       - name: Get repository name.
         shell: bash
         run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
 
+      # Only needed behind the symlink: in a plain workspace path the
+      # checkout's own header applies, and a second one is rejected.
       - name: Git auth through the TBuild symlink.
+        if: env.TBUILD_LINKED == 'true'
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -106,7 +128,7 @@ jobs:
       - name: Clone.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         env:
-          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_COUNT: ${{ env.TBUILD_LINKED == 'true' && '1' || '0' }}
           GIT_CONFIG_KEY_0: http.https://github.com/.extraheader
           GIT_CONFIG_VALUE_0: ${{ env.GIT_AUTH_HEADER }}
         with:
@@ -322,25 +344,34 @@ jobs:
       - name: NASM 3.01.
         shell: pwsh
         run: |
+          # prepare.py takes NASM from ucrt64 (mingw64 before Telegram
+          # Desktop's "Update msys2 and use ucrt versions of packages").
           $msys = Join-Path $env:TBUILD 'ThirdParty\msys64'
-          $nasm = Join-Path $msys 'mingw64\bin\nasm.exe'
-          if (-not (Test-Path $nasm)) {
-            Write-Host "::warning::No NASM at $nasm."
+          $environments = @(
+            @{ Folder = 'ucrt64'; Prefix = 'mingw-w64-ucrt-x86_64' },
+            @{ Folder = 'mingw64'; Prefix = 'mingw-w64-x86_64' })
+          $environment = $environments `
+            | Where-Object { Test-Path (Join-Path $msys "$($_.Folder)\bin\nasm.exe") } `
+            | Select-Object -First 1
+          if (-not $environment) {
+            Write-Host "::warning::No NASM in $msys."
             exit 0
           }
+          $nasm = Join-Path $msys "$($environment.Folder)\bin\nasm.exe"
           $version = (& $nasm -v) -join ' '
-          Write-Host "MSYS2 NASM: $version"
+          Write-Host "MSYS2 $($environment.Folder) NASM: $version"
           if ($version -match 'version 3\.01\b') {
             exit 0
           }
-          $repo = 'https://repo.msys2.org/mingw/mingw64'
+          $repo = "https://repo.msys2.org/mingw/$($environment.Folder)"
           $listing = ''
           try {
             $listing = (Invoke-WebRequest -UseBasicParsing -Uri "$repo/").Content
           } catch {
             Write-Host "Could not list ${repo}: $_"
           }
-          $package = [regex]::Matches($listing, 'mingw-w64-x86_64-nasm-3\.01-\d+-any\.pkg\.tar\.zst') `
+          $pattern = [regex]::Escape($environment.Prefix) + '-nasm-3\.01-\d+-any\.pkg\.tar\.zst'
+          $package = [regex]::Matches($listing, $pattern) `
             | ForEach-Object { $_.Value } `
             | Sort-Object -Unique `
             | Select-Object -Last 1
