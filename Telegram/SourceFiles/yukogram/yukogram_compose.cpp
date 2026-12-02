@@ -7,13 +7,14 @@
 
 #include "data/data_peer.h"
 #include "data/data_peer_id.h"
+#include "rpl/event_stream.h"
 #include "ui/effects/ripple_animation.h"
 #include "ui/painter.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/popup_menu.h"
 #include "window/window_session_controller.h"
-#include "yukogram/yukogram_box.h"
 #include "yukogram/yukogram_brain.h"
+#include "yukogram/yukogram_settings.h"
 #include "styles/style_chat_helpers.h"
 
 namespace Yukogram {
@@ -22,6 +23,7 @@ namespace {
 constexpr auto kGlyph = 0x2726; // BLACK FOUR POINTED STAR
 constexpr auto kGlyphSize = 20;
 constexpr auto kMenuTextLimit = 90;
+constexpr auto kHintLimit = 500;
 
 // The chat id the way Telegram's API (and so the brain) writes it.
 [[nodiscard]] QString BrainChatId(PeerId id) {
@@ -36,6 +38,11 @@ constexpr auto kMenuTextLimit = 90;
 	return QString();
 }
 
+[[nodiscard]] rpl::event_stream<> &ChangesStream() {
+	static auto stream = rpl::event_stream<>();
+	return stream;
+}
+
 [[nodiscard]] QString MenuText(const QString &text) {
 	auto result = text.simplified();
 	if (result.size() > kMenuTextLimit) {
@@ -46,6 +53,17 @@ constexpr auto kMenuTextLimit = 90;
 }
 
 } // namespace
+
+rpl::producer<> SettingsChanges() {
+	static const auto installed = [] {
+		Brain::Instance().setObserver([] {
+			ChangesStream().fire({});
+		});
+		return true;
+	}();
+	Q_UNUSED(installed);
+	return ChangesStream().events();
+}
 
 SuggestButton::SuggestButton(QWidget *parent, const style::IconButton &st)
 : RippleButton(parent, st.ripple)
@@ -109,7 +127,7 @@ ComposeSuggest::ComposeSuggest(
 	_button->hide();
 	_button->setAccessibleName(QString::fromUtf8("Yukogram: подсказать ответ"));
 	_button->setClickedCallback([=] {
-		request(QString());
+		request();
 	});
 }
 
@@ -134,7 +152,7 @@ void ComposeSuggest::moveToRight(int right, int top) {
 	_button->moveToRight(right, top);
 }
 
-void ComposeSuggest::request(const QString &hint) {
+void ComposeSuggest::request() {
 	const auto peer = _peer();
 	if (!peer) {
 		return;
@@ -149,6 +167,9 @@ void ComposeSuggest::request(const QString &hint) {
 		return;
 	}
 	const auto peerId = peer->id;
+	// What is typed in the field is what the user wants to say: the brain
+	// writes it the way the user writes.
+	const auto hint = _field->getLastText().trimmed().left(kHintLimit);
 	_busy = true;
 	_button->setBusy(true);
 	Brain::Instance().suggest(chatId, hint, crl::guard(this, [=](Suggestion result) {
@@ -191,7 +212,7 @@ void ComposeSuggest::showVariants(
 	_menu->addSeparator();
 	_menu->addAction(
 		QString::fromUtf8("Ещё варианты"),
-		crl::guard(this, [=] { request(QString()); }));
+		crl::guard(this, [=] { request(); }));
 	_menu->addAction(
 		QString::fromUtf8("Настроить Yukogram…"),
 		crl::guard(this, [=] { openSettings(); }));
@@ -207,10 +228,7 @@ void ComposeSuggest::insert(const QString &text) {
 }
 
 void ComposeSuggest::openSettings() {
-	const auto controller = _controller;
-	controller->show(Box<SettingsBox>([=](QString text) {
-		controller->showToast(text);
-	}));
+	_controller->showSettings(Settings::YukogramId());
 }
 
 } // namespace Yukogram

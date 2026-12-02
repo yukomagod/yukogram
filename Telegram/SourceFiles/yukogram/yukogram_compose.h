@@ -8,6 +8,7 @@
 #include "base/unique_qptr.h"
 #include "base/weak_ptr.h"
 #include "data/data_peer_id.h"
+#include "rpl/producer.h"
 #include "ui/widgets/buttons.h"
 
 class PeerData;
@@ -46,6 +47,9 @@ private:
 // Asks the Yukogram brain for variants of an answer in the open chat and puts
 // the chosen one into the message field. HistoryWidget owns it and tells it
 // when the field is shown and where to stand.
+// Fires when the settings of the brain connection were saved.
+[[nodiscard]] rpl::producer<> SettingsChanges();
+
 class ComposeSuggest final : public base::has_weak_ptr {
 public:
 	ComposeSuggest(
@@ -62,7 +66,7 @@ public:
 	void moveToRight(int right, int top);
 
 private:
-	void request(const QString &hint);
+	void request();
 	void showVariants(PeerId peerId, const QString &summary, std::vector<QStringList> variants);
 	void insert(const QString &text);
 	void openSettings();

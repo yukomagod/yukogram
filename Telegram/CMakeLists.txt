@@ -268,6 +268,8 @@ set(yukogram_files
         yukogram/yukogram_brain.h
         yukogram/yukogram_compose.cpp
         yukogram/yukogram_compose.h
+        yukogram/yukogram_settings.cpp
+        yukogram/yukogram_settings.h
 )
 
 target_precompile_headers(Telegram PRIVATE $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:${src_loc}/stdafx.h>)

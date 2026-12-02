@@ -25,6 +25,8 @@ int main(int argc, char **argv) {
 
 	const auto port = QString::fromLatin1(argv[1]);
 	auto &brain = Brain::Instance();
+	auto observed = 0;
+	brain.setObserver([&] { ++observed; });
 	auto settings = BrainSettings();
 	settings.address = "http://127.0.0.1:" + port;
 	brain.saveSettings(settings);
@@ -50,7 +52,7 @@ int main(int argc, char **argv) {
 		case 7: brain.suggest("42", "", [&](Suggestion s) { std::printf("busy: %s\n", qPrintable(s.error)); EXPECT(!s.ok && s.error.contains("думает")); next(); }); break;
 		case 8: { auto off = settings; off.address = "http://127.0.0.1:1"; brain.check(off, [&](CheckResult c) { std::printf("not running: %s\n", qPrintable(c.text)); EXPECT(!c.ok && c.text.contains("не запущен")); next(); }); } break;
 		case 9: { auto remote = settings; remote.address = "http://example.com"; brain.saveSettings(remote); brain.suggest("1", "", [&](Suggestion s) { EXPECT(!s.ok && s.error.contains("этом же компьютере")); brain.saveSettings(settings); next(); }); } break;
-		default: std::printf(fails ? "FAILED: %d\n" : "ALL OK\n", fails); app.exit(fails ? 1 : 0);
+		default: EXPECT(observed >= 4); std::printf(fails ? "FAILED: %d\n" : "ALL OK\n", fails); app.exit(fails ? 1 : 0);
 		}
 	};
 	QTimer::singleShot(0, next);

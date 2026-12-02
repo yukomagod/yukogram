@@ -52,6 +52,8 @@ public:
 
 	[[nodiscard]] BrainSettings settings() const;
 	void saveSettings(const BrainSettings &settings);
+	// Called after the settings were saved: the interface refreshes itself.
+	void setObserver(std::function<void()> observer);
 
 	// Tries the given (maybe not saved yet) settings: the brain answers and
 	// lets this client in.
@@ -90,6 +92,7 @@ private:
 	QNetworkAccessManager *_network = nullptr;
 	BrainSettings _settings;
 	QString _pageToken;
+	std::function<void()> _observer;
 
 };
 

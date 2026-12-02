@@ -610,6 +610,10 @@ HistoryWidget::HistoryWidget(
 		controller,
 		_field.data(),
 		[=] { return _peer; });
+	Yukogram::SettingsChanges(
+	) | rpl::on_next([=] {
+		updateYukogramVisibility();
+	}, lifetime());
 	initSendAsFileButton();
 	initExpandButton();
 	initDiscardRichDraftButton();

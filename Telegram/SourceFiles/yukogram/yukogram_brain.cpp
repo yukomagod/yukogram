@@ -128,6 +128,13 @@ void Brain::saveSettings(const BrainSettings &settings) {
 	_settings.token = settings.token.trimmed();
 	_pageToken = QString();
 	persist();
+	if (_observer) {
+		_observer();
+	}
+}
+
+void Brain::setObserver(std::function<void()> observer) {
+	_observer = std::move(observer);
 }
 
 QString Brain::LoopbackError(const QString &address) {
