@@ -49,14 +49,14 @@ rpl::producer<TextWithEntities> Text() {
 		lt_github_link,
 		rpl::single(Ui::Text::Link(
 			"GitHub",
-			"https://github.com/AyuGram/AyuGramDesktop")),
+			"https://github.com/yukomagod/yukogram")),
 		tr::marked);
 }
 
 } // namespace
 
 void AboutBox(not_null<Ui::GenericBox*> box, Window::SessionController* controller) {
-	box->setTitle(rpl::single(u"AyuGram Desktop"_q));
+	box->setTitle(rpl::single(u"Yukogram"_q));
 
 	auto layout = box->verticalLayout();
 
@@ -90,15 +90,10 @@ void AboutBox(not_null<Ui::GenericBox*> box, Window::SessionController* controll
 	addText(Text());
 
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+	// Yukogram is based on AyuGram Desktop, which is based on Telegram Desktop.
 	box->addLeftButton(
-		rpl::single(QString("@AyuGramReleases")),
-		[box, controller]
-		{
-			box->closeBox();
-			controller->showPeerByLink(Window::PeerByLinkInfo{
-				.usernameOrId = QString("ayugramreleases"),
-			});
-		});
+		rpl::single(QString("Based on AyuGram Desktop")),
+		[] { File::OpenUrl(u"https://github.com/AyuGram/AyuGramDesktop"_q); });
 
 	box->setWidth(st::aboutWidth);
 }

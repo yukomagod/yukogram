@@ -31,7 +31,10 @@ std::unordered_set<ID> default_channels = {
 };
 
 void RCManager::start() {
-	DEBUG_LOG(("RCManager: starting"));
+	// Yukogram: no requests to update.ayugram.one / exteragram.app,
+	// the built-in defaults are used.
+	DEBUG_LOG(("RCManager: remote config is disabled"));
+	return;
 	_manager = std::make_unique<QNetworkAccessManager>();
 
 	makeRequest();

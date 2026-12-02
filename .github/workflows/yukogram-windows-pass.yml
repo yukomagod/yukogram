@@ -15,9 +15,9 @@
 #   2. runs win.bat with a time budget and stops it before the job limit,
 #   3. saves the caches whose stage keys changed and drops the entries
 #      they replace (the repository cache holds 10 GB in total),
-#   4. builds AyuGram.exe when the libraries are complete and enough time
+#   4. builds Yukogram.exe when the libraries are complete and enough time
 #      is left, otherwise leaves it to the next pass.
-# With warm caches pass 1 goes straight to the AyuGram.exe build.
+# With warm caches pass 1 goes straight to the Yukogram.exe build.
 
 name: Yukogram Windows x64 pass.
 
@@ -34,7 +34,7 @@ on:
         required: true
     outputs:
       state:
-        description: "'built' when AyuGram.exe is uploaded, 'partial' when the next pass has to continue."
+        description: "'built' when Yukogram.exe is uploaded, 'partial' when the next pass has to continue."
         value: ${{ jobs.windows.outputs.state }}
 
 permissions:
@@ -60,7 +60,7 @@ jobs:
       # stops SAVE_RESERVE_MINUTES before it.
       SOFT_LIMIT_MINUTES: 345
       SAVE_RESERVE_MINUTES: 35
-      # AyuGram.exe is built in this pass only if at least this much of
+      # Yukogram.exe is built in this pass only if at least this much of
       # the soft limit is left after the libraries, else the next pass
       # builds it. A cold Release build on a 2-core runner, with margin.
       APP_BUILD_MINUTES: 240
@@ -557,7 +557,7 @@ jobs:
           drop "${{ steps.save-libs.outcome }}" "${{ steps.keys.outputs.libs-key }}" "${{ steps.cache-libs.outputs.cache-matched-key }}"
           drop "${{ steps.save-qt.outcome }}" "${{ steps.keys.outputs.qt-key }}" "${{ steps.cache-qt.outputs.cache-matched-key }}"
 
-      - name: Decide on the AyuGram.exe build.
+      - name: Decide on the Yukogram.exe build.
         id: decide
         shell: bash
         run: |
@@ -628,7 +628,7 @@ jobs:
       #
       # The memory samples are written to the log while the build runs
       # (every 2 minutes), to see that it stays flat.
-      - name: Build AyuGram.exe.
+      - name: Build Yukogram.exe.
         id: build
         if: steps.decide.outputs.build == 'true'
         shell: pwsh
@@ -664,7 +664,7 @@ jobs:
           }
 
       # A portable-style archive, like the canary's: while the
-      # TelegramForcePortable folder sits next to AyuGram.exe, the build
+      # TelegramForcePortable folder sits next to Yukogram.exe, the build
       # keeps its data there and never touches an installed AyuGram or
       # Telegram. upload-artifact skips hidden files and empty folders,
       # hence a README.txt instead of a .keep file.
@@ -677,19 +677,19 @@ jobs:
           echo "ARTIFACT_NAME=yukogram-desktop-win64-$VERSION-${GITHUB_SHA::7}" >> $GITHUB_ENV
           rm -rf artifact
           mkdir -p artifact/TelegramForcePortable
-          cp AyuGram.exe artifact/
+          cp Yukogram.exe artifact/
           cp ../../LICENSE artifact/LICENSE.txt
           printf '%s\r\n' \
-            'Пока эта папка лежит рядом с AyuGram.exe, сборка хранит здесь все свои данные' \
+            'Пока эта папка лежит рядом с Yukogram.exe, сборка хранит здесь все свои данные' \
             '(вход в Telegram, настройки, кэш) и не трогает установленные AyuGram или Telegram.' \
             '' \
-            'While this folder sits next to AyuGram.exe, the build keeps all its data here' \
+            'While this folder sits next to Yukogram.exe, the build keeps all its data here' \
             'and never touches an installed AyuGram or Telegram.' \
             > artifact/TelegramForcePortable/README.txt
-          (cd artifact && sha256sum AyuGram.exe | tee AyuGram.exe.sha256)
+          (cd artifact && sha256sum Yukogram.exe | tee Yukogram.exe.sha256)
           ls -lR artifact
 
-      - name: Upload AyuGram.exe.
+      - name: Upload Yukogram.exe.
         id: upload
         if: steps.decide.outputs.build == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -709,7 +709,7 @@ jobs:
           {
             echo "### Pass ${{ inputs.pass }}"
             echo "- Libraries: ${LIBRARIES:-not run}, ${{ steps.libraries.outputs.minutes || 0 }} min in this pass"
-            echo "- AyuGram.exe: ${{ steps.build.outcome }} (upload: ${{ steps.upload.outcome }})"
+            echo "- Yukogram.exe: ${{ steps.build.outcome }} (upload: ${{ steps.upload.outcome }})"
             echo "- Job time so far: $ELAPSED min"
           } >> $GITHUB_STEP_SUMMARY
           if [ "$LIBRARIES" = "failed" ]; then
