@@ -369,14 +369,18 @@ void Brain::call(
 		const QString &path,
 		const QJsonObject &body,
 		bool retryOnForbidden,
-		std::function<void(int status, QString problem, QByteArray data)> done) {
+		std::function<void(int status, QString problem, QByteArray data)> done,
+		int timeoutSeconds) {
 	withToken(settings, false, [=](QString token, QString tokenError) {
 		if (!tokenError.isEmpty()) {
 			done(0, tokenError, QByteArray());
 			return;
 		}
 		const auto base = BaseUrl(settings.address);
-		auto request = MakeRequest(base + path, kPageTimeout, token);
+		auto request = MakeRequest(
+			base + path,
+			timeoutSeconds ? timeoutSeconds * 1000 : kPageTimeout,
+			token);
 		QNetworkReply *reply = nullptr;
 		if (post) {
 			request.setHeader(
@@ -398,7 +402,7 @@ void Brain::call(
 				// The page token is new with every start of the brain.
 				if (retryOnForbidden && settings.token.isEmpty()) {
 					_pageToken = QString();
-					call(settings, post, path, body, false, done);
+					call(settings, post, path, body, false, done, timeoutSeconds);
 				} else {
 					done(0, QStringLiteral(
 						"Нет доступа: неверный токен. "
@@ -413,6 +417,79 @@ void Brain::call(
 			done(status, QString(), data);
 		});
 	});
+}
+
+QString Brain::ApiPath(
+		const QString &prefix,
+		const QString &id,
+		const QString &suffix) {
+	return prefix
+		+ QString::fromLatin1(QUrl::toPercentEncoding(id))
+		+ suffix;
+}
+
+ApiResult Brain::ParseApi(const QByteArray &body) {
+	auto result = ApiResult();
+	const auto document = QJsonDocument::fromJson(body);
+	if (!document.isObject()) {
+		result.error = QStringLiteral("Мозг Yukogram ответил непонятно.");
+		return result;
+	}
+	result.object = document.object();
+	const auto error = result.object.value(QStringLiteral("error")).toString();
+	if (!error.isEmpty()) {
+		result.error = error;
+		return result;
+	}
+	result.ok = true;
+	return result;
+}
+
+void Brain::get(
+		const QString &path,
+		std::function<void(ApiResult)> done,
+		int seconds) {
+	const auto settings = _settings;
+	const auto problem = LoopbackError(settings.address);
+	if (!problem.isEmpty()) {
+		auto result = ApiResult();
+		result.error = problem;
+		done(std::move(result));
+		return;
+	}
+	call(settings, false, path, QJsonObject(), true, [=](int, QString failed, QByteArray data) {
+		if (!failed.isEmpty()) {
+			auto result = ApiResult();
+			result.error = failed;
+			done(std::move(result));
+			return;
+		}
+		done(ParseApi(data));
+	}, seconds);
+}
+
+void Brain::post(
+		const QString &path,
+		const QJsonObject &body,
+		std::function<void(ApiResult)> done,
+		int seconds) {
+	const auto settings = _settings;
+	const auto problem = LoopbackError(settings.address);
+	if (!problem.isEmpty()) {
+		auto result = ApiResult();
+		result.error = problem;
+		done(std::move(result));
+		return;
+	}
+	call(settings, true, path, body, true, [=](int, QString failed, QByteArray data) {
+		if (!failed.isEmpty()) {
+			auto result = ApiResult();
+			result.error = failed;
+			done(std::move(result));
+			return;
+		}
+		done(ParseApi(data));
+	}, seconds);
 }
 
 TonesResult Brain::ParseTones(const QByteArray &body) {

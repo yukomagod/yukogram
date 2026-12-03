@@ -15,11 +15,15 @@
 #include "styles/style_settings.h"
 #include "ui/vertical_list.h"
 #include "ui/widgets/buttons.h"
+#include "rpl/variable.h"
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
 #include "yukogram/yukogram_box.h"
+#include "yukogram/yukogram_boxes.h"
 #include "yukogram/yukogram_brain.h"
 #include "yukogram/yukogram_window.h"
+
+#include <QtCore/QJsonObject>
 
 namespace Settings {
 
@@ -27,6 +31,149 @@ using namespace Builder;
 using namespace AyuBuilder;
 
 namespace {
+
+struct BrainState {
+	rpl::variable<QString> version;
+	rpl::variable<QString> style;
+	rpl::variable<QString> ai;
+	rpl::variable<QString> limit;
+	rpl::variable<QString> pause;
+	bool paused = false;
+};
+
+// What the brain says about itself: its version, how much it has learned
+// from the user's chats, the AI it uses, the limit of requests and the pause.
+void BuildStatus(SectionBuilder &builder) {
+	const auto controller = builder.controller();
+	builder.add([=](const BuildContext &ctx) {
+		v::match(ctx, [&](const WidgetContext &wctx) {
+			const auto container = wctx.container;
+			const auto state
+				= container->lifetime().make_state<BrainState>();
+			const auto waiting = QString::fromUtf8("…");
+			state->version = waiting;
+			state->style = waiting;
+			state->ai = waiting;
+			state->limit = waiting;
+			state->pause = waiting;
+
+			Ui::AddSubsectionTitle(
+				container,
+				rpl::single(QString::fromUtf8("Состояние")));
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Мозг")),
+				state->version.value(),
+				st::settingsButtonNoIcon);
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Выученный стиль")),
+				state->style.value(),
+				st::settingsButtonNoIcon);
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("ИИ")),
+				state->ai.value(),
+				st::settingsButtonNoIcon);
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Запросов к ИИ сегодня")),
+				state->limit.value(),
+				st::settingsButtonNoIcon);
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Пауза Yukogram")),
+				state->pause.value(),
+				st::settingsButtonNoIcon
+			)->setClickedCallback(crl::guard(container, [=] {
+				auto body = QJsonObject();
+				body.insert(QStringLiteral("paused"), !state->paused);
+				Brain::Instance().post(
+					QStringLiteral("/api/pause"),
+					body,
+					crl::guard(container, [=](Yukogram::ApiResult result) {
+						if (!result.ok) {
+							controller->showToast(result.error);
+							return;
+						}
+						state->paused = result.object.value(
+							QStringLiteral("settings")).toObject().value(
+								QStringLiteral("paused")).toBool();
+						state->pause = QString::fromUtf8(state->paused
+							? "на паузе"
+							: "работает");
+					}));
+			}));
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Обещания и напоминания")),
+				rpl::single(QString()),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowPromisesBox(controller);
+			});
+
+			Brain::Instance().get(
+				QStringLiteral("/api/state"),
+				crl::guard(container, [=](Yukogram::ApiResult result) {
+					if (!result.ok) {
+						const auto text = QString::fromUtf8("нет связи");
+						state->version = text;
+						state->style = text;
+						state->ai = text;
+						state->limit = text;
+						state->pause = text;
+						return;
+					}
+					const auto &object = result.object;
+					state->version = QString::fromUtf8("версия ")
+						+ object.value(QStringLiteral("version")).toString();
+
+					const auto style = object.value(
+						QStringLiteral("style")).toObject();
+					const auto styleError = style.value(
+						QStringLiteral("error")).toString();
+					if (!styleError.isEmpty()) {
+						state->style = styleError;
+					} else if (style.value(QStringLiteral("loading")).toBool()) {
+						state->style = QString::fromUtf8("читает переписки…");
+					} else {
+						state->style = QString::fromUtf8(
+							"%1 сообщений из %2 чатов%3"
+						).arg(style.value(QStringLiteral("messages")).toInt()
+						).arg(style.value(QStringLiteral("chats")).toInt()
+						).arg(style.value(QStringLiteral("profile")).toBool()
+							? QString::fromUtf8(", портрет есть")
+							: QString());
+					}
+
+					const auto ai = object.value(QStringLiteral("ai")).toObject();
+					state->ai = QString::fromUtf8(
+						ai.value(QStringLiteral("ready")).toBool()
+							? "готов, "
+							: "не готов, "
+					) + ai.value(QStringLiteral("provider")).toString()
+						+ QLatin1Char(' ')
+						+ ai.value(QStringLiteral("model")).toString();
+
+					const auto limit = object.value(
+						QStringLiteral("limit")).toObject();
+					state->limit = QString::fromUtf8("%1 из %2"
+					).arg(limit.value(QStringLiteral("today")).toInt()
+					).arg(limit.value(QStringLiteral("max")).toInt());
+
+					state->paused = object.value(
+						QStringLiteral("settings")).toObject().value(
+							QStringLiteral("paused")).toBool();
+					state->pause = QString::fromUtf8(state->paused
+						? "на паузе"
+						: "работает");
+				}));
+		}, [&](const SearchContext &) {
+		});
+	});
+	builder.addSkip();
+}
 
 void BuildBrain(SectionBuilder &builder) {
 	auto ayu = AyuSectionBuilder(builder);
@@ -42,6 +189,7 @@ void BuildBrain(SectionBuilder &builder) {
 		},
 	});
 	builder.addSkip();
+	BuildStatus(builder);
 	builder.addSubsectionTitle(
 		rpl::single(QString::fromUtf8("Подсказки ответов")));
 

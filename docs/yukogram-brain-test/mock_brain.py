@@ -15,6 +15,12 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/":
             if not self._host_ok(): return self._send(403, "Forbidden", "text/plain")
             return self._send(200, f'<html><script>window.DV_TOKEN = "{state["token"]}";</script></html>', "text/html")
+        if self.path == "/api/promises":
+            if not self._auth(): return self._send(403, '{"error": "Нет доступа. Обнови страницу."}')
+            return self._send(200, json.dumps({"open": [{"id": "a1", "chat": "42", "chat_name": "Тест", "text": "позвонить", "due": 1893456000}], "done": [], "summary": {}}, ensure_ascii=False))
+        if self.path == "/api/people/42":
+            if not self._auth(): return self._send(403, '{"error": "Нет доступа. Обнови страницу."}')
+            return self._send(200, json.dumps({"key": "42", "name": "Тест", "card": "Любит шутки", "count": 120, "mine": 60, "kind": "private"}, ensure_ascii=False))
         if self.path == "/api/state":
             if not self._auth(): return self._send(403, '{"error": "Нет доступа. Обнови страницу."}')
             return self._send(200, json.dumps({"ok": True, "tones": [
@@ -42,6 +48,12 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0)); body = json.loads(self.rfile.read(n) or b"{}")
         if not self._auth(): return self._send(403, '{"error": "Нет доступа. Обнови страницу."}')
+        if self.path.endswith("/summary"):
+            return self._send(200, json.dumps({"text": "Договорились встретиться завтра."}, ensure_ascii=False))
+        if self.path == "/api/pause":
+            return self._send(200, json.dumps({"ok": True, "settings": {"paused": bool(body.get("paused"))}}))
+        if self.path.endswith("/card/build"):
+            return self._send(400, json.dumps({"error": "С этим человеком пока нет переписки."}, ensure_ascii=False))
         if self.path.endswith("/config"):
             cid = self.path.split("/")[3]
             if cid == "5" and body.get("mode") != "off": return self._send(400, json.dumps({"error": "Это бот: ему отвечать не нужно."}, ensure_ascii=False))

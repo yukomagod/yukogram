@@ -15,7 +15,10 @@
 #include "ui/widgets/checkbox.h"
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
+#include "ui/widgets/popup_menu.h"
+#include "yukogram/yukogram_boxes.h"
 #include "yukogram/yukogram_brain.h"
+#include "yukogram/yukogram_window.h"
 
 namespace Yukogram {
 namespace {
@@ -194,10 +197,35 @@ void AddChatAction(
 	}
 	const auto id = peer->id;
 	const auto title = peer->name();
-	addAction(
-		QString::fromUtf8("Yukogram: режим и тон"),
-		[=] { ShowChatBox(controller, id, title); },
-		&st::menuIconFave);
+	addAction(Window::PeerMenuCallback::Args{
+		.text = QString::fromUtf8("Yukogram"),
+		.handler = nullptr,
+		.icon = &st::menuIconFave,
+		.fillSubmenu = [=](not_null<Ui::PopupMenu*> menu) {
+			menu->addAction(
+				QString::fromUtf8("Режим и тон"),
+				[=] { ShowChatBox(controller, id, title); },
+				&st::menuIconSettings);
+			menu->addAction(
+				QString::fromUtf8("Кратко о чате"),
+				[=] { ShowSummaryBox(controller, id, title); },
+				&st::menuIconShowAll);
+			if (peerIsUser(id)) {
+				menu->addAction(
+					QString::fromUtf8("Карточка собеседника"),
+					[=] { ShowCardBox(controller, id, title); },
+					&st::menuIconProfile);
+			}
+			menu->addAction(
+				QString::fromUtf8("Обещания и напоминания"),
+				[=] { ShowPromisesBox(controller); },
+				&st::menuIconPin);
+			menu->addAction(
+				QString::fromUtf8("Открыть Yukogram"),
+				[=] { ShowBrainWindow(controller); },
+				&st::menuIconFave);
+		},
+	});
 }
 
 } // namespace Yukogram

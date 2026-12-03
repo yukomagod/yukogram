@@ -63,6 +63,13 @@ struct TonesResult {
 	std::vector<Tone> tones;
 };
 
+// An answer of the brain to a request that has no fixed shape: its JSON.
+struct ApiResult {
+	bool ok = false;
+	QString error;
+	QJsonObject object;
+};
+
 // How the brain works in one chat: "off", "suggest" (variants on request and
 // by themselves) or "auto" (answers on its own and calls the user when the
 // talk is about money, meetings or anything serious).
@@ -94,6 +101,22 @@ public:
 		const QString &hint,
 		std::function<void(Suggestion)> done);
 
+	// Any other request to the brain. A long one (a summary, a card built by
+	// the AI) takes minutes: seconds is the time to wait for the answer.
+	void get(
+		const QString &path,
+		std::function<void(ApiResult)> done,
+		int seconds = 10);
+	void post(
+		const QString &path,
+		const QJsonObject &body,
+		std::function<void(ApiResult)> done,
+		int seconds = 10);
+	[[nodiscard]] static QString ApiPath(
+		const QString &prefix,
+		const QString &id,
+		const QString &suffix = QString());
+
 	void tones(std::function<void(TonesResult)> done);
 	void chat(const QString &chatId, std::function<void(ChatConfig)> done);
 	void setChat(
@@ -121,6 +144,7 @@ public:
 	[[nodiscard]] static QString LoopbackError(const QString &address);
 	[[nodiscard]] static TonesResult ParseTones(const QByteArray &body);
 	[[nodiscard]] static ChatConfig ParseChat(const QByteArray &body);
+	[[nodiscard]] static ApiResult ParseApi(const QByteArray &body);
 
 private:
 	Brain();
@@ -141,7 +165,8 @@ private:
 		const QString &path,
 		const QJsonObject &body,
 		bool retryOnForbidden,
-		std::function<void(int status, QString problem, QByteArray data)> done);
+		std::function<void(int status, QString problem, QByteArray data)> done,
+		int timeoutSeconds = 0);
 	void startStream();
 	void scheduleStream();
 	void handleEvent(const QJsonObject &event);

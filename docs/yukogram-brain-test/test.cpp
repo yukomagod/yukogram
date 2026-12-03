@@ -1,6 +1,8 @@
 #include "yukogram/yukogram_brain.h"
 #include <QtCore/QCoreApplication>
 #include <QtCore/QTimer>
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonObject>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
 #include <cstdio>
@@ -72,8 +74,13 @@ int main(int argc, char **argv) {
 				next();
 			});
 		} break;
-		case 15: { auto off = settings; off.address = "http://127.0.0.1:1"; brain.check(off, [&](CheckResult c) { std::printf("not running: %s\n", qPrintable(c.text)); EXPECT(!c.ok && c.text.contains("не запущен")); next(); }); } break;
-		case 16: { auto remote = settings; remote.address = "http://example.com"; brain.saveSettings(remote); brain.suggest("1", "", [&](Suggestion s) { EXPECT(!s.ok && s.error.contains("этом же компьютере")); brain.saveSettings(settings); next(); }); } break;
+		case 15: brain.get("/api/promises", [&](ApiResult r) { const auto open = r.object.value("open").toArray(); std::printf("promises: ok=%d n=%d first=%s\n", r.ok, int(open.size()), qPrintable(open.isEmpty() ? QString() : open[0].toObject().value("text").toString())); EXPECT(r.ok && open.size() == 1 && open[0].toObject().value("text").toString() == "позвонить"); next(); }); break;
+		case 16: brain.get(Brain::ApiPath("/api/people/", "42"), [&](ApiResult r) { std::printf("person: %s\n", qPrintable(r.object.value("card").toString())); EXPECT(r.ok && r.object.value("card").toString() == "Любит шутки" && r.object.value("count").toInt() == 120); next(); }, 5); break;
+		case 17: { QJsonObject b; b.insert("x", 1); brain.post(Brain::ApiPath("/api/chats/", "-1001", "/summary"), b, [&](ApiResult r) { std::printf("summary: %s\n", qPrintable(r.object.value("text").toString())); EXPECT(r.ok && r.object.value("text").toString().contains("встретиться")); next(); }, 120); } break;
+		case 18: { QJsonObject b; b.insert("paused", true); brain.post("/api/pause", b, [&](ApiResult r) { EXPECT(r.ok && r.object.value("settings").toObject().value("paused").toBool()); next(); }); } break;
+		case 19: brain.post(Brain::ApiPath("/api/people/", "42", "/card/build"), QJsonObject(), [&](ApiResult r) { std::printf("card build: %s\n", qPrintable(r.error)); EXPECT(!r.ok && r.error.contains("переписки")); next(); }); break;
+		case 20: { auto off = settings; off.address = "http://127.0.0.1:1"; brain.check(off, [&](CheckResult c) { std::printf("not running: %s\n", qPrintable(c.text)); EXPECT(!c.ok && c.text.contains("не запущен")); next(); }); } break;
+		case 21: { auto remote = settings; remote.address = "http://example.com"; brain.saveSettings(remote); brain.suggest("1", "", [&](Suggestion s) { EXPECT(!s.ok && s.error.contains("этом же компьютере")); brain.saveSettings(settings); next(); }); } break;
 		default: EXPECT(observed >= 4); std::printf(fails ? "FAILED: %d\n" : "ALL OK\n", fails); app.exit(fails ? 1 : 0);
 		}
 	};

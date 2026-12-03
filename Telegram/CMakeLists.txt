@@ -265,6 +265,8 @@ set(yukogram_files
         yukogram/yukogram_box.cpp
         yukogram/yukogram_box.h
         yukogram/yukogram_brain.cpp
+        yukogram/yukogram_boxes.cpp
+        yukogram/yukogram_boxes.h
         yukogram/yukogram_brain.h
         yukogram/yukogram_chat.cpp
         yukogram/yukogram_chat.h
