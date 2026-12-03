@@ -45,7 +45,7 @@ rpl::producer<TextWithEntities> Text() {
 		lt_gpl_link,
 		rpl::single(Ui::Text::Link(
 			"GNU GPL",
-			"https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE")),
+			"https://www.gnu.org/licenses/gpl-3.0.html")),
 		lt_github_link,
 		rpl::single(Ui::Text::Link(
 			"GitHub",
@@ -90,10 +90,6 @@ void AboutBox(not_null<Ui::GenericBox*> box, Window::SessionController* controll
 	addText(Text());
 
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-	// Yukogram is based on AyuGram Desktop, which is based on Telegram Desktop.
-	box->addLeftButton(
-		rpl::single(QString("Based on AyuGram Desktop")),
-		[] { File::OpenUrl(u"https://github.com/AyuGram/AyuGramDesktop"_q); });
 
 	box->setWidth(st::aboutWidth);
 }
