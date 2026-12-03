@@ -115,6 +115,30 @@ void BuildStatus(SectionBuilder &builder) {
 			});
 			AddButtonWithLabel(
 				container,
+				rpl::single(QString::fromUtf8("Настройки мозга")),
+				rpl::single(QString::fromUtf8("варианты, авто, защита, лимиты")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowBrainSettingsBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Итоги дня")),
+				rpl::single(QString()),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowDigestBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Проверка файлов")),
+				rpl::single(QString::fromUtf8("история")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowFilesBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
 				rpl::single(QString::fromUtf8("Защита аккаунта")),
 				rpl::single(QString::fromUtf8("устройства, код входа")),
 				st::settingsButtonNoIcon

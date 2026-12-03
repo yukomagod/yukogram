@@ -25,4 +25,15 @@ void ShowJournalBox(not_null<Window::SessionController*> controller);
 // The tones of an answer: the list, a new one, changing, removing.
 void ShowTonesBox(not_null<Window::SessionController*> controller);
 
+// The settings of the brain that are not secret: switches and numbers (how
+// many variants, the daily limit of requests...). The keys of the AI stay
+// with the brain.
+void ShowBrainSettingsBox(not_null<Window::SessionController*> controller);
+
+// What Yukogram did by itself today, where it called the user, who waits.
+void ShowDigestBox(not_null<Window::SessionController*> controller);
+
+// What the brain has checked among the files it was sent, with the verdicts.
+void ShowFilesBox(not_null<Window::SessionController*> controller);
+
 } // namespace Yukogram

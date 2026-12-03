@@ -25,6 +25,7 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
+#include <QtCore/QJsonValue>
 
 namespace Yukogram {
 namespace {
@@ -290,6 +291,259 @@ void FillJournalBox(
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 }
 
+// ---------------------------------------------------------------- settings
+
+struct Row {
+	QString section;
+	QString key;
+	QString label;
+	bool number = false;
+	int lowest = 0;
+	int highest = 0;
+};
+
+[[nodiscard]] std::vector<Row> SettingsRows() {
+	const auto Utf = [](const char *text) { return QString::fromUtf8(text); };
+	const auto toggle = [&](const char *section, const char *key, const char *label) {
+		return Row{ Utf(section), QString::fromLatin1(key), Utf(label) };
+	};
+	const auto number = [&](const char *section, const char *key, const char *label, int lowest, int highest) {
+		return Row{ Utf(section), QString::fromLatin1(key), Utf(label), true, lowest, highest };
+	};
+	return {
+		toggle("Подсказки", "auto_suggest", "Предлагать варианты сразу на новое сообщение"),
+		number("Подсказки", "variants", "Сколько вариантов предлагать", 1, 5),
+		number("Подсказки", "history_len", "Сколько последних сообщений видит ИИ", 10, 200),
+		toggle("Подсказки", "consider_person", "Учитывать, какой человек собеседник"),
+		toggle("Подсказки", "style_polish", "Подгонять знаки и заглавные под мои привычки"),
+		toggle("Подсказки", "see_photos", "Показывать ИИ фото из сообщений собеседника"),
+		toggle("Подсказки", "hear_voice", "Расшифровывать голосовые и кружки"),
+		toggle("Подсказки", "see_videos", "Смотреть видео, гифки и кружки"),
+		toggle("Подсказки", "see_stickers", "Смотреть стикеры"),
+		toggle("Подсказки", "react_on", "Ставить реакции, если я сам так делаю"),
+		toggle("Подсказки", "stickers_on", "Отвечать моими стикерами"),
+		toggle("Авто-ответы", "auto_typing", "Показывать «печатает…»"),
+		toggle("Авто-ответы", "auto_mark_read", "Отмечать прочитанным"),
+		toggle("Авто-ответы", "auto_ask_if_unsure", "Звать меня, если не уверен"),
+		toggle("Авто-ответы", "groups_only_mentions", "В группах отвечать только на упоминания"),
+		number("Авто-ответы", "auto_max_per_hour", "Не больше авто-ответов в час", 1, 100),
+		number("Авто-ответы", "auto_pause_on_manual", "Минут молчать после моего сообщения", 0, 240),
+		toggle("Защита", "protect_links", "Проверять ссылки в сообщениях"),
+		toggle("Защита", "protect_account", "Следить за входами в аккаунт"),
+		toggle("Защита", "protect_scam", "Антимошенник"),
+		toggle("Защита", "protect_scam_ai", "Claude дочитывает подозрительное"),
+		number("Защита", "protect_ai_daily", "Проверок Claude в день", 0, 500),
+		toggle("Защита", "filecheck_auto", "Проверять присланные файлы"),
+		toggle("Защита", "filecheck_notify", "Предупреждать об опасных файлах"),
+		toggle("Защита", "filecheck_defender", "Проверять ещё и Защитником Windows"),
+		toggle("Прочее", "promises_on", "Замечать обещания и напоминать"),
+		toggle("Прочее", "digest_on", "Итоги дня уведомлением"),
+		toggle("Прочее", "auto_learn", "Раз в сутки докачивать новые сообщения для стиля"),
+		toggle("Прочее", "archive_on", "Сохранять удалённые и изменённые сообщения"),
+		number("Прочее", "archive_days", "Сколько дней хранить сообщения", 1, 3650),
+		toggle("Прочее", "journal_texts", "Хранить тексты в журнале"),
+		number("Прочее", "journal_days", "Сколько дней хранить журнал", 1, 365),
+		toggle("Лимиты ИИ", "limit_guard", "Беречь лимит Claude"),
+		number("Лимиты ИИ", "daily_max_calls", "Запросов к ИИ в день (0: без лимита)", 0, 5000),
+	};
+}
+
+void SaveSetting(
+		not_null<Window::SessionController*> controller,
+		const QString &key,
+		const QJsonValue &value,
+		Fn<void(bool)> done = nullptr) {
+	auto body = QJsonObject();
+	body.insert(key, value);
+	Brain::Instance().post(
+		QStringLiteral("/api/settings"),
+		body,
+		crl::guard(controller, [=](ApiResult result) {
+			if (!result.ok) {
+				controller->showToast(result.error);
+			}
+			if (done) {
+				done(result.ok);
+			}
+		}));
+}
+
+void FillNumberBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller,
+		QString key,
+		QString label,
+		int value,
+		int lowest,
+		int highest) {
+	box->setTitle(rpl::single(label));
+	const auto field = box->addRow(object_ptr<Ui::InputField>(
+		box,
+		st::defaultInputField,
+		rpl::single(QString::fromUtf8("От %1 до %2").arg(lowest).arg(highest)),
+		QString::number(value)));
+	box->addButton(tr::lng_settings_save(), [=] {
+		auto ok = false;
+		const auto number = field->getLastText().trimmed().toInt(&ok);
+		if (!ok || number < lowest || number > highest) {
+			field->showError();
+			controller->showToast(QString::fromUtf8(
+				"Нужно число от %1 до %2.").arg(lowest).arg(highest));
+			return;
+		}
+		SaveSetting(controller, key, number, crl::guard(box, [=](bool saved) {
+			if (saved) {
+				controller->showToast(QString::fromUtf8("Сохранено."));
+				box->closeBox();
+			}
+		}));
+	});
+	box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+}
+
+void FillBrainSettingsBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller,
+		QJsonObject settings) {
+	box->setTitle(rpl::single(QString::fromUtf8("Настройки мозга")));
+	const auto layout = box->verticalLayout();
+	auto section = QString();
+	for (const auto &row : SettingsRows()) {
+		if (row.section != section) {
+			section = row.section;
+			Ui::AddSkip(layout);
+			Ui::AddSubsectionTitle(layout, rpl::single(section));
+		}
+		if (row.number) {
+			const auto value = settings.value(row.key).toInt(row.lowest);
+			Settings::AddButtonWithLabel(
+				layout,
+				rpl::single(row.label),
+				rpl::single(QString::number(value)),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				controller->show(Box(
+					FillNumberBox,
+					controller,
+					row.key,
+					row.label,
+					value,
+					row.lowest,
+					row.highest));
+			});
+		} else {
+			const auto button = layout->add(object_ptr<Ui::SettingsButton>(
+				layout,
+				rpl::single(row.label),
+				st::settingsButtonNoIcon));
+			button->toggleOn(
+				rpl::single(settings.value(row.key).toBool())
+			)->toggledChanges(
+			) | rpl::on_next([=](bool on) {
+				SaveSetting(controller, row.key, on);
+			}, button->lifetime());
+		}
+	}
+	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+}
+
+// ---------------------------------------------------------------- digest
+
+void FillDigestBox(
+		not_null<Ui::GenericBox*> box,
+		QJsonObject data) {
+	box->setTitle(rpl::single(QString::fromUtf8("Итоги дня: ")
+		+ data.value(QStringLiteral("date")).toString()));
+	auto lines = QStringList();
+	const auto sent = data.value(QStringLiteral("auto_sent")).toInt();
+	lines.push_back(QString::fromUtf8("Ответил сам: %1").arg(sent));
+	for (const auto &value : data.value(QStringLiteral("auto_chats")).toArray()) {
+		const auto pair = value.toArray();
+		if (pair.size() == 2) {
+			lines.push_back(QString::fromUtf8("   %1: %2"
+			).arg(pair[0].toString()).arg(pair[1].toInt()));
+		}
+	}
+	const auto needs = data.value(QStringLiteral("needs_you")).toArray();
+	lines.push_back(QString());
+	lines.push_back(QString::fromUtf8("Звал вас: %1").arg(needs.size()));
+	for (const auto &value : needs) {
+		const auto item = value.toObject();
+		const auto note = item.value(QStringLiteral("note")).toString();
+		const auto text = item.value(QStringLiteral("text")).toString();
+		lines.push_back(QStringLiteral("   ")
+			+ item.value(QStringLiteral("chat")).toString()
+			+ QStringLiteral(": ") + Clip(note.isEmpty() ? text : note));
+	}
+	const auto waiting = data.value(QStringLiteral("waiting")).toArray();
+	lines.push_back(QString());
+	lines.push_back(QString::fromUtf8("Ждут ответа: %1").arg(waiting.size()));
+	for (const auto &value : waiting) {
+		const auto item = value.toObject();
+		lines.push_back(QStringLiteral("   ")
+			+ item.value(QStringLiteral("name")).toString()
+			+ QStringLiteral(" (") + QString::number(item.value(
+				QStringLiteral("unread")).toInt()) + QStringLiteral("): ")
+			+ Clip(item.value(QStringLiteral("last")).toString(), 120));
+	}
+	box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		rpl::single(lines.join(QLatin1Char('\n'))),
+		st::boxLabel));
+	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+}
+
+// ---------------------------------------------------------------- files
+
+[[nodiscard]] QString StatusMark(const QString &status) {
+	if (status == QStringLiteral("danger")
+		|| status == QStringLiteral("virus")
+		|| status == QStringLiteral("malware")) {
+		return QString::fromUtf8("⛔");
+	} else if (status == QStringLiteral("warn")
+		|| status == QStringLiteral("suspicious")) {
+		return QString::fromUtf8("⚠");
+	} else if (status == QStringLiteral("safe")
+		|| status == QStringLiteral("clean")
+		|| status == QStringLiteral("ok")) {
+		return QString::fromUtf8("✓");
+	} else if (status == QStringLiteral("checking")) {
+		return QString::fromUtf8("…");
+	}
+	return status;
+}
+
+void FillFilesBox(
+		not_null<Ui::GenericBox*> box,
+		QJsonArray items) {
+	box->setTitle(rpl::single(QString::fromUtf8("Проверка файлов")));
+	auto lines = QStringList();
+	for (const auto &value : items) {
+		const auto item = value.toObject();
+		auto line = Time(qint64(item.value(QStringLiteral("t")).toDouble()))
+			+ QStringLiteral("  ")
+			+ StatusMark(item.value(QStringLiteral("status")).toString())
+			+ QStringLiteral(" ")
+			+ Clip(item.value(QStringLiteral("name")).toString(), 80);
+		const auto title = item.value(QStringLiteral("title")).toString();
+		if (!title.isEmpty()) {
+			line += QStringLiteral(" — ") + Clip(title, 100);
+		}
+		const auto chat = item.value(QStringLiteral("chat")).toString();
+		if (!chat.isEmpty()) {
+			line += QStringLiteral(" (") + chat + QStringLiteral(")");
+		}
+		lines.push_back(line);
+	}
+	box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		rpl::single(lines.isEmpty()
+			? QString::fromUtf8("Проверенных файлов пока нет.")
+			: lines.join(QLatin1Char('\n'))),
+		st::boxLabel));
+	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+}
+
 // ---------------------------------------------------------------- tones
 
 void FillToneEditBox(
@@ -424,6 +678,48 @@ void ShowJournalBox(not_null<Window::SessionController*> controller) {
 				result.object.value(QStringLiteral("items")).toArray()));
 		}),
 		kLongRequest);
+}
+
+void ShowBrainSettingsBox(not_null<Window::SessionController*> controller) {
+	Brain::Instance().get(
+		QStringLiteral("/api/state"),
+		crl::guard(controller, [=](ApiResult result) {
+			if (!result.ok) {
+				controller->showToast(result.error);
+				return;
+			}
+			controller->show(Box(
+				FillBrainSettingsBox,
+				controller,
+				result.object.value(QStringLiteral("settings")).toObject()));
+		}));
+}
+
+void ShowDigestBox(not_null<Window::SessionController*> controller) {
+	Brain::Instance().get(
+		QStringLiteral("/api/digest"),
+		crl::guard(controller, [=](ApiResult result) {
+			if (!result.ok) {
+				controller->showToast(result.error);
+				return;
+			}
+			controller->show(Box(FillDigestBox, result.object));
+		}),
+		kLongRequest);
+}
+
+void ShowFilesBox(not_null<Window::SessionController*> controller) {
+	Brain::Instance().get(
+		QStringLiteral("/api/filecheck/history"),
+		crl::guard(controller, [=](ApiResult result) {
+			if (!result.ok) {
+				controller->showToast(result.error);
+				return;
+			}
+			controller->show(Box(
+				FillFilesBox,
+				result.object.value(QStringLiteral("items")).toArray()));
+		}));
 }
 
 void ShowTonesBox(not_null<Window::SessionController*> controller) {
