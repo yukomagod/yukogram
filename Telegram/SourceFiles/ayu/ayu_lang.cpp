@@ -180,6 +180,11 @@ void AyuLanguage::applyLanguageJson(QJsonDocument doc) {
 	for (const QString &brokenKey : json.keys()) {
 		auto key = qsl("ayu_") + brokenKey;
 		auto val = json.value(brokenKey).toString().replace(qsl("&amp;"), qsl("&"));
+		// Yukogram: the translations are AyuGram's, the name in them is not.
+		val.replace(qsl("AyuGram"), qsl("Yukogram"));
+		val.replace(qsl("Ayugram"), qsl("Yukogram"));
+		val.replace(QString::fromUtf8("АюГрам"), QString::fromUtf8("Юкограм"));
+		val.replace(QString::fromUtf8("Аюграм"), QString::fromUtf8("Юкограм"));
 
 		if (key.endsWith("_Android")) {
 			continue;

@@ -89,7 +89,7 @@ void BuildBrain(SectionBuilder &builder) {
 const auto kMeta = BuildHelper({
 	.id = YukogramSection::Id(),
 	.parentId = AyuMain::Id(),
-	.title = QString::fromUtf8("Yukogram"),
+	.title = QString::fromUtf8("Мозг"),
 	.icon = &st::menuIconFave,
 }, [](SectionBuilder &builder) {
 	BuildBrain(builder);
@@ -98,7 +98,7 @@ const auto kMeta = BuildHelper({
 } // namespace
 
 rpl::producer<QString> YukogramSection::title() {
-	return rpl::single(QString::fromUtf8("Yukogram"));
+	return rpl::single(QString::fromUtf8("Мозг"));
 }
 
 YukogramSection::YukogramSection(

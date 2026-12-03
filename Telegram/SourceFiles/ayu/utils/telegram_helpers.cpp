@@ -1458,6 +1458,9 @@ void getUserRegistrationDateInner(
 }
 
 void getUserRegistrationDate(not_null<UserData*> user, Fn<void(TextWithEntities)> callback) {
+	// Yukogram: the user id is not sent to third-party bots (AyuGram, exteraGram).
+	callback(TextWithEntities{});
+	return;
 	const auto session = &user->session();
 	const auto selfId = getDialogIdFromPeer(session->user());
 	const auto isSupporter = isSupporterPeer(selfId) || isExteraPeer(selfId);
