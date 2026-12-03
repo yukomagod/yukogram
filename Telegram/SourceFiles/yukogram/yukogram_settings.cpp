@@ -88,7 +88,7 @@ void BuildStatus(SectionBuilder &builder) {
 			)->setClickedCallback(crl::guard(container, [=] {
 				auto body = QJsonObject();
 				body.insert(QStringLiteral("paused"), !state->paused);
-				Brain::Instance().post(
+				Yukogram::Brain::Instance().post(
 					QStringLiteral("/api/pause"),
 					body,
 					crl::guard(container, [=](Yukogram::ApiResult result) {
@@ -113,7 +113,7 @@ void BuildStatus(SectionBuilder &builder) {
 				Yukogram::ShowPromisesBox(controller);
 			});
 
-			Brain::Instance().get(
+			Yukogram::Brain::Instance().get(
 				QStringLiteral("/api/state"),
 				crl::guard(container, [=](Yukogram::ApiResult result) {
 					if (!result.ok) {
