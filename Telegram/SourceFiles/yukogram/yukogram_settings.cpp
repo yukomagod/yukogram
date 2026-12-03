@@ -20,6 +20,7 @@
 #include "window/window_session_controller.h"
 #include "yukogram/yukogram_box.h"
 #include "yukogram/yukogram_boxes.h"
+#include "yukogram/yukogram_tools.h"
 #include "yukogram/yukogram_brain.h"
 #include "yukogram/yukogram_window.h"
 
@@ -111,6 +112,30 @@ void BuildStatus(SectionBuilder &builder) {
 				st::settingsButtonNoIcon
 			)->setClickedCallback([=] {
 				Yukogram::ShowPromisesBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Защита аккаунта")),
+				rpl::single(QString::fromUtf8("устройства, код входа")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowProtectBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Тоны ответа")),
+				rpl::single(QString()),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowTonesBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Журнал действий")),
+				rpl::single(QString()),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowJournalBox(controller);
 			});
 
 			Yukogram::Brain::Instance().get(
