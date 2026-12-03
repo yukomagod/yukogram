@@ -9189,5 +9189,5 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "ayu_ConfirmationRound" = "Do you want to send this round video?";
 "ayu_IntroAbout" = "Welcome to Yukogram.\nMake Telegram your own.";
 "ayu_AboutText1" = "ToS breaking Telegram client based on {api_link}.";
-"ayu_UpdateYukogram" = "Update Yukogram";
+"ayu_UpdateAyuGram" = "Update Yukogram";
 "ayu_UtilityRestartRequired" = "The app will close in 5 seconds.";
