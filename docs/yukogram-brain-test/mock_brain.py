@@ -1,7 +1,7 @@
 """A stand-in for the Yukogram brain that follows app/yukogram/server.py: host check, token in the page."""
 import json, sys, secrets
 from http.server import BaseHTTPRequestHandler, HTTPServer
-PORT = int(sys.argv[1]); state = {"token": secrets.token_urlsafe(24), "calls": 0, "busy": False}
+PORT = int(sys.argv[1]); state = {"token": secrets.token_urlsafe(24), "calls": 0, "busy": False, "chats": {}}
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def _host_ok(self): return self.headers.get("Host", "") in (f"127.0.0.1:{PORT}", f"localhost:{PORT}")
@@ -15,7 +15,14 @@ class H(BaseHTTPRequestHandler):
             if not self._host_ok(): return self._send(403, "Forbidden", "text/plain")
             return self._send(200, f'<html><script>window.DV_TOKEN = "{state["token"]}";</script></html>', "text/html")
         if self.path == "/api/state":
-            return self._send(200, '{"ok": true}') if self._auth() else self._send(403, '{"error": "Нет доступа. Обнови страницу."}')
+            if not self._auth(): return self._send(403, '{"error": "Нет доступа. Обнови страницу."}')
+            return self._send(200, json.dumps({"ok": True, "tones": [
+                {"id": "me", "emoji": "🎯", "name": "Как я"}, {"id": "short", "emoji": "✂️", "name": "Коротко"},
+                {"id": "fun", "emoji": "😂", "name": "С юмором"}]}, ensure_ascii=False))
+        if self.path.startswith("/api/chats/") and self.path.count("/") == 3:
+            if not self._auth(): return self._send(403, '{"error": "Нет доступа. Обнови страницу."}')
+            cid = self.path.split("/")[3]; cfg = state["chats"].get(cid, {"mode": "off", "tone": "me"})
+            return self._send(200, json.dumps({"chat": {"id": cid, "name": "Тест " + cid, **cfg}, "messages": [], "live": {}}, ensure_ascii=False))
         if self.path == "/__rotate":  # test hook: the brain was restarted, new token
             state["token"] = secrets.token_urlsafe(24); return self._send(200, "{}")
         if self.path == "/__busy": state["busy"] = True; return self._send(200, "{}")
@@ -23,6 +30,11 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0)); body = json.loads(self.rfile.read(n) or b"{}")
         if not self._auth(): return self._send(403, '{"error": "Нет доступа. Обнови страницу."}')
+        if self.path.endswith("/config"):
+            cid = self.path.split("/")[3]
+            if cid == "5" and body.get("mode") != "off": return self._send(400, json.dumps({"error": "Это бот: ему отвечать не нужно."}, ensure_ascii=False))
+            cfg = {"mode": body.get("mode", "off"), "tone": body.get("tone", "me")}; state["chats"][cid] = cfg
+            return self._send(200, json.dumps({"chat": {"id": cid, "name": "Тест " + cid, **cfg}}, ensure_ascii=False))
         if self.path.endswith("/suggest"):
             state["calls"] += 1; cid = self.path.split("/")[3]
             if cid == "5":  return self._send(400, json.dumps({"error": "Это бот: ему отвечать не нужно."}))

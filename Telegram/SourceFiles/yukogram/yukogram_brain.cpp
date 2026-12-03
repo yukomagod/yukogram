@@ -355,6 +355,195 @@ void Brain::postSuggest(
 	});
 }
 
+void Brain::call(
+		const BrainSettings &settings,
+		bool post,
+		const QString &path,
+		const QJsonObject &body,
+		bool retryOnForbidden,
+		std::function<void(int status, QString problem, QByteArray data)> done) {
+	withToken(settings, false, [=](QString token, QString tokenError) {
+		if (!tokenError.isEmpty()) {
+			done(0, tokenError, QByteArray());
+			return;
+		}
+		const auto base = BaseUrl(settings.address);
+		auto request = MakeRequest(base + path, kPageTimeout, token);
+		QNetworkReply *reply = nullptr;
+		if (post) {
+			request.setHeader(
+				QNetworkRequest::ContentTypeHeader,
+				QStringLiteral("application/json"));
+			reply = _network->post(
+				request,
+				QJsonDocument(body).toJson(QJsonDocument::Compact));
+		} else {
+			reply = _network->get(request);
+		}
+		connect(reply, &QNetworkReply::finished, this, [=] {
+			const auto status = reply->attribute(
+				QNetworkRequest::HttpStatusCodeAttribute).toInt();
+			const auto error = reply->error();
+			const auto data = reply->readAll();
+			reply->deleteLater();
+			if (status == 403) {
+				// The page token is new with every start of the brain.
+				if (retryOnForbidden && settings.token.isEmpty()) {
+					_pageToken = QString();
+					call(settings, post, path, body, false, done);
+				} else {
+					done(0, QStringLiteral(
+						"Нет доступа: неверный токен. "
+						"Проверь настройки Yukogram."), data);
+				}
+				return;
+			}
+			if (status == 0 && error != QNetworkReply::NoError) {
+				done(0, NetworkText(error, base), data);
+				return;
+			}
+			done(status, QString(), data);
+		});
+	});
+}
+
+TonesResult Brain::ParseTones(const QByteArray &body) {
+	auto result = TonesResult();
+	const auto document = QJsonDocument::fromJson(body);
+	if (!document.isObject()) {
+		result.error = QStringLiteral("Мозг Yukogram ответил непонятно.");
+		return result;
+	}
+	const auto root = document.object();
+	const auto error = root.value(QStringLiteral("error")).toString();
+	if (!error.isEmpty()) {
+		result.error = error;
+		return result;
+	}
+	const auto list = root.value(QStringLiteral("tones")).toArray();
+	for (const auto &value : list) {
+		const auto object = value.toObject();
+		auto tone = Tone{
+			object.value(QStringLiteral("id")).toString(),
+			object.value(QStringLiteral("emoji")).toString(),
+			object.value(QStringLiteral("name")).toString(),
+		};
+		if (!tone.id.isEmpty()) {
+			if (tone.name.isEmpty()) {
+				tone.name = tone.id;
+			}
+			result.tones.push_back(std::move(tone));
+		}
+	}
+	if (result.tones.empty()) {
+		result.error = QStringLiteral("У мозга нет ни одного тона ответа.");
+		return result;
+	}
+	result.ok = true;
+	return result;
+}
+
+ChatConfig Brain::ParseChat(const QByteArray &body) {
+	auto result = ChatConfig();
+	const auto document = QJsonDocument::fromJson(body);
+	if (!document.isObject()) {
+		result.error = QStringLiteral("Мозг Yukogram ответил непонятно.");
+		return result;
+	}
+	const auto root = document.object();
+	const auto error = root.value(QStringLiteral("error")).toString();
+	if (!error.isEmpty()) {
+		result.error = error;
+		return result;
+	}
+	const auto chat = root.value(QStringLiteral("chat")).toObject();
+	const auto mode = chat.value(QStringLiteral("mode")).toString();
+	if (mode.isEmpty()) {
+		result.error = QStringLiteral("Мозг не сказал, как он работает в этом чате.");
+		return result;
+	}
+	result.mode = mode;
+	result.tone = chat.value(QStringLiteral("tone")).toString(
+		QStringLiteral("me"));
+	result.name = chat.value(QStringLiteral("name")).toString();
+	result.ok = true;
+	return result;
+}
+
+void Brain::tones(std::function<void(TonesResult)> done) {
+	const auto settings = _settings;
+	const auto problem = LoopbackError(settings.address);
+	if (!problem.isEmpty()) {
+		auto result = TonesResult();
+		result.error = problem;
+		done(std::move(result));
+		return;
+	}
+	call(settings, false, QStringLiteral("/api/state"), QJsonObject(), true, [=](int, QString failed, QByteArray data) {
+		if (!failed.isEmpty()) {
+			auto result = TonesResult();
+			result.error = failed;
+			done(std::move(result));
+			return;
+		}
+		done(ParseTones(data));
+	});
+}
+
+void Brain::chat(
+		const QString &chatId,
+		std::function<void(ChatConfig)> done) {
+	const auto settings = _settings;
+	const auto problem = LoopbackError(settings.address);
+	if (!problem.isEmpty()) {
+		auto result = ChatConfig();
+		result.error = problem;
+		done(std::move(result));
+		return;
+	}
+	const auto path = QStringLiteral("/api/chats/")
+		+ QString::fromLatin1(QUrl::toPercentEncoding(chatId));
+	call(settings, false, path, QJsonObject(), true, [=](int, QString failed, QByteArray data) {
+		if (!failed.isEmpty()) {
+			auto result = ChatConfig();
+			result.error = failed;
+			done(std::move(result));
+			return;
+		}
+		done(ParseChat(data));
+	});
+}
+
+void Brain::setChat(
+		const QString &chatId,
+		const QString &mode,
+		const QString &tone,
+		std::function<void(ChatConfig)> done) {
+	const auto settings = _settings;
+	const auto problem = LoopbackError(settings.address);
+	if (!problem.isEmpty()) {
+		auto result = ChatConfig();
+		result.error = problem;
+		done(std::move(result));
+		return;
+	}
+	const auto path = QStringLiteral("/api/chats/")
+		+ QString::fromLatin1(QUrl::toPercentEncoding(chatId))
+		+ QStringLiteral("/config");
+	auto body = QJsonObject();
+	body.insert(QStringLiteral("mode"), mode);
+	body.insert(QStringLiteral("tone"), tone);
+	call(settings, true, path, body, true, [=](int, QString failed, QByteArray data) {
+		if (!failed.isEmpty()) {
+			auto result = ChatConfig();
+			result.error = failed;
+			done(std::move(result));
+			return;
+		}
+		done(ParseChat(data));
+	});
+}
+
 void Brain::suggest(
 		const QString &chatId,
 		const QString &hint,

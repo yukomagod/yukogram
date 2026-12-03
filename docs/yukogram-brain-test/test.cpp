@@ -50,8 +50,14 @@ int main(int argc, char **argv) {
 			brain.suggest("42", "", [&](Suggestion s) { std::printf("wrong token: %s\n", qPrintable(s.error)); EXPECT(!s.ok && s.error.contains("токен")); brain.saveSettings(settings); next(); }); } break;
 		case 6: get("/__busy", next); break;
 		case 7: brain.suggest("42", "", [&](Suggestion s) { std::printf("busy: %s\n", qPrintable(s.error)); EXPECT(!s.ok && s.error.contains("думает")); next(); }); break;
-		case 8: { auto off = settings; off.address = "http://127.0.0.1:1"; brain.check(off, [&](CheckResult c) { std::printf("not running: %s\n", qPrintable(c.text)); EXPECT(!c.ok && c.text.contains("не запущен")); next(); }); } break;
-		case 9: { auto remote = settings; remote.address = "http://example.com"; brain.saveSettings(remote); brain.suggest("1", "", [&](Suggestion s) { EXPECT(!s.ok && s.error.contains("этом же компьютере")); brain.saveSettings(settings); next(); }); } break;
+		case 8: brain.tones([&](TonesResult r) { std::printf("tones: ok=%d n=%zu first=%s\n", r.ok, r.tones.size(), r.tones.empty() ? "" : qPrintable(r.tones[0].name)); EXPECT(r.ok && r.tones.size() == 3 && r.tones[1].id == "short" && r.tones[2].name == "С юмором"); next(); }); break;
+		case 9: brain.chat("-1001234567890", [&](ChatConfig c) { std::printf("chat: mode=%s tone=%s name=%s\n", qPrintable(c.mode), qPrintable(c.tone), qPrintable(c.name)); EXPECT(c.ok && c.mode == "off" && c.tone == "me" && c.name.contains("1001234567890")); next(); }); break;
+		case 10: brain.setChat("42", "auto", "fun", [&](ChatConfig c) { EXPECT(c.ok && c.mode == "auto" && c.tone == "fun"); brain.chat("42", [&](ChatConfig again) { std::printf("saved: mode=%s tone=%s\n", qPrintable(again.mode), qPrintable(again.tone)); EXPECT(again.ok && again.mode == "auto" && again.tone == "fun"); next(); }); }); break;
+		case 11: brain.setChat("5", "auto", "me", [&](ChatConfig c) { std::printf("bot mode: %s\n", qPrintable(c.error)); EXPECT(!c.ok && c.error.contains("бот")); next(); }); break;
+		case 12: get("/__rotate", next); break;
+		case 13: brain.chat("42", [&](ChatConfig c) { std::printf("chat after restart: ok=%d\n", c.ok); EXPECT(c.ok && c.mode == "auto"); next(); }); break;
+		case 14: { auto off = settings; off.address = "http://127.0.0.1:1"; brain.check(off, [&](CheckResult c) { std::printf("not running: %s\n", qPrintable(c.text)); EXPECT(!c.ok && c.text.contains("не запущен")); next(); }); } break;
+		case 15: { auto remote = settings; remote.address = "http://example.com"; brain.saveSettings(remote); brain.suggest("1", "", [&](Suggestion s) { EXPECT(!s.ok && s.error.contains("этом же компьютере")); brain.saveSettings(settings); next(); }); } break;
 		default: EXPECT(observed >= 4); std::printf(fails ? "FAILED: %d\n" : "ALL OK\n", fails); app.exit(fails ? 1 : 0);
 		}
 	};

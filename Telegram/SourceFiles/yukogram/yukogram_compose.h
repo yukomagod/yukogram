@@ -69,6 +69,7 @@ private:
 	void request();
 	void showVariants(PeerId peerId, const QString &summary, std::vector<QStringList> variants);
 	void insert(const QString &text);
+	void openChat();
 	void openSettings();
 
 	const not_null<Window::SessionController*> _controller;

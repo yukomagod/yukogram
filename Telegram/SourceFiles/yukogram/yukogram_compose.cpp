@@ -14,6 +14,7 @@
 #include "ui/widgets/popup_menu.h"
 #include "window/window_session_controller.h"
 #include "yukogram/yukogram_brain.h"
+#include "yukogram/yukogram_chat.h"
 #include "yukogram/yukogram_settings.h"
 #include "yukogram/yukogram_window.h"
 #include "styles/style_chat_helpers.h"
@@ -25,19 +26,6 @@ constexpr auto kGlyph = 0x2726; // BLACK FOUR POINTED STAR
 constexpr auto kGlyphSize = 20;
 constexpr auto kMenuTextLimit = 90;
 constexpr auto kHintLimit = 500;
-
-// The chat id the way Telegram's API (and so the brain) writes it.
-[[nodiscard]] QString BrainChatId(PeerId id) {
-	if (peerIsUser(id)) {
-		return QString::number(qint64(peerToUser(id).bare));
-	} else if (peerIsChat(id)) {
-		return QString::number(-qint64(peerToChat(id).bare));
-	} else if (peerIsChannel(id)) {
-		return QString::number(
-			-1000000000000LL - qint64(peerToChannel(id).bare));
-	}
-	return QString();
-}
 
 [[nodiscard]] rpl::event_stream<> &ChangesStream() {
 	static auto stream = rpl::event_stream<>();
@@ -127,9 +115,16 @@ ComposeSuggest::ComposeSuggest(
 	st::historyAttach)) {
 	_button->hide();
 	_button->setAccessibleName(QString::fromUtf8("Yukogram: подсказать ответ"));
-	_button->setClickedCallback([=] {
-		request();
-	});
+	// Left click asks for variants, right click opens the mode and the tone.
+	_button->setAcceptBoth(true);
+	_button->clicks(
+	) | rpl::on_next([=](Qt::MouseButton button) {
+		if (button == Qt::RightButton) {
+			openChat();
+		} else {
+			request();
+		}
+	}, _button->lifetime());
 }
 
 bool ComposeSuggest::setShown(bool shown) {
@@ -215,6 +210,9 @@ void ComposeSuggest::showVariants(
 		QString::fromUtf8("Ещё варианты"),
 		crl::guard(this, [=] { request(); }));
 	_menu->addAction(
+		QString::fromUtf8("Режим и тон этого чата…"),
+		crl::guard(this, [=] { openChat(); }));
+	_menu->addAction(
 		QString::fromUtf8("Открыть Yukogram"),
 		crl::guard(this, [=] { ShowBrainWindow(_controller); }));
 	_menu->addAction(
@@ -229,6 +227,12 @@ void ComposeSuggest::insert(const QString &text) {
 	cursor.movePosition(QTextCursor::End);
 	_field->setTextCursor(cursor);
 	_field->setFocus();
+}
+
+void ComposeSuggest::openChat() {
+	if (const auto peer = _peer()) {
+		ShowChatBox(_controller, peer->id, peer->name());
+	}
 }
 
 void ComposeSuggest::openSettings() {

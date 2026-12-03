@@ -9,6 +9,8 @@
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 
+#include <QtCore/QJsonObject>
+
 #include <functional>
 #include <vector>
 
@@ -46,6 +48,30 @@ struct CheckResult {
 	QString text;
 };
 
+// The tones of an answer the brain knows (own ones included).
+struct Tone {
+	QString id;
+	QString emoji;
+	QString name;
+};
+
+struct TonesResult {
+	bool ok = false;
+	QString error;
+	std::vector<Tone> tones;
+};
+
+// How the brain works in one chat: "off", "suggest" (variants on request and
+// by themselves) or "auto" (answers on its own and calls the user when the
+// talk is about money, meetings or anything serious).
+struct ChatConfig {
+	bool ok = false;
+	QString error;
+	QString mode = QStringLiteral("off");
+	QString tone = QStringLiteral("me");
+	QString name;
+};
+
 class Brain final : public QObject {
 public:
 	[[nodiscard]] static Brain &Instance();
@@ -66,10 +92,20 @@ public:
 		const QString &hint,
 		std::function<void(Suggestion)> done);
 
+	void tones(std::function<void(TonesResult)> done);
+	void chat(const QString &chatId, std::function<void(ChatConfig)> done);
+	void setChat(
+		const QString &chatId,
+		const QString &mode,
+		const QString &tone,
+		std::function<void(ChatConfig)> done);
+
 	// For the tests of the module.
 	[[nodiscard]] static QString ParseToken(const QByteArray &page);
 	[[nodiscard]] static Suggestion ParseSuggestion(const QByteArray &body);
 	[[nodiscard]] static QString LoopbackError(const QString &address);
+	[[nodiscard]] static TonesResult ParseTones(const QByteArray &body);
+	[[nodiscard]] static ChatConfig ParseChat(const QByteArray &body);
 
 private:
 	Brain();
@@ -82,6 +118,15 @@ private:
 		const BrainSettings &settings,
 		bool refresh,
 		std::function<void(QString token, QString error)> done);
+	// status is 0 and problem is set when the brain could not be reached or
+	// let in; otherwise the answer of the brain is in data.
+	void call(
+		const BrainSettings &settings,
+		bool post,
+		const QString &path,
+		const QJsonObject &body,
+		bool retryOnForbidden,
+		std::function<void(int status, QString problem, QByteArray data)> done);
 	void postSuggest(
 		const BrainSettings &settings,
 		const QString &chatId,
