@@ -32,6 +32,11 @@ on:
         description: The last pass fails instead of handing over.
         type: boolean
         required: true
+      clean:
+        description: Ignore the compile cache and build every file again.
+        type: boolean
+        required: false
+        default: false
     outputs:
       state:
         description: "'built' when Yukogram.exe is uploaded, 'partial' when the next pass has to continue."
@@ -586,6 +591,56 @@ jobs:
           cd $TBUILD/$REPO_NAME
           git submodule update --init --depth=1
 
+      # Compile cache. A build from scratch takes two hours on the runner,
+      # so the "out" folder (objects, precompiled headers, MSBuild's file
+      # tracking logs) is kept between runs and MSBuild compiles only what
+      # changed. MSBuild compares file times, and git checks every file out
+      # with the time of the checkout, so the times of all tracked files
+      # are set far into the past and only the files that differ from the
+      # commit the cache was built from get the current time.
+      - name: Compile cache.
+        id: cache-out
+        if: steps.decide.outputs.build == 'true' && inputs.clean != true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.TBUILD }}\${{ env.REPO_NAME }}\out
+            !${{ env.TBUILD }}\${{ env.REPO_NAME }}\out\Release\Yukogram.exe
+          key: yukogram-win64-out-${{ env.CACHE_KEY }}-latest
+          restore-keys: |
+            yukogram-win64-out-${{ env.CACHE_KEY }}-
+
+      - name: File times for the compile cache.
+        if: steps.decide.outputs.build == 'true' && steps.cache-out.outputs.cache-matched-key != ''
+        shell: bash
+        run: |
+          cd "$TBUILD/$REPO_NAME"
+          echo "Compile cache: ${{ steps.cache-out.outputs.cache-matched-key }}"
+          # Whatever is wrong here, the file times are left alone and
+          # everything is built again: slow, but never a wrong result.
+          BASE_FILE=out/.yukogram_base_commit
+          if [ ! -f "$BASE_FILE" ]; then
+            echo "::warning::The compile cache has no base commit: every file is built again."
+            exit 0
+          fi
+          BASE=$(tr -d '\r\n' < "$BASE_FILE")
+          if ! git fetch --quiet --depth=1 origin "$BASE"; then
+            echo "::warning::Commit $BASE is not available: every file is built again."
+            exit 0
+          fi
+          if git diff --raw "$BASE" HEAD | awk '$1 == ":160000" || $2 == "160000"' | grep -q .; then
+            echo "::warning::A submodule changed since $BASE: every file is built again."
+            exit 0
+          fi
+          CHANGED="$RUNNER_TEMP/changed.lst"
+          git diff --name-only -z --diff-filter=ACMRT "$BASE" HEAD > "$CHANGED"
+          echo "Changed since ${BASE:0:10}: $(git diff --name-only --diff-filter=ACMRT "$BASE" HEAD | wc -l) files."
+          git ls-files -z | xargs -0 touch -c -d '2001-01-01 00:00:00'
+          git submodule foreach --quiet 'git ls-files -z | xargs -0 touch -c -d "2001-01-01 00:00:00"'
+          if [ -s "$CHANGED" ]; then
+            xargs -0 touch -c < "$CHANGED"
+          fi
+
       # docs/building-win.md: configure.bat x64 with the API credentials,
       # Release configuration. No official special target: autoupdate and
       # crash reports stay disabled, like in any AyuGram developer build.
@@ -698,6 +753,41 @@ jobs:
           path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}\out\Release\artifact\
           if-no-files-found: error
           retention-days: 14
+
+      # Saved even when the build failed: the next run goes on from there.
+      - name: Compile cache base commit.
+        if: always() && steps.decide.outputs.build == 'true'
+        shell: bash
+        run: |
+          if [ -d "$TBUILD/$REPO_NAME/out" ]; then
+            echo "$GITHUB_SHA" > "$TBUILD/$REPO_NAME/out/.yukogram_base_commit"
+          fi
+
+      - name: Save the compile cache.
+        id: save-out
+        if: always() && steps.decide.outputs.build == 'true' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ env.TBUILD }}\${{ env.REPO_NAME }}\out
+            !${{ env.TBUILD }}\${{ env.REPO_NAME }}\out\Release\Yukogram.exe
+          key: yukogram-win64-out-${{ env.CACHE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pass }}
+
+      - name: Drop the replaced compile cache.
+        if: steps.save-out.outcome == 'success' && steps.cache-out.outputs.cache-matched-key != ''
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NEW="yukogram-win64-out-${{ env.CACHE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pass }}"
+          OLD="${{ steps.cache-out.outputs.cache-matched-key }}"
+          if [ "$NEW" != "$OLD" ] \
+            && gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=$NEW" --jq '.actions_caches[].key' | grep -qxF "$NEW"; then
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches?key=$OLD&ref=$GITHUB_REF" > /dev/null \
+              && echo "Dropped $OLD." || echo "Could not drop $OLD."
+          fi
 
       - name: Result.
         id: result
