@@ -10,6 +10,7 @@
 #include "data/data_peer_id.h"
 #include "rpl/producer.h"
 #include "ui/widgets/buttons.h"
+#include "yukogram/yukogram_brain.h"
 
 class PeerData;
 
@@ -30,6 +31,7 @@ public:
 	SuggestButton(QWidget *parent, const style::IconButton &st);
 
 	void setBusy(bool busy);
+	void setReady(bool ready);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -41,6 +43,7 @@ protected:
 private:
 	const style::IconButton &_st;
 	bool _busy = false;
+	bool _ready = false;
 
 };
 
@@ -66,7 +69,9 @@ public:
 	void moveToRight(int right, int top);
 
 private:
-	void request();
+	void request(bool fresh);
+	void showSuggestion(PeerId peerId, const Suggestion &result);
+	void updateReady();
 	void showVariants(PeerId peerId, const QString &summary, std::vector<QStringList> variants);
 	void insert(const QString &text);
 	void openChat();

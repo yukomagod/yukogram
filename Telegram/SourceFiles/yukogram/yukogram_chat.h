@@ -24,6 +24,9 @@ namespace Yukogram {
 // -1000000000000 minus its id. Empty for anything else.
 [[nodiscard]] QString BrainChatId(PeerId id);
 
+// The way back: the peer of a chat id of the brain, empty when it is not one.
+[[nodiscard]] PeerId PeerFromBrainChatId(const QString &id);
+
 // A box with how Yukogram works in the chat (mode and tone of the answer).
 // Asks the brain first and tells why when it is not there.
 void ShowChatBox(

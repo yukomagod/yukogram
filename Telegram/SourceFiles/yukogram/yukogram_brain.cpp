@@ -19,7 +19,10 @@
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QTimer>
 #include <QtCore/QUrl>
+#include <algorithm>
+
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
@@ -128,6 +131,11 @@ void Brain::saveSettings(const BrainSettings &settings) {
 	_settings.token = settings.token.trimmed();
 	_pageToken = QString();
 	persist();
+	if (_stream) {
+		// Another address or token: start the stream again.
+		_streamRetry = 500;
+		_stream->abort();
+	}
 	if (_observer) {
 		_observer();
 	}
@@ -542,6 +550,139 @@ void Brain::setChat(
 		}
 		done(ParseChat(data));
 	});
+}
+
+std::vector<QJsonObject> Brain::ParseEvents(
+		QByteArray &buffer,
+		const QByteArray &chunk) {
+	constexpr auto kLimit = 16 * 1024 * 1024;
+	buffer.append(chunk);
+	auto result = std::vector<QJsonObject>();
+	while (true) {
+		const auto end = buffer.indexOf("\n\n");
+		if (end < 0) {
+			break;
+		}
+		const auto block = buffer.left(end);
+		buffer.remove(0, end + 2);
+		for (const auto &line : block.split('\n')) {
+			if (!line.startsWith("data:")) {
+				continue; // ": ping" and "retry: ..."
+			}
+			auto payload = line.mid(5);
+			if (payload.startsWith(' ')) {
+				payload.remove(0, 1);
+			}
+			const auto document = QJsonDocument::fromJson(payload);
+			if (document.isObject()) {
+				result.push_back(document.object());
+			}
+		}
+	}
+	if (buffer.size() > kLimit) {
+		buffer.clear();
+	}
+	return result;
+}
+
+void Brain::subscribe(std::function<void(QJsonObject)> handler) {
+	_handlers.push_back(std::move(handler));
+	startStream();
+}
+
+std::optional<Suggestion> Brain::ready(const QString &chatId) const {
+	const auto i = _ready.find(chatId);
+	return (i != end(_ready))
+		? std::make_optional(i->second)
+		: std::nullopt;
+}
+
+void Brain::clearReady(const QString &chatId) {
+	_ready.erase(chatId);
+}
+
+void Brain::scheduleStream() {
+	if (_streamScheduled) {
+		return;
+	}
+	_streamScheduled = true;
+	QTimer::singleShot(_streamRetry, this, [=] {
+		_streamScheduled = false;
+		startStream();
+	});
+	_streamRetry = std::min(_streamRetry * 2, 30 * 1000);
+}
+
+void Brain::startStream() {
+	if (_stream || _streamWaiting || _streamScheduled) {
+		return;
+	}
+	const auto settings = _settings;
+	if (!settings.enabled || !LoopbackError(settings.address).isEmpty()) {
+		scheduleStream();
+		return;
+	}
+	_streamWaiting = true;
+	withToken(settings, false, [=](QString token, QString problem) {
+		_streamWaiting = false;
+		if (!problem.isEmpty() || _stream) {
+			if (!_stream) {
+				scheduleStream();
+			}
+			return;
+		}
+		auto request = MakeRequest(
+			BaseUrl(settings.address) + QStringLiteral("/api/events"),
+			0, // The stream lasts as long as the brain lives.
+			token);
+		request.setRawHeader("Accept", "text/event-stream");
+		_streamBuffer.clear();
+		const auto reply = _network->get(request);
+		_stream = reply;
+		connect(reply, &QNetworkReply::readyRead, this, [=] {
+			_streamRetry = 2000;
+			const auto events = ParseEvents(_streamBuffer, reply->readAll());
+			for (const auto &event : events) {
+				handleEvent(event);
+			}
+		});
+		connect(reply, &QNetworkReply::finished, this, [=] {
+			const auto status = reply->attribute(
+				QNetworkRequest::HttpStatusCodeAttribute).toInt();
+			reply->deleteLater();
+			if (_stream == reply) {
+				_stream = nullptr;
+			}
+			if (status == 403) {
+				_pageToken = QString(); // The brain was started again.
+			}
+			scheduleStream();
+		});
+	});
+}
+
+void Brain::handleEvent(const QJsonObject &event) {
+	if (event.value(QStringLiteral("type")).toString()
+		== QStringLiteral("live")) {
+		const auto chatId = event.value(QStringLiteral("chat_id"))
+			.toVariant().toString();
+		auto wrapper = QJsonObject();
+		wrapper.insert(
+			QStringLiteral("live"),
+			event.value(QStringLiteral("live")));
+		const auto suggestion = ParseSuggestion(
+			QJsonDocument(wrapper).toJson(QJsonDocument::Compact));
+		if (suggestion.ok) {
+			_ready[chatId] = suggestion;
+		} else {
+			_ready.erase(chatId);
+		}
+	}
+	// By index: a handler may subscribe another one.
+	for (auto i = size_t(0); i != _handlers.size(); ++i) {
+		const auto handler = _handlers[i];
+		handler(event);
+	}
 }
 
 void Brain::suggest(

@@ -12,6 +12,8 @@
 #include <QtCore/QJsonObject>
 
 #include <functional>
+#include <map>
+#include <optional>
 #include <vector>
 
 class QNetworkAccessManager;
@@ -100,7 +102,20 @@ public:
 		const QString &tone,
 		std::function<void(ChatConfig)> done);
 
+	// The stream of the brain's events (alerts, new variants of an answer,
+	// results of the checks...): every event of the brain is a JSON object
+	// with "type". Reconnects by itself, quietly, while the brain is not there.
+	void subscribe(std::function<void(QJsonObject)> handler);
+
+	// Variants the brain has prepared for a chat, by itself or on request,
+	// that nobody has taken yet.
+	[[nodiscard]] std::optional<Suggestion> ready(const QString &chatId) const;
+	void clearReady(const QString &chatId);
+
 	// For the tests of the module.
+	[[nodiscard]] static std::vector<QJsonObject> ParseEvents(
+		QByteArray &buffer,
+		const QByteArray &chunk);
 	[[nodiscard]] static QString ParseToken(const QByteArray &page);
 	[[nodiscard]] static Suggestion ParseSuggestion(const QByteArray &body);
 	[[nodiscard]] static QString LoopbackError(const QString &address);
@@ -127,6 +142,9 @@ private:
 		const QJsonObject &body,
 		bool retryOnForbidden,
 		std::function<void(int status, QString problem, QByteArray data)> done);
+	void startStream();
+	void scheduleStream();
+	void handleEvent(const QJsonObject &event);
 	void postSuggest(
 		const BrainSettings &settings,
 		const QString &chatId,
@@ -138,6 +156,13 @@ private:
 	BrainSettings _settings;
 	QString _pageToken;
 	std::function<void()> _observer;
+	std::vector<std::function<void(QJsonObject)>> _handlers;
+	std::map<QString, Suggestion> _ready;
+	QNetworkReply *_stream = nullptr;
+	QByteArray _streamBuffer;
+	int _streamRetry = 2000;
+	bool _streamWaiting = false;
+	bool _streamScheduled = false;
 
 };
 

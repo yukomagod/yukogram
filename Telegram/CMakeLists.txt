@@ -270,6 +270,8 @@ set(yukogram_files
         yukogram/yukogram_chat.h
         yukogram/yukogram_compose.cpp
         yukogram/yukogram_compose.h
+        yukogram/yukogram_events.cpp
+        yukogram/yukogram_events.h
         yukogram/yukogram_settings.cpp
         yukogram/yukogram_settings.h
         yukogram/yukogram_window.cpp

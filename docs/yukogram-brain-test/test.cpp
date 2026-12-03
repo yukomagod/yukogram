@@ -56,8 +56,24 @@ int main(int argc, char **argv) {
 		case 11: brain.setChat("5", "auto", "me", [&](ChatConfig c) { std::printf("bot mode: %s\n", qPrintable(c.error)); EXPECT(!c.ok && c.error.contains("бот")); next(); }); break;
 		case 12: get("/__rotate", next); break;
 		case 13: brain.chat("42", [&](ChatConfig c) { std::printf("chat after restart: ok=%d\n", c.ok); EXPECT(c.ok && c.mode == "auto"); next(); }); break;
-		case 14: { auto off = settings; off.address = "http://127.0.0.1:1"; brain.check(off, [&](CheckResult c) { std::printf("not running: %s\n", qPrintable(c.text)); EXPECT(!c.ok && c.text.contains("не запущен")); next(); }); } break;
-		case 15: { auto remote = settings; remote.address = "http://example.com"; brain.saveSettings(remote); brain.suggest("1", "", [&](Suggestion s) { EXPECT(!s.ok && s.error.contains("этом же компьютере")); brain.saveSettings(settings); next(); }); } break;
+		case 14: {
+			auto states = std::make_shared<int>(0), notifies = std::make_shared<int>(0), lives = std::make_shared<int>(0);
+			brain.subscribe([=](QJsonObject e) {
+				const auto type = e.value("type").toString();
+				if (type == "state") ++*states; else if (type == "notify") ++*notifies; else if (type == "live") ++*lives;
+			});
+			QTimer::singleShot(6500, [&, states, notifies, lives] {
+				std::printf("events: state=%d notify=%d live=%d\n", *states, *notifies, *lives);
+				EXPECT(*states >= 2 && *notifies >= 2 && *lives >= 4); // came back after the end of the stream
+				const auto ready = brain.ready("42");
+				EXPECT(ready && ready->ok && ready->variants.size() == 1 && ready->variants[0].join("|") == "ок");
+				EXPECT(!brain.ready("7")); // the brain is busy there: nothing is ready
+				brain.clearReady("42"); EXPECT(!brain.ready("42"));
+				next();
+			});
+		} break;
+		case 15: { auto off = settings; off.address = "http://127.0.0.1:1"; brain.check(off, [&](CheckResult c) { std::printf("not running: %s\n", qPrintable(c.text)); EXPECT(!c.ok && c.text.contains("не запущен")); next(); }); } break;
+		case 16: { auto remote = settings; remote.address = "http://example.com"; brain.saveSettings(remote); brain.suggest("1", "", [&](Suggestion s) { EXPECT(!s.ok && s.error.contains("этом же компьютере")); brain.saveSettings(settings); next(); }); } break;
 		default: EXPECT(observed >= 4); std::printf(fails ? "FAILED: %d\n" : "ALL OK\n", fails); app.exit(fails ? 1 : 0);
 		}
 	};

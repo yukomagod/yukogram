@@ -141,6 +141,19 @@ QString BrainChatId(PeerId id) {
 	return QString();
 }
 
+PeerId PeerFromBrainChatId(const QString &id) {
+	auto ok = false;
+	const auto value = id.toLongLong(&ok);
+	if (!ok || !value) {
+		return PeerId();
+	} else if (value > 0) {
+		return peerFromUser(UserId(BareId(value)));
+	} else if (value < -1000000000000LL) {
+		return peerFromChannel(ChannelId(BareId(-value - 1000000000000LL)));
+	}
+	return peerFromChat(ChatId(BareId(-value)));
+}
+
 void ShowChatBox(
 		not_null<Window::SessionController*> controller,
 		PeerId peerId,

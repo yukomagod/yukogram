@@ -15,6 +15,7 @@
 #include "window/window_session_controller.h"
 #include "yukogram/yukogram_brain.h"
 #include "yukogram/yukogram_chat.h"
+#include "yukogram/yukogram_events.h"
 #include "yukogram/yukogram_settings.h"
 #include "yukogram/yukogram_window.h"
 #include "styles/style_chat_helpers.h"
@@ -26,6 +27,7 @@ constexpr auto kGlyph = 0x2726; // BLACK FOUR POINTED STAR
 constexpr auto kGlyphSize = 20;
 constexpr auto kMenuTextLimit = 90;
 constexpr auto kHintLimit = 500;
+constexpr auto kDotSize = 8;
 
 [[nodiscard]] rpl::event_stream<> &ChangesStream() {
 	static auto stream = rpl::event_stream<>();
@@ -69,6 +71,14 @@ void SuggestButton::setBusy(bool busy) {
 	update();
 }
 
+void SuggestButton::setReady(bool ready) {
+	if (_ready == ready) {
+		return;
+	}
+	_ready = ready;
+	update();
+}
+
 void SuggestButton::paintEvent(QPaintEvent *e) {
 	Painter p(this);
 	PainterHighQualityEnabler hq(p);
@@ -82,6 +92,13 @@ void SuggestButton::paintEvent(QPaintEvent *e) {
 	p.setPen(over ? st::historyComposeIconFgOver : st::historyComposeIconFg);
 	p.setOpacity(_busy ? 0.4 : 1.);
 	p.drawText(rect(), Qt::AlignCenter, QString(QChar(kGlyph)));
+	if (_ready) {
+		// The brain has prepared variants of an answer in this chat.
+		p.setOpacity(1.);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::windowBgActive);
+		p.drawEllipse(QRect(width() - kDotSize - 11, 11, kDotSize, kDotSize));
+	}
 }
 
 void SuggestButton::onStateChanged(State was, StateChangeSource source) {
@@ -122,12 +139,25 @@ ComposeSuggest::ComposeSuggest(
 		if (button == Qt::RightButton) {
 			openChat();
 		} else {
-			request();
+			request(false);
 		}
+	}, _button->lifetime());
+	StartEvents();
+	ReadyChanges(
+	) | rpl::on_next([=](QString) {
+		updateReady();
 	}, _button->lifetime());
 }
 
+void ComposeSuggest::updateReady() {
+	const auto peer = _peer();
+	const auto chatId = peer ? BrainChatId(peer->id) : QString();
+	_button->setReady(!chatId.isEmpty()
+		&& Brain::Instance().ready(chatId).has_value());
+}
+
 bool ComposeSuggest::setShown(bool shown) {
+	updateReady();
 	const auto enabled = shown && Brain::Instance().settings().enabled;
 	if (_button->isHidden() == !enabled) {
 		return false;
@@ -148,7 +178,7 @@ void ComposeSuggest::moveToRight(int right, int top) {
 	_button->moveToRight(right, top);
 }
 
-void ComposeSuggest::request() {
+void ComposeSuggest::request(bool fresh) {
 	const auto peer = _peer();
 	if (!peer) {
 		return;
@@ -166,6 +196,13 @@ void ComposeSuggest::request() {
 	// What is typed in the field is what the user wants to say: the brain
 	// writes it the way the user writes.
 	const auto hint = _field->getLastText().trimmed().left(kHintLimit);
+	if (!fresh && hint.isEmpty()) {
+		// The brain has already prepared variants: no need to wait.
+		if (const auto ready = Brain::Instance().ready(chatId)) {
+			showSuggestion(peerId, *ready);
+			return;
+		}
+	}
 	_busy = true;
 	_button->setBusy(true);
 	Brain::Instance().suggest(chatId, hint, crl::guard(this, [=](Suggestion result) {
@@ -179,14 +216,20 @@ void ComposeSuggest::request() {
 			_controller->showToast(result.error);
 			return;
 		}
-		const auto summary = result.needsYou
-			? (QString::fromUtf8("Лучше ответить самому")
-				+ (result.reason.isEmpty()
-					? QString()
-					: QString::fromUtf8(": ") + result.reason))
-			: QString();
-		showVariants(peerId, summary, std::move(result.variants));
+		showSuggestion(peerId, result);
 	}));
+}
+
+void ComposeSuggest::showSuggestion(
+		PeerId peerId,
+		const Suggestion &result) {
+	const auto summary = result.needsYou
+		? (QString::fromUtf8("Лучше ответить самому")
+			+ (result.reason.isEmpty()
+				? QString()
+				: QString::fromUtf8(": ") + result.reason))
+		: QString();
+	showVariants(peerId, summary, result.variants);
 }
 
 void ComposeSuggest::showVariants(
@@ -208,7 +251,7 @@ void ComposeSuggest::showVariants(
 	_menu->addSeparator();
 	_menu->addAction(
 		QString::fromUtf8("Ещё варианты"),
-		crl::guard(this, [=] { request(); }));
+		crl::guard(this, [=] { request(true); }));
 	_menu->addAction(
 		QString::fromUtf8("Режим и тон этого чата…"),
 		crl::guard(this, [=] { openChat(); }));
@@ -222,6 +265,10 @@ void ComposeSuggest::showVariants(
 }
 
 void ComposeSuggest::insert(const QString &text) {
+	if (const auto peer = _peer()) {
+		Brain::Instance().clearReady(BrainChatId(peer->id));
+		updateReady();
+	}
 	_field->setText(text);
 	auto cursor = _field->textCursor();
 	cursor.movePosition(QTextCursor::End);

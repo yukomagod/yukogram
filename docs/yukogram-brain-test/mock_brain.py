@@ -1,6 +1,7 @@
 """A stand-in for the Yukogram brain that follows app/yukogram/server.py: host check, token in the page."""
 import json, sys, secrets
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as HTTPServer
 PORT = int(sys.argv[1]); state = {"token": secrets.token_urlsafe(24), "calls": 0, "busy": False, "chats": {}}
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -19,6 +20,17 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps({"ok": True, "tones": [
                 {"id": "me", "emoji": "🎯", "name": "Как я"}, {"id": "short", "emoji": "✂️", "name": "Коротко"},
                 {"id": "fun", "emoji": "😂", "name": "С юмором"}]}, ensure_ascii=False))
+        if self.path.startswith("/api/events"):
+            if not self._auth(): return self._send(403, '{"error": "Нет доступа. Обнови страницу."}')
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+            def ev(o): self.wfile.write(("data: " + json.dumps(o, ensure_ascii=False) + "\n\n").encode()); self.wfile.flush()
+            self.wfile.write(b"retry: 2000\n\n"); self.wfile.flush()
+            ev({"type": "state", "state": {"ok": True}}); time.sleep(0.3)
+            self.wfile.write(b": ping\n\n"); self.wfile.flush()
+            ev({"type": "notify", "chat_id": "42", "title": "Тест 42", "body": "Похоже на развод", "level": "warn"}); time.sleep(0.3)
+            ev({"type": "live", "chat_id": "42", "live": {"busy": False, "suggest": {"variants": [{"messages": ["ок"]}], "needs_you": False}}}); time.sleep(0.3)
+            ev({"type": "live", "chat_id": "7", "live": {"busy": True}})
+            time.sleep(0.4); return  # the connection ends: the client has to come back
         if self.path.startswith("/api/chats/") and self.path.count("/") == 3:
             if not self._auth(): return self._send(403, '{"error": "Нет доступа. Обнови страницу."}')
             cid = self.path.split("/")[3]; cfg = state["chats"].get(cid, {"mode": "off", "tone": "me"})
