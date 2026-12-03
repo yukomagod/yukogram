@@ -167,6 +167,10 @@ git merge v7.X.Y
   `TelegramForcePortable` всё по-прежнему лежит в ней. `AppId` (GUID), AppUserModelID
   (`Yukogram.YukogramDesktop`), имена ярлыков (`Yukogram.lnk`), имя приложения Qt и ключ автозапуска свои. Код
   AyuGram, который подправляет значки закреплённых ярлыков, ищет теперь ярлыки Yukogram, а не AyuGram.
+  Служебные файлы в `tdata` тоже без AyuGram в имени: `yukodata.db` (база удалённых и изменённых сообщений),
+  `yukogram_features.json` (настройки функций AyuGram), `Yukogram-default.ico`, папка `yukogram/languages`.
+  Надпись «Yukogram v7.2.9 x64» на экране входа и в настройках (в фазе 2 они остались «AyuGram Desktop v…»,
+  исправлено в следующем коммите после замечания).
 - **Telegram и AyuGram не затрагиваются.** Ссылки `tg://` и `tonsite://` не перехватываются автоматически (в
   `Application::autoRegisterUrlScheme` отключена регистрация), пока вы сами не включите её в настройках.
 - **Обновления и обращения к серверам AyuGram.** Автообновление в этой сборке и так выключено (нет

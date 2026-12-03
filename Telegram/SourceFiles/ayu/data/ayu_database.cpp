@@ -17,7 +17,7 @@ using namespace sqlite_orm;
 std::mutex databaseMutex;
 
 auto storage = make_storage(
-	"./tdata/ayudata.db",
+	"./tdata/yukodata.db",
 	make_table<SchemaVersion>(
 		"SchemaVersion",
 		make_column("id", &SchemaVersion::id, primary_key()),
@@ -216,16 +216,16 @@ namespace AyuDatabase {
 void moveCurrentDatabase() {
 	const auto time = base::unixtime::now();
 
-	if (QFile::exists("./tdata/ayudata.db")) {
-		QFile::rename("./tdata/ayudata.db", QString("./tdata/ayudata_%1.db").arg(time));
+	if (QFile::exists("./tdata/yukodata.db")) {
+		QFile::rename("./tdata/yukodata.db", QString("./tdata/yukodata_%1.db").arg(time));
 	}
 
-	if (QFile::exists("./tdata/ayudata.db-shm")) {
-		QFile::rename("./tdata/ayudata.db-shm", QString("./tdata/ayudata_%1.db-shm").arg(time));
+	if (QFile::exists("./tdata/yukodata.db-shm")) {
+		QFile::rename("./tdata/yukodata.db-shm", QString("./tdata/yukodata_%1.db-shm").arg(time));
 	}
 
-	if (QFile::exists("./tdata/ayudata.db-wal")) {
-		QFile::rename("./tdata/ayudata.db-wal", QString("./tdata/ayudata_%1.db-wal").arg(time));
+	if (QFile::exists("./tdata/yukodata.db-wal")) {
+		QFile::rename("./tdata/yukodata.db-wal", QString("./tdata/yukodata_%1.db-wal").arg(time));
 	}
 }
 
