@@ -15,6 +15,7 @@
 #include "window/window_session_controller.h"
 #include "yukogram/yukogram_brain.h"
 #include "yukogram/yukogram_settings.h"
+#include "yukogram/yukogram_window.h"
 #include "styles/style_chat_helpers.h"
 
 namespace Yukogram {
@@ -213,6 +214,9 @@ void ComposeSuggest::showVariants(
 	_menu->addAction(
 		QString::fromUtf8("Ещё варианты"),
 		crl::guard(this, [=] { request(); }));
+	_menu->addAction(
+		QString::fromUtf8("Открыть Yukogram"),
+		crl::guard(this, [=] { ShowBrainWindow(_controller); }));
 	_menu->addAction(
 		QString::fromUtf8("Настроить Yukogram…"),
 		crl::guard(this, [=] { openSettings(); }));

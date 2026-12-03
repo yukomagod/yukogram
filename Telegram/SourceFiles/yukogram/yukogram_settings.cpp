@@ -19,6 +19,7 @@
 #include "window/window_session_controller.h"
 #include "yukogram/yukogram_box.h"
 #include "yukogram/yukogram_brain.h"
+#include "yukogram/yukogram_window.h"
 
 namespace Settings {
 
@@ -31,6 +32,15 @@ void BuildBrain(SectionBuilder &builder) {
 	auto ayu = AyuSectionBuilder(builder);
 	const auto controller = builder.controller();
 
+	builder.addSkip();
+	builder.addButton({
+		.id = u"yukogram/open"_q,
+		.title = rpl::single(QString::fromUtf8("Открыть Yukogram")),
+		.icon = { &st::menuIconFave },
+		.onClick = [=] {
+			Yukogram::ShowBrainWindow(controller);
+		},
+	});
 	builder.addSkip();
 	builder.addSubsectionTitle(
 		rpl::single(QString::fromUtf8("Подсказки ответов")));
