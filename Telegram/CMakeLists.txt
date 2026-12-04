@@ -275,6 +275,8 @@ set(yukogram_files
         yukogram/yukogram_events.cpp
         yukogram/yukogram_events.h
         yukogram/yukogram_settings.cpp
+        yukogram/yukogram_more.cpp
+        yukogram/yukogram_more.h
         yukogram/yukogram_tools.cpp
         yukogram/yukogram_tools.h
         yukogram/yukogram_settings.h

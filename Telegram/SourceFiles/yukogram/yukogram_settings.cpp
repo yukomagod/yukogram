@@ -20,6 +20,7 @@
 #include "window/window_session_controller.h"
 #include "yukogram/yukogram_box.h"
 #include "yukogram/yukogram_boxes.h"
+#include "yukogram/yukogram_more.h"
 #include "yukogram/yukogram_tools.h"
 #include "yukogram/yukogram_brain.h"
 #include "yukogram/yukogram_window.h"
@@ -128,6 +129,30 @@ void BuildStatus(SectionBuilder &builder) {
 				st::settingsButtonNoIcon
 			)->setClickedCallback([=] {
 				Yukogram::ShowStyleBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Чему учиться")),
+				rpl::single(QString::fromUtf8("выбрать чаты")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowLearnBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Статистика")),
+				rpl::single(QString::fromUtf8("по переписке")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowStatsBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("ИИ и ключи")),
+				rpl::single(QString::fromUtf8("подписка, ключ API")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowAiBox(controller);
 			});
 			AddButtonWithLabel(
 				container,
