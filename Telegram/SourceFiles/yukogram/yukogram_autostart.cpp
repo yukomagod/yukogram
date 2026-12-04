@@ -160,9 +160,9 @@ void StopBrain() {
 		auto loop = QEventLoop();
 		QObject::connect(
 			process,
-			&QProcess::finished,
+			QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
 			&loop,
-			&QEventLoop::quit);
+			[&](int, QProcess::ExitStatus) { loop.quit(); });
 		Brain::Instance().post(
 			QStringLiteral("/api/quit"),
 			QJsonObject(),
