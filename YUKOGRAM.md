@@ -412,3 +412,9 @@ Appearance, Chats, Other: все встроенные функции AyuGram т�
     [47130550898](https://github.com/yukomagod/yukogram/actions/runs/47130550898), успех, 27 минут, артефакт
     `yukogram-desktop-win64-7.2.9-e845402` (77 467 612 байт, SHA-256 `Yukogram.exe`
     `22c43cb0e131a1951e7805c6c5cc1602339ebf8b86ab21c05fcead246b4ed33c`). Всё поверх API мозга, в живую не проверено.
+  - **Обучение стилю, сохранённые сообщения, проверка файла из меню сообщения, статистика, выбор чатов для обучения,
+    ИИ и ключи** (коммиты `4fac71c1f8` и `0669c7c92e`): запуск 47270329025 отменён мной (его заменил следующий);
+    запуск 47270833471 упал на компиляции `yukogram_more.cpp` (`PasswordInput` не `RpWidget`, не кладётся в
+    `VerticalLayout::add`; поля ключей теперь в обёртке `FixedHeightWidget`); запуск
+    [47272772536](https://github.com/yukomagod/yukogram/actions/runs/47272772536), успех, 23 минуты, один проход,
+    артефакт `yukogram-desktop-win64-7.2.9-0669c7c` (77 509 953 байт). В живую не проверено.
