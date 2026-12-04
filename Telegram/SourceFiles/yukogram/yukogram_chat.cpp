@@ -18,6 +18,7 @@
 #include "ui/widgets/popup_menu.h"
 #include "yukogram/yukogram_boxes.h"
 #include "yukogram/yukogram_brain.h"
+#include "yukogram/yukogram_tools.h"
 #include "yukogram/yukogram_window.h"
 
 namespace Yukogram {
@@ -216,6 +217,14 @@ void AddChatAction(
 					[=] { ShowCardBox(controller, id, title); },
 					&st::menuIconProfile);
 			}
+			menu->addAction(
+				QString::fromUtf8("Сохранённые сообщения чата"),
+				[=] { ShowArchiveBox(controller, BrainChatId(id)); },
+				&st::menuIconRestore);
+			menu->addAction(
+				QString::fromUtf8("Проверка файлов в чате"),
+				[=] { ShowFilesBox(controller, BrainChatId(id)); },
+				&st::menuIconReport);
 			menu->addAction(
 				QString::fromUtf8("Обещания и напоминания"),
 				[=] { ShowPromisesBox(controller); },

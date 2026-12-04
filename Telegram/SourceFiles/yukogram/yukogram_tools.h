@@ -7,6 +7,8 @@
 
 #include "base/basic_types.h"
 
+#include <QtCore/QString>
+
 namespace Window {
 class SessionController;
 } // namespace Window
@@ -33,7 +35,20 @@ void ShowBrainSettingsBox(not_null<Window::SessionController*> controller);
 // What Yukogram did by itself today, where it called the user, who waits.
 void ShowDigestBox(not_null<Window::SessionController*> controller);
 
-// What the brain has checked among the files it was sent, with the verdicts.
-void ShowFilesBox(not_null<Window::SessionController*> controller);
+// What the brain has checked among the files it was sent, with the verdicts;
+// of one chat when its id (the brain's way) is given.
+void ShowFilesBox(
+	not_null<Window::SessionController*> controller,
+	const QString &chatId = QString());
+
+// What the brain has learned from the user's chats, and learning the new
+// messages of the chats it already knows.
+void ShowStyleBox(not_null<Window::SessionController*> controller);
+
+// The own copy of the chats: deleted and edited messages, with a search; of
+// one chat when its id (the brain's way) is given.
+void ShowArchiveBox(
+	not_null<Window::SessionController*> controller,
+	const QString &chatId = QString());
 
 } // namespace Yukogram

@@ -26,6 +26,7 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
 #include <QtCore/QJsonValue>
+#include <QtCore/QUrl>
 
 namespace Yukogram {
 namespace {
@@ -544,6 +545,214 @@ void FillFilesBox(
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 }
 
+// ---------------------------------------------------------------- style
+
+void FillStyleBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller,
+		QJsonObject data) {
+	box->setTitle(rpl::single(QString::fromUtf8("Обучение стилю")));
+	const auto layout = box->verticalLayout();
+	const auto error = data.value(QStringLiteral("error")).toString();
+	auto lines = QStringList();
+	if (!error.isEmpty()) {
+		lines.push_back(error);
+	} else if (data.value(QStringLiteral("loading")).toBool()) {
+		lines.push_back(QString::fromUtf8(
+			"Yukogram ещё читает выученные переписки, попробуйте через минуту."));
+	} else {
+		const auto sources = data.value(QStringLiteral("sources")).toArray();
+		auto messages = 0, mine = 0;
+		for (const auto &value : sources) {
+			messages += value.toObject().value(QStringLiteral("count")).toInt();
+			mine += value.toObject().value(QStringLiteral("mine")).toInt();
+		}
+		lines.push_back(QString::fromUtf8(
+			"Источников: %1, сообщений: %2, ваших из них: %3. Пар «сообщение — ваш ответ»: %4."
+		).arg(sources.size()).arg(messages).arg(mine
+		).arg(data.value(QStringLiteral("pairs")).toInt()));
+		const auto profile = data.value(QStringLiteral("profile"));
+		const auto hasProfile = profile.isObject()
+			? !profile.toObject().isEmpty()
+			: !profile.toString().isEmpty();
+		lines.push_back(hasProfile
+			? QString::fromUtf8("Портрет стиля есть.")
+			: QString::fromUtf8("Портрета стиля пока нет."));
+		const auto statsText = data.value(QStringLiteral("stats_text")).toString().trimmed();
+		if (!statsText.isEmpty()) {
+			lines.push_back(statsText);
+		}
+		const auto learning = data.value(QStringLiteral("learning")).toObject();
+		if (learning.value(QStringLiteral("running")).toBool()) {
+			lines.push_back(QString::fromUtf8("Дообучение идёт: %1 из %2 чатов, сейчас: %3."
+			).arg(learning.value(QStringLiteral("done")).toInt()
+			).arg(learning.value(QStringLiteral("total")).toInt()
+			).arg(learning.value(QStringLiteral("current")).toString()));
+		}
+		lines.push_back(QString());
+		auto shown = 0;
+		for (const auto &value : sources) {
+			if (++shown > 30) {
+				break;
+			}
+			const auto source = value.toObject();
+			lines.push_back(QStringLiteral("• ")
+				+ Clip(source.value(QStringLiteral("title")).toString(), 60)
+				+ QString::fromUtf8(": %1 сообщений, ваших %2"
+				).arg(source.value(QStringLiteral("count")).toInt()
+				).arg(source.value(QStringLiteral("mine")).toInt()));
+		}
+	}
+	layout->add(
+		object_ptr<Ui::FlatLabel>(
+			layout,
+			rpl::single(lines.join(QLatin1Char('\n'))),
+			st::boxLabel),
+		st::boxRowPadding);
+
+	auto peers = QJsonArray();
+	for (const auto &value : data.value(QStringLiteral("sources")).toArray()) {
+		const auto source = value.toObject();
+		if (source.value(QStringLiteral("origin")).toString()
+				== QStringLiteral("telegram")
+			&& !source.value(QStringLiteral("peer")).toString().isEmpty()) {
+			peers.push_back(source.value(QStringLiteral("peer")).toString());
+		}
+	}
+	Ui::AddSkip(layout);
+	Settings::AddButtonWithLabel(
+		layout,
+		rpl::single(QString::fromUtf8("Дообучить новые сообщения")),
+		rpl::single(QString::fromUtf8("чатов из Telegram: %1").arg(peers.size())),
+		st::settingsButtonNoIcon
+	)->setClickedCallback([=] {
+		if (peers.isEmpty()) {
+			controller->showToast(QString::fromUtf8(
+				"Выученных из Telegram чатов нет: сначала обучите стиль в окне Yukogram."));
+			return;
+		}
+		auto body = QJsonObject();
+		body.insert(QStringLiteral("chats"), peers);
+		body.insert(QStringLiteral("limit"), 0);
+		body.insert(QStringLiteral("only_new"), true);
+		Brain::Instance().post(
+			QStringLiteral("/api/style/learn"),
+			body,
+			crl::guard(controller, [=](ApiResult result) {
+				controller->showToast(result.ok
+					? QString::fromUtf8("Дообучение запущено, ход виден в состоянии мозга.")
+					: result.error);
+			}),
+			kLongRequest);
+	});
+	Settings::AddButtonWithLabel(
+		layout,
+		rpl::single(QString::fromUtf8("Пересобрать портрет стиля (ИИ)")),
+		rpl::single(QString::fromUtf8("может занять минуты")),
+		st::settingsButtonNoIcon
+	)->setClickedCallback([=] {
+		controller->showToast(QString::fromUtf8("ИИ пишет портрет стиля…"));
+		Brain::Instance().post(
+			QStringLiteral("/api/style/profile/build"),
+			QJsonObject(),
+			crl::guard(controller, [=](ApiResult result) {
+				controller->showToast(result.ok
+					? QString::fromUtf8("Портрет стиля обновлён.")
+					: result.error);
+			}),
+			300);
+	});
+	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+}
+
+// ---------------------------------------------------------------- archive
+
+[[nodiscard]] QString ArchiveText(const QJsonArray &items) {
+	auto lines = QStringList();
+	for (const auto &value : items) {
+		if (lines.size() >= 60) {
+			break;
+		}
+		const auto item = value.toObject();
+		const auto media = item.value(QStringLiteral("media")).toString();
+		const auto text = item.value(QStringLiteral("text")).toString();
+		const auto edits = item.value(QStringLiteral("edits"));
+		const auto editCount = edits.isArray()
+			? edits.toArray().size()
+			: edits.toInt();
+		auto line = Time(qint64(item.value(QStringLiteral("t")).toDouble()))
+			+ QStringLiteral("  ");
+		if (item.value(QStringLiteral("deleted")).toBool()) {
+			line += QString::fromUtf8("[удалено] ");
+		}
+		const auto chat = item.value(QStringLiteral("chat_name")).toString();
+		if (!chat.isEmpty()) {
+			line += chat + QStringLiteral(": ");
+		}
+		line += Clip(text.isEmpty()
+			? (media.isEmpty() ? QString() : QStringLiteral("[") + media + QStringLiteral("]"))
+			: text);
+		if (editCount > 0) {
+			line += QString::fromUtf8(" (правок: %1)").arg(editCount);
+		}
+		lines.push_back(line);
+	}
+	return lines.isEmpty()
+		? QString::fromUtf8("Ничего не найдено.")
+		: lines.join(QLatin1Char('\n'));
+}
+
+void FillArchiveBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller,
+		QString chatId,
+		QJsonArray items) {
+	box->setTitle(rpl::single(QString::fromUtf8("Сохранённые сообщения")));
+	const auto layout = box->verticalLayout();
+	const auto field = layout->add(
+		object_ptr<Ui::InputField>(
+			layout,
+			st::defaultInputField,
+			rpl::single(QString::fromUtf8("Поиск по тексту")),
+			QString()),
+		st::boxRowPadding);
+	Ui::AddSkip(layout);
+	const auto results = layout->add(
+		object_ptr<Ui::FlatLabel>(
+			layout,
+			rpl::single(ArchiveText(items)),
+			st::boxLabel),
+		st::boxRowPadding);
+	const auto search = [=] {
+		const auto query = field->getLastText().trimmed();
+		auto path = query.isEmpty()
+			? QStringLiteral("/api/archive?kind=all")
+			: QStringLiteral("/api/archive/search?q=")
+				+ QString::fromLatin1(QUrl::toPercentEncoding(query));
+		if (!chatId.isEmpty()) {
+			path += (path.contains(QLatin1Char('?'))
+				? QStringLiteral("&chat=")
+				: QStringLiteral("?chat="))
+				+ QString::fromLatin1(QUrl::toPercentEncoding(chatId));
+		}
+		Brain::Instance().get(
+			path,
+			crl::guard(box, [=](ApiResult result) {
+				if (!result.ok) {
+					controller->showToast(result.error);
+					return;
+				}
+				results->setText(ArchiveText(
+					result.object.value(QStringLiteral("items")).toArray()));
+			}),
+			kLongRequest);
+	};
+	field->submits(
+	) | rpl::on_next(search, field->lifetime());
+	box->addButton(rpl::single(QString::fromUtf8("Найти")), search);
+	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+}
+
 // ---------------------------------------------------------------- tones
 
 void FillToneEditBox(
@@ -708,7 +917,9 @@ void ShowDigestBox(not_null<Window::SessionController*> controller) {
 		kLongRequest);
 }
 
-void ShowFilesBox(not_null<Window::SessionController*> controller) {
+void ShowFilesBox(
+		not_null<Window::SessionController*> controller,
+		const QString &chatId) {
 	Brain::Instance().get(
 		QStringLiteral("/api/filecheck/history"),
 		crl::guard(controller, [=](ApiResult result) {
@@ -716,10 +927,56 @@ void ShowFilesBox(not_null<Window::SessionController*> controller) {
 				controller->showToast(result.error);
 				return;
 			}
-			controller->show(Box(
-				FillFilesBox,
-				result.object.value(QStringLiteral("items")).toArray()));
+			auto items = result.object.value(QStringLiteral("items")).toArray();
+			if (!chatId.isEmpty()) {
+				auto filtered = QJsonArray();
+				for (const auto &value : items) {
+					if (value.toObject().value(QStringLiteral("cid"))
+							.toVariant().toString() == chatId) {
+						filtered.push_back(value);
+					}
+				}
+				items = filtered;
+			}
+			controller->show(Box(FillFilesBox, items));
 		}));
+}
+
+void ShowStyleBox(not_null<Window::SessionController*> controller) {
+	Brain::Instance().get(
+		QStringLiteral("/api/style"),
+		crl::guard(controller, [=](ApiResult result) {
+			if (!result.ok) {
+				controller->showToast(result.error);
+				return;
+			}
+			controller->show(Box(FillStyleBox, controller, result.object));
+		}),
+		kLongRequest);
+}
+
+void ShowArchiveBox(
+		not_null<Window::SessionController*> controller,
+		const QString &chatId) {
+	auto path = QStringLiteral("/api/archive?kind=all");
+	if (!chatId.isEmpty()) {
+		path += QStringLiteral("&chat=")
+			+ QString::fromLatin1(QUrl::toPercentEncoding(chatId));
+	}
+	Brain::Instance().get(
+		path,
+		crl::guard(controller, [=](ApiResult result) {
+			if (!result.ok) {
+				controller->showToast(result.error);
+				return;
+			}
+			controller->show(Box(
+				FillArchiveBox,
+				controller,
+				chatId,
+				result.object.value(QStringLiteral("items")).toArray()));
+		}),
+		kLongRequest);
 }
 
 void ShowTonesBox(not_null<Window::SessionController*> controller) {

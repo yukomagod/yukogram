@@ -123,6 +123,22 @@ void BuildStatus(SectionBuilder &builder) {
 			});
 			AddButtonWithLabel(
 				container,
+				rpl::single(QString::fromUtf8("Обучение стилю")),
+				rpl::single(QString::fromUtf8("дообучить, портрет")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowStyleBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Сохранённые сообщения")),
+				rpl::single(QString::fromUtf8("удалённые и изменённые")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowArchiveBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
 				rpl::single(QString::fromUtf8("Итоги дня")),
 				rpl::single(QString()),
 				st::settingsButtonNoIcon
