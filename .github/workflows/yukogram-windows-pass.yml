@@ -660,7 +660,11 @@ jobs:
               throw 'The TELEGRAM_API_ID / TELEGRAM_API_HASH secrets are malformed: a number and 32 hex digits are expected.'
             }
             Write-Host 'API credentials: the TELEGRAM_API_ID / TELEGRAM_API_HASH repository secrets.'
-            $api = @('-D', "TDESKTOP_API_ID=$id", '-D', "TDESKTOP_API_HASH=$hash")
+            # TDESKTOP_API_TEST is a cached option: the compile cache brings
+            # back "ON" from the runs without secrets, and it overrides the
+            # id and the hash with the public test pair (Telegram answers
+            # API_ID_PUBLISHED_FLOOD). Switch it off explicitly.
+            $api = @('-D', 'TDESKTOP_API_TEST=OFF', '-D', "TDESKTOP_API_ID=$id", '-D', "TDESKTOP_API_HASH=$hash")
           } else {
             Write-Host '::warning::No TELEGRAM_API_ID / TELEGRAM_API_HASH secrets: built with the TEST ONLY credentials of Telegram Desktop (TDESKTOP_API_TEST=ON), which Telegram limits heavily.'
             $api = @('-D', 'TDESKTOP_API_TEST=ON')
@@ -670,6 +674,17 @@ jobs:
           & $env:ComSpec /d /c configure.bat x64 @api -D CMAKE_CONFIGURATION_TYPES=Release -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=
           if ($LASTEXITCODE -ne 0) {
             throw "configure.bat failed with exit code $LASTEXITCODE."
+          }
+          # Without printing the values: the build uses the secrets' pair.
+          $cache = Get-Content "$env:TBUILD\$env:REPO_NAME\out\CMakeCache.txt"
+          $test = ($cache | Where-Object { $_ -match '^TDESKTOP_API_TEST:' }) -join ''
+          Write-Host "Cached option: $test"
+          if ($id -and $hash) {
+            $cachedId = ($cache | Where-Object { $_ -match '^TDESKTOP_API_ID:' }) -replace '^[^=]*=', ''
+            if ($test -notmatch '=OFF$' -or "$cachedId".Trim() -ne $id) {
+              throw 'The build would not use the TELEGRAM_API_ID secret (the test credentials are still on).'
+            }
+            Write-Host 'Checked: the build uses the TELEGRAM_API_ID secret, not the test pair.'
           }
 
       # With /MP (which cmake_helpers sets) MSBuild runs one long-lived
