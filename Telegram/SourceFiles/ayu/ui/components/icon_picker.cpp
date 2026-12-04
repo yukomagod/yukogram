@@ -34,6 +34,10 @@ const QVector<QString> icons{
 	AyuAssets::CHIBI_ICON,
 	AyuAssets::CHIBI2_ICON,
 	AyuAssets::EXTERA2_ICON,
+	AyuAssets::YUKO_SAKURA_ICON,
+	AyuAssets::YUKO_NIGHT_ICON,
+	AyuAssets::YUKO_MINT_ICON,
+	AyuAssets::YUKO_SUNSET_ICON,
 };
 
 const auto rows = static_cast<int>(icons.size()) / IconPicker::kColumns
