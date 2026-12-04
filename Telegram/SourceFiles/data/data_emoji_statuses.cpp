@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "data/data_channel.h"
 #include "data/data_user.h"
+#include "ayu/ayu_settings.h"
 #include "data/data_session.h"
 #include "data/data_star_gift.h"
 #include "data/data_document.h"
@@ -509,6 +510,21 @@ void EmojiStatuses::set(
 		EmojiStatusId id,
 		TimeId until) {
 	auto &api = _owner->session().api();
+	if (peer->isSelf()) {
+		// Without real Premium the server rejects the status: keep it
+		// locally (shown only in this client) and send nothing.
+		auto &ayu = AyuSettings::getInstance();
+		const auto realPremium = (_owner->session().user()->flags()
+			& UserDataFlag::Premium);
+		if (ayu.localPremium() && !realPremium) {
+			ayu.setLocalEmojiStatusId(id.collectible
+				? id.collectible->documentId
+				: id.documentId);
+			peer->setEmojiStatus(id, 0);
+			return;
+		}
+		ayu.setLocalEmojiStatusId(0);
+	}
 	auto &requestId = _sentRequests[peer];
 	if (requestId) {
 		api.request(base::take(requestId)).cancel();

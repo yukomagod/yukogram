@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "api/api_sensitive_content.h"
 #include "data/data_user.h"
+#include "ayu/ayu_settings.h"
 #include "data/data_chat.h"
 #include "data/data_chat_participant_status.h"
 #include "data/data_channel.h"
@@ -1485,6 +1486,17 @@ void PeerData::setEmojiStatus(const MTPEmojiStatus &status) {
 }
 
 void PeerData::setEmojiStatus(EmojiStatusId emojiStatusId, TimeId until) {
+	if (isSelf()) {
+		// Local Premium: the server knows nothing about the status
+		// chosen by the user, so the local one wins over its value.
+		const auto &ayu = AyuSettings::getInstance();
+		if (ayu.localPremium() && ayu.localEmojiStatusId()) {
+			emojiStatusId = EmojiStatusId{
+				.documentId = DocumentId(ayu.localEmojiStatusId()),
+			};
+			until = 0;
+		}
+	}
 	if (_emojiStatusId != emojiStatusId) {
 		_emojiStatusId = emojiStatusId;
 		session().changes().peerUpdated(this, UpdateFlag::EmojiStatus);
