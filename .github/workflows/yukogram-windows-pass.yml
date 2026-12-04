@@ -749,6 +749,28 @@ jobs:
           mkdir -p artifact/TelegramForcePortable
           cp Yukogram.exe artifact/
           cp ../../LICENSE artifact/LICENSE.txt
+          # The Python "brain" lives in brain/ next to Yukogram.exe:
+          # brain/app (sources from the repository, dependencies in
+          # app/lib) and brain/runtime (embeddable Python). The client
+          # starts it hidden, see yukogram_autostart.cpp.
+          PYZIP=python-3.12.10-embed-amd64.zip
+          PYSHA=4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3
+          mkdir -p artifact/brain/runtime
+          cp -r ../../brain/app artifact/brain/app
+          find artifact/brain -name __pycache__ -prune -exec rm -rf {} +
+          curl -fsSL -o "$RUNNER_TEMP/$PYZIP" "https://www.python.org/ftp/python/3.12.10/$PYZIP"
+          echo "$PYSHA  $RUNNER_TEMP/$PYZIP" | sha256sum -c -
+          python -m zipfile -e "$RUNNER_TEMP/$PYZIP" artifact/brain/runtime
+          printf '%s\r\n' 'python312.zip' '.' '..\app' '..\app\lib' \
+            > artifact/brain/runtime/python312._pth
+          python -m pip install --no-compile --disable-pip-version-check \
+            --target artifact/brain/app/lib -r artifact/brain/app/requirements.txt
+          test -f artifact/brain/runtime/python.exe
+          test -f artifact/brain/app/main.py
+          test -d artifact/brain/app/lib/telethon
+          test -d artifact/brain/app/lib/uvicorn
+          # The embedded Python must be able to import the brain.
+          (cd artifact/brain/app && ../runtime/python.exe -c "import yukogram, telethon, uvicorn, starlette, bs4, certifi")
           printf '%s\r\n' \
             'Пока эта папка лежит рядом с Yukogram.exe, сборка хранит здесь все свои данные' \
             '(вход в Telegram, настройки, кэш) и не трогает установленные AyuGram или Telegram.' \

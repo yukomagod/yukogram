@@ -1,0 +1,5 @@
+telethon>=1.36,<2
+starlette>=0.37
+uvicorn>=0.30
+beautifulsoup4>=4.12
+certifi>=2026.11.20
