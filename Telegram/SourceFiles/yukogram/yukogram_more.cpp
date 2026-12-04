@@ -24,6 +24,8 @@
 #include "ui/widgets/fields/password_input.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
+#include "ui/rp_widget.h"
+#include "ui/wrap/padding_wrap.h"
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
 #include "yukogram/yukogram_brain.h"
@@ -328,6 +330,25 @@ void FillLearnBox(
 
 // ---------------------------------------------------------------- AI
 
+// PasswordInput is not an RpWidget: it lives inside a plain wrapper.
+[[nodiscard]] not_null<Ui::PasswordInput*> AddSecretField(
+		not_null<Ui::VerticalLayout*> layout,
+		const QString &placeholder) {
+	const auto height = st::defaultInputField.heightMin;
+	const auto wrap = layout->add(
+		object_ptr<Ui::FixedHeightWidget>(layout, height),
+		st::boxRowPadding);
+	const auto field = Ui::CreateChild<Ui::PasswordInput>(
+		wrap,
+		st::defaultInputField,
+		rpl::single(placeholder));
+	wrap->widthValue(
+	) | rpl::on_next([=](int width) {
+		field->setGeometry(0, 0, width, height);
+	}, field->lifetime());
+	return field;
+}
+
 void FillAiBox(
 		not_null<Ui::GenericBox*> box,
 		not_null<Window::SessionController*> controller,
@@ -369,22 +390,16 @@ void FillAiBox(
 		rpl::single(U("Ключи хранятся только в мозге, зашифрованные. Оставьте "
 			"поле пустым, чтобы не менять сохранённый ключ.")),
 		st::boxDividerLabel));
-	const auto anthropic = layout->add(
-		object_ptr<Ui::PasswordInput>(
-			layout,
-			st::defaultInputField,
-			rpl::single(hasKey("anthropic_key")
-				? U("Ключ Anthropic (сохранён)")
-				: U("Ключ Anthropic"))),
-		st::boxRowPadding);
-	const auto openai = layout->add(
-		object_ptr<Ui::PasswordInput>(
-			layout,
-			st::defaultInputField,
-			rpl::single(hasKey("openai_key")
-				? U("Ключ OpenAI-сервиса (сохранён)")
-				: U("Ключ OpenAI-сервиса"))),
-		st::boxRowPadding);
+	const auto anthropic = AddSecretField(
+		layout,
+		hasKey("anthropic_key")
+			? U("Ключ Anthropic (сохранён)")
+			: U("Ключ Anthropic"));
+	const auto openai = AddSecretField(
+		layout,
+		hasKey("openai_key")
+			? U("Ключ OpenAI-сервиса (сохранён)")
+			: U("Ключ OpenAI-сервиса"));
 	const auto base = layout->add(
 		object_ptr<Ui::InputField>(
 			layout,
