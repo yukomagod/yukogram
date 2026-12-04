@@ -110,6 +110,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_infra.h"
+#include "yukogram/yukogram_autostart.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/features/streamer_mode/streamer_mode.h"
 
@@ -262,6 +263,7 @@ void Application::closeAdditionalWindows() {
 }
 
 Application::~Application() {
+	Yukogram::StopBrain();
 	if (_savedWindows) {
 		_savedWindows->writeNow();
 	}
@@ -315,6 +317,7 @@ void Application::run() {
 	_notifications = std::make_unique<Window::Notifications::System>();
 
 	startLocalStorage();
+	Yukogram::StartBrain();
 
 	style::SetCustomFont(settings().customFontFamily());
 	style::internal::StartFonts();

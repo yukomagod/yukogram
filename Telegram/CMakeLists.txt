@@ -262,6 +262,8 @@ if (NOT DESKTOP_APP_DISABLE_SWIFT6)
 endif()
 
 set(yukogram_files
+        yukogram/yukogram_autostart.cpp
+        yukogram/yukogram_autostart.h
         yukogram/yukogram_box.cpp
         yukogram/yukogram_box.h
         yukogram/yukogram_brain.cpp
