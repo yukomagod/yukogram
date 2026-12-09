@@ -260,6 +260,9 @@ public:
 	void setEmojiStatus(const MTPEmojiStatus &status);
 	void setEmojiStatus(EmojiStatusId emojiStatusId, TimeId until = 0);
 	[[nodiscard]] EmojiStatusId emojiStatusId() const;
+	// Recomputes the shown status from the one the server sent and the
+	// local one (local Premium). Called when either of them changes.
+	void refreshEmojiStatus();
 
 	[[nodiscard]] bool isUser() const {
 		return peerIsUser(id);
@@ -647,6 +650,8 @@ private:
 	base::flat_set<QChar> _nameFirstLetters;
 
 	EmojiStatusId _emojiStatusId;
+	EmojiStatusId _serverEmojiStatusId;
+	TimeId _serverEmojiStatusUntil = 0;
 	DocumentId _backgroundEmojiId = 0;
 	DocumentId _profileBackgroundEmojiId = 0;
 	crl::time _lastFullUpdate = 0;

@@ -30,6 +30,7 @@
 #include "window/window_session_controller.h"
 #include "yukogram/yukogram_brain.h"
 #include "yukogram/yukogram_chat.h"
+#include "yukogram/yukogram_guard.h"
 
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
@@ -61,58 +62,6 @@ constexpr auto kLongRequest = 120;
 }
 
 // ---------------------------------------------------------------- files
-
-[[nodiscard]] QString VerdictText(const QJsonObject &report) {
-	auto lines = QStringList();
-	const auto status = report.value(QStringLiteral("status")).toString();
-	auto head = QString();
-	if (status == QStringLiteral("danger")
-		|| status == QStringLiteral("virus")
-		|| status == QStringLiteral("malware")) {
-		head = U("⛔ Опасно");
-	} else if (status == QStringLiteral("warn")
-		|| status == QStringLiteral("suspicious")) {
-		head = U("⚠ Подозрительно");
-	} else if (status == QStringLiteral("safe")
-		|| status == QStringLiteral("clean")
-		|| status == QStringLiteral("ok")) {
-		head = U("✓ Безопасно");
-	} else {
-		head = status;
-	}
-	const auto title = report.value(QStringLiteral("title")).toString();
-	lines.push_back(title.isEmpty() ? head : head + U(" — ") + title);
-	const auto about = report.value(QStringLiteral("kind_about")).toString();
-	if (!about.isEmpty()) {
-		lines.push_back(about);
-	}
-	const auto score = report.value(QStringLiteral("score"));
-	if (score.isDouble()) {
-		lines.push_back(U("Оценка риска: %1").arg(int(score.toDouble())));
-	}
-	const auto reasons = report.value(QStringLiteral("reasons")).toArray();
-	if (!reasons.isEmpty()) {
-		lines.push_back(QString());
-		for (const auto &reason : reasons) {
-			auto text = reason.isString()
-				? reason.toString()
-				: reason.toObject().value(QStringLiteral("text")).toString();
-			if (!text.isEmpty()) {
-				lines.push_back(QString::fromUtf8("• ") + text);
-			}
-		}
-	}
-	return lines.join(QLatin1Char('\n'));
-}
-
-void FillVerdictBox(not_null<Ui::GenericBox*> box, QString text) {
-	box->setTitle(rpl::single(U("Проверка файла")));
-	box->addRow(object_ptr<Ui::FlatLabel>(
-		box,
-		rpl::single(text),
-		st::boxLabel));
-	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-}
 
 // ---------------------------------------------------------------- stats
 
@@ -482,9 +431,7 @@ void AddFileCheckAction(
 						controller->showToast(result.error);
 						return;
 					}
-					controller->show(Box(
-						FillVerdictBox,
-						VerdictText(result.object)));
+					ShowFileReport(controller, result.object);
 				}),
 				300);
 		},

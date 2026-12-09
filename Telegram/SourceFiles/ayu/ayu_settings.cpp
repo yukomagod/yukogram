@@ -675,9 +675,13 @@ void AyuSettings::setDisableNotificationsDelay(bool val) {
 	save();
 }
 
-void AyuSettings::setLocalEmojiStatusId(uint64 id) {
-	if (_localEmojiStatusId == id) return;
+void AyuSettings::setLocalEmojiStatus(uint64 id, int until) {
+	if (!id) {
+		until = 0;
+	}
+	if (_localEmojiStatusId == id && _localEmojiStatusUntil == until) return;
 	_localEmojiStatusId = id;
+	_localEmojiStatusUntil = until;
 	save();
 }
 
@@ -1110,6 +1114,7 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		{"disableNotificationsDelay", s._disableNotificationsDelay.current()},
 		{"localPremium", s._localPremium.current()},
 		{"localEmojiStatusId", s._localEmojiStatusId},
+		{"localEmojiStatusUntil", s._localEmojiStatusUntil},
 		{"showChannelReactions", s._showChannelReactions.current()},
 		{"showGroupReactions", s._showGroupReactions.current()},
 		{"showPrivateChatReactions", s._showPrivateChatReactions.current()},
@@ -1215,6 +1220,7 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 	s._disableNotificationsDelay = j.value("disableNotificationsDelay", defaults._disableNotificationsDelay.current());
 	s._localPremium = j.value("localPremium", defaults._localPremium.current());
 	s._localEmojiStatusId = j.value("localEmojiStatusId", defaults._localEmojiStatusId);
+	s._localEmojiStatusUntil = j.value("localEmojiStatusUntil", defaults._localEmojiStatusUntil);
 	s._showChannelReactions = j.value("showChannelReactions", defaults._showChannelReactions.current());
 	s._showGroupReactions = j.value("showGroupReactions", defaults._showGroupReactions.current());
 	s._showPrivateChatReactions = j.value("showPrivateChatReactions", defaults._showPrivateChatReactions.current());

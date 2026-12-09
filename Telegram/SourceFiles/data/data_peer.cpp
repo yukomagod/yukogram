@@ -1486,15 +1486,36 @@ void PeerData::setEmojiStatus(const MTPEmojiStatus &status) {
 }
 
 void PeerData::setEmojiStatus(EmojiStatusId emojiStatusId, TimeId until) {
+	_serverEmojiStatusId = emojiStatusId;
+	_serverEmojiStatusUntil = until;
+	refreshEmojiStatus();
+}
+
+void PeerData::refreshEmojiStatus() {
+	auto emojiStatusId = _serverEmojiStatusId;
+	auto until = _serverEmojiStatusUntil;
 	if (isSelf()) {
-		// Local Premium: the server knows nothing about the status
-		// chosen by the user, so the local one wins over its value.
-		const auto &ayu = AyuSettings::getInstance();
-		if (ayu.localPremium() && ayu.localEmojiStatusId()) {
-			emojiStatusId = EmojiStatusId{
-				.documentId = DocumentId(ayu.localEmojiStatusId()),
-			};
-			until = 0;
+		// Local Premium: the server rejects a status without real Premium,
+		// so the one chosen here is kept locally and shown instead of the
+		// server's. Real Premium (the raw flag, not the substituted one)
+		// brings the server's status back: it wins everywhere.
+		auto &ayu = AyuSettings::getInstance();
+		const auto real = (asUser()->flags() & UserDataFlag::Premium);
+		const auto local = ayu.localEmojiStatusId();
+		if (real) {
+			if (local) {
+				ayu.setLocalEmojiStatus(0, 0);
+			}
+		} else if (local && ayu.localPremium()) {
+			const auto localUntil = ayu.localEmojiStatusUntil();
+			if (localUntil && localUntil <= base::unixtime::now()) {
+				ayu.setLocalEmojiStatus(0, 0);
+			} else if (!emojiStatusId.collectible) {
+				emojiStatusId = EmojiStatusId{
+					.documentId = DocumentId(local),
+				};
+				until = localUntil;
+			}
 		}
 	}
 	if (_emojiStatusId != emojiStatusId) {

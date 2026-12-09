@@ -584,6 +584,9 @@ void UserData::setFlags(UserDataFlags which) {
 		}
 	}
 	_flags.set((flags() & Flag::Self) | (which & ~Flag::Self));
+	if ((diff & Flag::Premium) && isSelf()) {
+		refreshEmojiStatus();
+	}
 	if (diff & Flag::Forum) {
 		if (const auto history = this->owner().historyLoaded(this)) {
 			if (diff & Flag::Forum) {

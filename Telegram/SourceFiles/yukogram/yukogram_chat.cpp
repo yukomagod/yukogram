@@ -6,6 +6,8 @@
 #include "yukogram/yukogram_chat.h"
 
 #include "data/data_peer.h"
+#include "data/data_session.h"
+#include "main/main_session.h"
 #include "lang/lang_keys.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
@@ -17,6 +19,7 @@
 #include "window/window_session_controller.h"
 #include "ui/widgets/popup_menu.h"
 #include "yukogram/yukogram_boxes.h"
+#include "yukogram/yukogram_guard.h"
 #include "yukogram/yukogram_brain.h"
 #include "yukogram/yukogram_tools.h"
 #include "yukogram/yukogram_window.h"
@@ -225,6 +228,16 @@ void AddChatAction(
 				QString::fromUtf8("Проверка файлов в чате"),
 				[=] { ShowFilesBox(controller, BrainChatId(id)); },
 				&st::menuIconReport);
+			if (peerIsUser(id) || peerIsChannel(id)) {
+				menu->addAction(
+					QString::fromUtf8("Доверие к собеседнику"),
+					[=] {
+						ShowTrustBox(
+							controller,
+							controller->session().data().peer(id));
+					},
+					&st::menuIconProfile);
+			}
 			menu->addAction(
 				QString::fromUtf8("Обещания и напоминания"),
 				[=] { ShowPromisesBox(controller); },

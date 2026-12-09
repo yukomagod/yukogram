@@ -277,6 +277,10 @@ set(yukogram_files
         yukogram/yukogram_events.cpp
         yukogram/yukogram_events.h
         yukogram/yukogram_settings.cpp
+        yukogram/yukogram_claude.cpp
+        yukogram/yukogram_claude.h
+        yukogram/yukogram_guard.cpp
+        yukogram/yukogram_guard.h
         yukogram/yukogram_more.cpp
         yukogram/yukogram_more.h
         yukogram/yukogram_tools.cpp

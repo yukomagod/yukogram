@@ -20,6 +20,8 @@
 #include "window/window_session_controller.h"
 #include "yukogram/yukogram_box.h"
 #include "yukogram/yukogram_boxes.h"
+#include "yukogram/yukogram_claude.h"
+#include "yukogram/yukogram_guard.h"
 #include "yukogram/yukogram_more.h"
 #include "yukogram/yukogram_tools.h"
 #include "yukogram/yukogram_brain.h"
@@ -153,6 +155,46 @@ void BuildStatus(SectionBuilder &builder) {
 				st::settingsButtonNoIcon
 			)->setClickedCallback([=] {
 				Yukogram::ShowAiBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Claude и лимиты")),
+				rpl::single(QString::fromUtf8("тариф, 5 часов, неделя")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowClaudeBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Проверить файл с компьютера")),
+				rpl::single(QString::fromUtf8("выбрать файл")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::CheckFileFromDisk(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Недавние загрузки")),
+				rpl::single(QString::fromUtf8("проверить файл из папки")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowDownloadsBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Анализатор файлов")),
+				rpl::single(QString::fromUtf8("чему научился, базы")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowAnalyzerBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Проверить ссылку")),
+				rpl::single(QString::fromUtf8("адрес и подмена текста")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowLinkCheckBox(controller);
 			});
 			AddButtonWithLabel(
 				container,

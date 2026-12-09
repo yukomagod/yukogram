@@ -52,6 +52,11 @@ EmojiStatuses::EmojiStatuses(not_null<Session*> owner)
 	refreshDefault();
 	refreshColored();
 
+	AyuSettings::getInstance().localPremiumChanges(
+	) | rpl::on_next([=] {
+		_owner->session().user()->refreshEmojiStatus();
+	}, _lifetime);
+
 	base::timer_each(
 		kRefreshDefaultListEach
 	) | rpl::on_next([=] {
@@ -517,13 +522,13 @@ void EmojiStatuses::set(
 		const auto realPremium = (_owner->session().user()->flags()
 			& UserDataFlag::Premium);
 		if (ayu.localPremium() && !realPremium) {
-			ayu.setLocalEmojiStatusId(id.collectible
-				? id.collectible->documentId
-				: id.documentId);
-			peer->setEmojiStatus(id, 0);
+			ayu.setLocalEmojiStatus(
+				id.collectible ? id.collectible->documentId : id.documentId,
+				until);
+			peer->refreshEmojiStatus();
 			return;
 		}
-		ayu.setLocalEmojiStatusId(0);
+		ayu.setLocalEmojiStatus(0, 0);
 	}
 	auto &requestId = _sentRequests[peer];
 	if (requestId) {
