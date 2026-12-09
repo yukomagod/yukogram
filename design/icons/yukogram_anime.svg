@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFD6EC"/>
+      <stop offset="1" stop-color="#BFE9FF"/>
+    </linearGradient>
+    <linearGradient id="hair" x1="0" y1="40" x2="0" y2="150" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6A4BFF"/>
+      <stop offset="1" stop-color="#3A2A8C"/>
+    </linearGradient>
+    <linearGradient id="eye" x1="0" y1="110" x2="0" y2="160" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3B2A6E"/>
+      <stop offset="1" stop-color="#1A1140"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="248" height="248" rx="56" fill="url(#bg)"/>
+  <!-- back hair -->
+  <path d="M72 128 C56 90 70 46 128 40 C186 46 200 90 184 128 L190 176 C160 186 96 186 66 176 Z" fill="url(#hair)"/>
+  <!-- face -->
+  <ellipse cx="128" cy="124" rx="50" ry="54" fill="#FFF1E6"/>
+  <!-- fringe -->
+  <path d="M74 118 C78 80 104 66 128 66 C158 66 180 84 182 118 C166 96 142 90 118 96 C104 100 88 108 74 118 Z" fill="url(#hair)"/>
+  <path d="M100 74 C112 66 122 70 124 80 C112 78 104 80 100 74 Z" fill="#FFFFFF" fill-opacity=".45"/>
+  <!-- eyes -->
+  <ellipse cx="104" cy="132" rx="11" ry="14" fill="url(#eye)"/>
+  <ellipse cx="152" cy="132" rx="11" ry="14" fill="url(#eye)"/>
+  <circle cx="108" cy="126" r="4.5" fill="#FFFFFF"/>
+  <circle cx="156" cy="126" r="4.5" fill="#FFFFFF"/>
+  <circle cx="101" cy="138" r="2" fill="#FFFFFF"/>
+  <circle cx="149" cy="138" r="2" fill="#FFFFFF"/>
+  <!-- blush and mouth -->
+  <ellipse cx="90" cy="152" rx="9" ry="5" fill="#FF8FB8" fill-opacity=".6"/>
+  <ellipse cx="166" cy="152" rx="9" ry="5" fill="#FF8FB8" fill-opacity=".6"/>
+  <path d="M122 160 Q128 166 134 160" fill="none" stroke="#B5406F" stroke-width="3" stroke-linecap="round"/>
+  <!-- paper plane hair clip -->
+  <g transform="translate(176 84) rotate(-18)">
+    <path d="M0 0 L-34 12 L-10 16 Z" fill="#FFFFFF"/>
+    <path d="M0 0 L-10 16 L-2 30 Z" fill="#7FE7FF"/>
+    <path d="M-10 16 L-8 30 L-2 22 Z" fill="#FF7AC6"/>
+  </g>
+  <!-- sparkles -->
+  <path d="M52 64 C53 72 57 76 65 77 C57 78 53 82 52 90 C51 82 47 78 39 77 C47 76 51 72 52 64 Z" fill="#FFFFFF"/>
+  <path d="M206 200 C207 206 210 209 216 210 C210 211 207 214 206 220 C205 214 202 211 196 210 C202 209 205 206 206 200 Z" fill="#FFFFFF"/>
+</svg>
