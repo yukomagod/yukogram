@@ -21,11 +21,11 @@
 #include "yukogram/yukogram_box.h"
 #include "yukogram/yukogram_boxes.h"
 #include "yukogram/yukogram_claude.h"
+#include "yukogram/yukogram_extra.h"
 #include "yukogram/yukogram_guard.h"
 #include "yukogram/yukogram_more.h"
 #include "yukogram/yukogram_tools.h"
 #include "yukogram/yukogram_brain.h"
-#include "yukogram/yukogram_window.h"
 
 #include <QtCore/QJsonObject>
 
@@ -155,6 +155,46 @@ void BuildStatus(SectionBuilder &builder) {
 				st::settingsButtonNoIcon
 			)->setClickedCallback([=] {
 				Yukogram::ShowAiBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Telegram мозга")),
+				rpl::single(QString::fromUtf8("вход, код, выход")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowTelegramBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Собеседники")),
+				rpl::single(QString::fromUtf8("карточки")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowPeopleBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Источники стиля")),
+				rpl::single(QString::fromUtf8("выгрузка, портрет, убрать")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowStyleToolsBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Проверить ИИ на примере")),
+				rpl::single(QString::fromUtf8("песочница")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowSandboxBox(controller);
+			});
+			AddButtonWithLabel(
+				container,
+				rpl::single(QString::fromUtf8("Данные и прочее")),
+				rpl::single(QString::fromUtf8("копии, голосовые, справка")),
+				st::settingsButtonNoIcon
+			)->setClickedCallback([=] {
+				Yukogram::ShowDataBox(controller);
 			});
 			AddButtonWithLabel(
 				container,
@@ -311,15 +351,6 @@ void BuildBrain(SectionBuilder &builder) {
 	auto ayu = AyuSectionBuilder(builder);
 	const auto controller = builder.controller();
 
-	builder.addSkip();
-	builder.addButton({
-		.id = u"yukogram/open"_q,
-		.title = rpl::single(QString::fromUtf8("Открыть Yukogram")),
-		.icon = { &st::menuIconFave },
-		.onClick = [=] {
-			Yukogram::ShowBrainWindow(controller);
-		},
-	});
 	builder.addSkip();
 	BuildStatus(builder);
 	builder.addSubsectionTitle(

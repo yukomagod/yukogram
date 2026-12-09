@@ -213,6 +213,9 @@ Suggestion Brain::ParseSuggestion(const QByteArray &body) {
 	}
 	result.needsYou = suggest.value(QStringLiteral("needs_you")).toBool();
 	result.reason = suggest.value(QStringLiteral("reason")).toString();
+	if (suggest.value(QStringLiteral("prompt")).toBool()) {
+		result.promptId = suggest.value(QStringLiteral("id")).toString();
+	}
 	if (result.variants.empty()) {
 		result.error = QStringLiteral(
 			"Мозг не предложил ни одного варианта ответа.");
@@ -370,7 +373,9 @@ void Brain::call(
 		const QJsonObject &body,
 		bool retryOnForbidden,
 		std::function<void(int status, QString problem, QByteArray data)> done,
-		int timeoutSeconds) {
+		int timeoutSeconds,
+		std::shared_ptr<QByteArray> raw,
+		QString rawName) {
 	withToken(settings, false, [=](QString token, QString tokenError) {
 		if (!tokenError.isEmpty()) {
 			done(0, tokenError, QByteArray());
@@ -382,7 +387,15 @@ void Brain::call(
 			timeoutSeconds ? timeoutSeconds * 1000 : kPageTimeout,
 			token);
 		QNetworkReply *reply = nullptr;
-		if (post) {
+		if (post && raw) {
+			request.setHeader(
+				QNetworkRequest::ContentTypeHeader,
+				QStringLiteral("application/octet-stream"));
+			request.setRawHeader(
+				"X-Filename",
+				QUrl::toPercentEncoding(rawName));
+			reply = _network->post(request, *raw);
+		} else if (post) {
 			request.setHeader(
 				QNetworkRequest::ContentTypeHeader,
 				QStringLiteral("application/json"));
@@ -402,7 +415,16 @@ void Brain::call(
 				// The page token is new with every start of the brain.
 				if (retryOnForbidden && settings.token.isEmpty()) {
 					_pageToken = QString();
-					call(settings, post, path, body, false, done, timeoutSeconds);
+					call(
+						settings,
+						post,
+						path,
+						body,
+						false,
+						done,
+						timeoutSeconds,
+						raw,
+						rawName);
 				} else {
 					done(0, QStringLiteral(
 						"Нет доступа: неверный токен. "
@@ -465,6 +487,55 @@ void Brain::get(
 			return;
 		}
 		done(ParseApi(data));
+	}, seconds);
+}
+
+void Brain::upload(
+		const QString &path,
+		const QString &filename,
+		std::shared_ptr<QByteArray> bytes,
+		std::function<void(ApiResult)> done,
+		int seconds) {
+	const auto settings = _settings;
+	const auto problem = LoopbackError(settings.address);
+	if (!problem.isEmpty()) {
+		auto result = ApiResult();
+		result.error = problem;
+		done(std::move(result));
+		return;
+	}
+	call(settings, true, path, QJsonObject(), true, [=](int, QString failed, QByteArray data) {
+		if (!failed.isEmpty()) {
+			auto result = ApiResult();
+			result.error = failed;
+			done(std::move(result));
+			return;
+		}
+		done(ParseApi(data));
+	}, seconds, std::move(bytes), filename);
+}
+
+void Brain::download(
+		const QString &path,
+		std::function<void(bool ok, QString error, QByteArray data)> done,
+		int seconds) {
+	const auto settings = _settings;
+	const auto problem = LoopbackError(settings.address);
+	if (!problem.isEmpty()) {
+		done(false, problem, QByteArray());
+		return;
+	}
+	call(settings, false, path, QJsonObject(), true, [=](int status, QString failed, QByteArray data) {
+		if (!failed.isEmpty()) {
+			done(false, failed, QByteArray());
+		} else if (status != 200) {
+			const auto parsed = ParseApi(data);
+			done(false, parsed.error.isEmpty()
+				? QStringLiteral("Мозг не отдал файл.")
+				: parsed.error, QByteArray());
+		} else {
+			done(true, QString(), data);
+		}
 	}, seconds);
 }
 

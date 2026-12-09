@@ -103,6 +103,23 @@ void FillCardBox(
 	});
 	box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
 	box->addLeftButton(
+		rpl::single(QString::fromUtf8("Вернуть прежнюю")),
+		[=] {
+			Brain::Instance().post(
+				path(QStringLiteral("/card/undo")),
+				QJsonObject(),
+				crl::guard(box, [=](ApiResult result) {
+					if (!result.ok) {
+						controller->showToast(result.error);
+						return;
+					}
+					field->setText(result.object.value(
+						QStringLiteral("card")).toString());
+					controller->showToast(QString::fromUtf8(
+						"Вернул прежнюю карточку. Сохраните, если нравится."));
+				}));
+		});
+	box->addLeftButton(
 		rpl::single(QString::fromUtf8("Написать заново (ИИ)")),
 		[=] {
 			controller->showToast(QString::fromUtf8(
@@ -236,6 +253,17 @@ void ShowCardBox(
 	if (chatId.isEmpty() || !peerIsUser(peerId)) {
 		return;
 	}
+	ShowPersonBox(controller, chatId, title);
+}
+
+void ShowPersonBox(
+		not_null<Window::SessionController*> controller,
+		const QString &key,
+		const QString &title) {
+	if (key.isEmpty()) {
+		return;
+	}
+	const auto chatId = key;
 	Brain::Instance().get(
 		Brain::ApiPath(QStringLiteral("/api/people/"), chatId),
 		crl::guard(controller, [=](ApiResult result) {

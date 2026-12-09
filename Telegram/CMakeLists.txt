@@ -275,6 +275,8 @@ set(yukogram_files
         yukogram/yukogram_compose.cpp
         yukogram/yukogram_compose.h
         yukogram/yukogram_events.cpp
+        yukogram/yukogram_extra.cpp
+        yukogram/yukogram_extra.h
         yukogram/yukogram_events.h
         yukogram/yukogram_settings.cpp
         yukogram/yukogram_claude.cpp
@@ -286,8 +288,6 @@ set(yukogram_files
         yukogram/yukogram_tools.cpp
         yukogram/yukogram_tools.h
         yukogram/yukogram_settings.h
-        yukogram/yukogram_window.cpp
-        yukogram/yukogram_window.h
 )
 
 target_precompile_headers(Telegram PRIVATE $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:${src_loc}/stdafx.h>)

@@ -22,7 +22,6 @@
 #include "yukogram/yukogram_guard.h"
 #include "yukogram/yukogram_brain.h"
 #include "yukogram/yukogram_tools.h"
-#include "yukogram/yukogram_window.h"
 
 namespace Yukogram {
 namespace {
@@ -242,10 +241,6 @@ void AddChatAction(
 				QString::fromUtf8("Обещания и напоминания"),
 				[=] { ShowPromisesBox(controller); },
 				&st::menuIconPin);
-			menu->addAction(
-				QString::fromUtf8("Открыть Yukogram"),
-				[=] { ShowBrainWindow(controller); },
-				&st::menuIconFave);
 		},
 	});
 }

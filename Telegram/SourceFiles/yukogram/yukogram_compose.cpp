@@ -15,9 +15,9 @@
 #include "window/window_session_controller.h"
 #include "yukogram/yukogram_brain.h"
 #include "yukogram/yukogram_chat.h"
+#include "yukogram/yukogram_extra.h"
 #include "yukogram/yukogram_events.h"
 #include "yukogram/yukogram_settings.h"
-#include "yukogram/yukogram_window.h"
 #include "styles/style_chat_helpers.h"
 
 namespace Yukogram {
@@ -143,6 +143,7 @@ ComposeSuggest::ComposeSuggest(
 		}
 	}, _button->lifetime());
 	StartEvents();
+	CheckStart(controller);
 	ReadyChanges(
 	) | rpl::on_next([=](QString) {
 		updateReady();
@@ -229,14 +230,14 @@ void ComposeSuggest::showSuggestion(
 				? QString()
 				: QString::fromUtf8(": ") + result.reason))
 		: QString();
-	showVariants(peerId, summary, result.variants);
+	showVariants(peerId, summary, result.variants, result.promptId);
 }
 
 void ComposeSuggest::showVariants(
 		PeerId peerId,
 		const QString &summary,
-		std::vector<QStringList> variants) {
-	Q_UNUSED(peerId);
+		std::vector<QStringList> variants,
+		const QString &promptId) {
 	_menu = base::make_unique_q<Ui::PopupMenu>(_button.get());
 	if (!summary.isEmpty()) {
 		_menu->addAction(MenuText(QString(QChar(0x26A0)) + QLatin1Char(' ') + summary), [] {});
@@ -255,9 +256,18 @@ void ComposeSuggest::showVariants(
 	_menu->addAction(
 		QString::fromUtf8("Режим и тон этого чата…"),
 		crl::guard(this, [=] { openChat(); }));
+	if (!promptId.isEmpty()) {
+		_menu->addAction(
+			QString::fromUtf8("Почему так ответил"),
+			crl::guard(this, [=] { ShowPromptBox(_controller, promptId); }));
+	}
 	_menu->addAction(
-		QString::fromUtf8("Открыть Yukogram"),
-		crl::guard(this, [=] { ShowBrainWindow(_controller); }));
+		QString::fromUtf8("Ответ не нужен"),
+		crl::guard(this, [=] {
+			DismissChat(_controller, BrainChatId(peerId));
+			Brain::Instance().clearReady(BrainChatId(peerId));
+			updateReady();
+		}));
 	_menu->addAction(
 		QString::fromUtf8("Настроить Yukogram…"),
 		crl::guard(this, [=] { openSettings(); }));

@@ -13,6 +13,7 @@
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -43,6 +44,8 @@ struct Suggestion {
 	std::vector<QStringList> variants;
 	bool needsYou = false;
 	QString reason;
+	// The id of the request the brain keeps ("what did the AI see").
+	QString promptId;
 };
 
 struct CheckResult {
@@ -112,6 +115,19 @@ public:
 		const QJsonObject &body,
 		std::function<void(ApiResult)> done,
 		int seconds = 10);
+	// A file to the brain (an export of a chat to learn from): the bytes go
+	// as the body, the name in X-Filename.
+	void upload(
+		const QString &path,
+		const QString &filename,
+		std::shared_ptr<QByteArray> bytes,
+		std::function<void(ApiResult)> done,
+		int seconds = 900);
+	// A file from the brain (the backup): the answer is not JSON.
+	void download(
+		const QString &path,
+		std::function<void(bool ok, QString error, QByteArray data)> done,
+		int seconds = 900);
 	[[nodiscard]] static QString ApiPath(
 		const QString &prefix,
 		const QString &id,
@@ -166,7 +182,9 @@ private:
 		const QJsonObject &body,
 		bool retryOnForbidden,
 		std::function<void(int status, QString problem, QByteArray data)> done,
-		int timeoutSeconds = 0);
+		int timeoutSeconds = 0,
+		std::shared_ptr<QByteArray> raw = nullptr,
+		QString rawName = QString());
 	void startStream();
 	void scheduleStream();
 	void handleEvent(const QJsonObject &event);

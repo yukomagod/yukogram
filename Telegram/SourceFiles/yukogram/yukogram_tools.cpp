@@ -327,6 +327,19 @@ struct Row {
 		toggle("Авто-ответы", "auto_mark_read", "Отмечать прочитанным"),
 		toggle("Авто-ответы", "auto_ask_if_unsure", "Звать меня, если не уверен"),
 		toggle("Авто-ответы", "groups_only_mentions", "В группах отвечать только на упоминания"),
+		number("Авто-ответы", "wait_typing", "Сколько секунд ждать, пока допишут", 0, 120),
+		number("Авто-ответы", "auto_delay_min", "Пауза перед ответом, от (сек)", 0, 3600),
+		number("Авто-ответы", "auto_delay_max", "Пауза перед ответом, до (сек)", 0, 3600),
+		number("Авто-ответы", "typing_speed", "Скорость «печати» (символов в сек)", 1, 60),
+		number("Авто-ответы", "typing_max", "Дольше сколько секунд не «печатать»", 1, 120),
+		number("Авто-ответы", "typing_gap", "Пауза между сообщениями серии (сек)", 0, 60),
+		toggle("Отправка из подсказок", "send_typing", "Показывать «печатает…» при отправке"),
+		number("Отправка из подсказок", "send_delay_min", "Пауза перед отправкой, от (сек)", 0, 3600),
+		number("Отправка из подсказок", "send_delay_max", "Пауза перед отправкой, до (сек)", 0, 3600),
+		toggle("Уведомления", "notify", "Уведомления от Yukogram"),
+		toggle("Уведомления", "sound", "Со звуком"),
+		toggle("Уведомления", "notify_deleted", "Сообщать об удалённых сообщениях"),
+		toggle("Уведомления", "quiet_on", "Тихие часы"),
 		number("Авто-ответы", "auto_max_per_hour", "Не больше авто-ответов в час", 1, 100),
 		number("Авто-ответы", "auto_pause_on_manual", "Минут молчать после моего сообщения", 0, 240),
 		toggle("Защита", "protect_links", "Проверять ссылки в сообщениях"),
@@ -337,10 +350,12 @@ struct Row {
 		toggle("Защита", "filecheck_auto", "Проверять присланные файлы"),
 		toggle("Защита", "filecheck_notify", "Предупреждать об опасных файлах"),
 		toggle("Защита", "filecheck_defender", "Проверять ещё и Защитником Windows"),
+		number("Защита", "filecheck_max_mb", "Проверять файлы до (МБ)", 1, 200),
 		toggle("Прочее", "promises_on", "Замечать обещания и напоминать"),
 		toggle("Прочее", "digest_on", "Итоги дня уведомлением"),
 		toggle("Прочее", "auto_learn", "Раз в сутки докачивать новые сообщения для стиля"),
 		toggle("Прочее", "archive_on", "Сохранять удалённые и изменённые сообщения"),
+		toggle("Прочее", "archive_photos", "Сохранять и фото из личек"),
 		number("Прочее", "archive_days", "Сколько дней хранить сообщения", 1, 3650),
 		toggle("Прочее", "journal_texts", "Хранить тексты в журнале"),
 		number("Прочее", "journal_days", "Сколько дней хранить журнал", 1, 365),
@@ -751,6 +766,37 @@ void FillArchiveBox(
 	) | rpl::on_next(search, field->lifetime());
 	box->addButton(rpl::single(QString::fromUtf8("Найти")), search);
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+	box->addLeftButton(
+		rpl::single(chatId.isEmpty()
+			? QString::fromUtf8("Очистить всю копию")
+			: QString::fromUtf8("Очистить копию чата")),
+		[=] {
+			controller->show(Ui::MakeConfirmBox({
+				.text = chatId.isEmpty()
+					? QString::fromUtf8("Стереть всю сохранённую копию "
+						"сообщений? Это нельзя отменить.")
+					: QString::fromUtf8("Стереть сохранённую копию этого "
+						"чата? Это нельзя отменить."),
+				.confirmed = [=](Fn<void()> &&close) {
+					auto body = QJsonObject();
+					body.insert(QStringLiteral("chat"), chatId);
+					Brain::Instance().post(
+						chatId.isEmpty()
+							? QStringLiteral("/api/archive/clear")
+							: QStringLiteral("/api/archive/clear_chat"),
+						body,
+						crl::guard(controller, [=](ApiResult result) {
+							controller->showToast(result.ok
+								? QString::fromUtf8("Копия очищена.")
+								: result.error);
+						}),
+						kLongRequest);
+					close();
+					box->closeBox();
+				},
+				.confirmText = QString::fromUtf8("Стереть"),
+			}));
+		});
 }
 
 // ---------------------------------------------------------------- tones
@@ -854,6 +900,27 @@ void FillTonesBox(
 				FillToneEditBox,
 				controller,
 				QJsonObject()));
+		});
+	box->addLeftButton(
+		rpl::single(QString::fromUtf8("Вернуть стандартные")),
+		[=] {
+			controller->show(Ui::MakeConfirmBox({
+				.text = QString::fromUtf8("Вернуть стандартные тоны? Свои "
+					"тоны и правки пропадут."),
+				.confirmed = [=](Fn<void()> &&close) {
+					Brain::Instance().post(
+						QStringLiteral("/api/tones/reset"),
+						QJsonObject(),
+						crl::guard(controller, [=](ApiResult result) {
+							controller->showToast(result.ok
+								? QString::fromUtf8("Тоны возвращены.")
+								: result.error);
+						}));
+					close();
+					box->closeBox();
+				},
+				.confirmText = QString::fromUtf8("Вернуть"),
+			}));
 		});
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 }

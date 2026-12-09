@@ -31,6 +31,13 @@ void ShowCardBox(
 	PeerId peerId,
 	const QString &title);
 
+// The same by the key the brain knows the person by (a chat id, or "src:..."
+// for a person known only from a loaded export).
+void ShowPersonBox(
+	not_null<Window::SessionController*> controller,
+	const QString &key,
+	const QString &title);
+
 // The promises and reminders the brain keeps: done, later, remove.
 void ShowPromisesBox(not_null<Window::SessionController*> controller);
 

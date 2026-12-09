@@ -72,7 +72,7 @@ private:
 	void request(bool fresh);
 	void showSuggestion(PeerId peerId, const Suggestion &result);
 	void updateReady();
-	void showVariants(PeerId peerId, const QString &summary, std::vector<QStringList> variants);
+	void showVariants(PeerId peerId, const QString &summary, std::vector<QStringList> variants, const QString &promptId = QString());
 	void insert(const QString &text);
 	void openChat();
 	void openSettings();
