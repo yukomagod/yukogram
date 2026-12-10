@@ -264,6 +264,8 @@ endif()
 set(yukogram_files
         yukogram/yukogram_autostart.cpp
         yukogram/yukogram_autostart.h
+        yukogram/yukogram_bar.cpp
+        yukogram/yukogram_bar.h
         yukogram/yukogram_box.cpp
         yukogram/yukogram_box.h
         yukogram/yukogram_brain.cpp

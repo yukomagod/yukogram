@@ -67,6 +67,16 @@ struct TonesResult {
 };
 
 // An answer of the brain to a request that has no fixed shape: its JSON.
+// An auto-answer the brain is going to send after a pause.
+struct PendingJob {
+	QString id;
+	QStringList messages;
+	QString why;
+	// Seconds since the epoch, as the brain counts them.
+	double sendAt = 0.;
+	bool manual = false;
+};
+
 struct ApiResult {
 	bool ok = false;
 	QString error;
@@ -151,6 +161,16 @@ public:
 	[[nodiscard]] std::optional<Suggestion> ready(const QString &chatId) const;
 	void clearReady(const QString &chatId);
 
+	// The answer of a chat that waits for its time to be sent.
+	[[nodiscard]] std::optional<PendingJob> pendingJob(
+		const QString &chatId) const;
+	void clearPending(const QString &chatId);
+	// action: "cancel" or "now".
+	void jobAction(
+		const QString &jobId,
+		const QString &action,
+		std::function<void(ApiResult)> done);
+
 	// For the tests of the module.
 	[[nodiscard]] static std::vector<QJsonObject> ParseEvents(
 		QByteArray &buffer,
@@ -201,6 +221,7 @@ private:
 	std::function<void()> _observer;
 	std::vector<std::function<void(QJsonObject)>> _handlers;
 	std::map<QString, Suggestion> _ready;
+	std::map<QString, PendingJob> _jobs;
 	QNetworkReply *_stream = nullptr;
 	QByteArray _streamBuffer;
 	int _streamRetry = 2000;

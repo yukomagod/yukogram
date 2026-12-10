@@ -13,6 +13,7 @@
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/popup_menu.h"
 #include "window/window_session_controller.h"
+#include "yukogram/yukogram_bar.h"
 #include "yukogram/yukogram_brain.h"
 #include "yukogram/yukogram_chat.h"
 #include "yukogram/yukogram_extra.h"
@@ -142,6 +143,15 @@ ComposeSuggest::ComposeSuggest(
 			request(false);
 		}
 	}, _button->lifetime());
+	auto bar = base::make_unique_q<AnswerBar>(
+		parent,
+		controller,
+		field,
+		_peer,
+		crl::guard(this, [=](QString text) { insert(text); }),
+		crl::guard(this, [=] { request(false); }));
+	_bar = bar.get();
+	_barOwner = std::move(bar);
 	StartEvents();
 	CheckStart(controller);
 	ReadyChanges(
@@ -150,20 +160,27 @@ ComposeSuggest::ComposeSuggest(
 	}, _button->lifetime());
 }
 
+ComposeSuggest::~ComposeSuggest() = default;
+
 void ComposeSuggest::updateReady() {
 	const auto peer = _peer();
 	const auto chatId = peer ? BrainChatId(peer->id) : QString();
 	_button->setReady(!chatId.isEmpty()
 		&& Brain::Instance().ready(chatId).has_value());
+	if (_bar) {
+		_bar->refresh(!_button->isHidden());
+	}
 }
 
 bool ComposeSuggest::setShown(bool shown) {
 	updateReady();
 	const auto enabled = shown && Brain::Instance().settings().enabled;
 	if (_button->isHidden() == !enabled) {
+		_bar->refresh(enabled);
 		return false;
 	}
 	_button->setVisible(enabled);
+	_bar->refresh(enabled);
 	return true;
 }
 

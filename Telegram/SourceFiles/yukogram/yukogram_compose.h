@@ -25,6 +25,8 @@ class SessionController;
 
 namespace Yukogram {
 
+class AnswerBar;
+
 // The star button by the message field.
 class SuggestButton final : public Ui::RippleButton {
 public:
@@ -60,6 +62,7 @@ public:
 		not_null<Window::SessionController*> controller,
 		not_null<Ui::InputField*> field,
 		Fn<PeerData*()> peer);
+	~ComposeSuggest();
 
 	// Returns true when the button appeared or disappeared: the row of the
 	// buttons by the field has to be laid out again then.
@@ -82,6 +85,8 @@ private:
 	const Fn<PeerData*()> _peer;
 	const base::unique_qptr<SuggestButton> _button;
 	base::unique_qptr<Ui::PopupMenu> _menu;
+	base::unique_qptr<Ui::RpWidget> _barOwner;
+	AnswerBar *_bar = nullptr;
 	bool _busy = false;
 
 };

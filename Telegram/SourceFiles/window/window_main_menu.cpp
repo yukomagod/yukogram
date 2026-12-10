@@ -83,6 +83,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 #include "yukogram/yukogram_settings.h"
+#include "menu/menu_mark_as_read.h"
 #include "ayu/utils/telegram_helpers.h"
 #include "boxes/abstract_box.h"
 #include "styles/style_ayu_icons.h"
@@ -845,6 +846,15 @@ void MainMenu::setupMenu() {
 		{ &st::menuIconFave }
 	)->setClickedCallback([=] {
 		controller->showSettings(Settings::YukogramId());
+	});
+	addAction(
+		rpl::single(QString::fromUtf8("Прочитать все чаты")),
+		{ &st::menuIconMarkRead }
+	)->setClickedCallback([=] {
+		MarkAsReadMenu::MarkAsReadChatList(
+			controller->session().data().chatsList());
+		MarkAsReadMenu::MarkAsReadChatList(
+			controller->session().data().folder(Data::Folder::kId)->chatsList());
 	});
 	addAction(
 		tr::lng_menu_settings(),

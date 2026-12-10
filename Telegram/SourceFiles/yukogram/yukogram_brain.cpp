@@ -749,6 +749,27 @@ void Brain::clearReady(const QString &chatId) {
 	_ready.erase(chatId);
 }
 
+std::optional<PendingJob> Brain::pendingJob(const QString &chatId) const {
+	const auto i = _jobs.find(chatId);
+	return (i != end(_jobs))
+		? std::make_optional(i->second)
+		: std::nullopt;
+}
+
+void Brain::clearPending(const QString &chatId) {
+	_jobs.erase(chatId);
+}
+
+void Brain::jobAction(
+		const QString &jobId,
+		const QString &action,
+		std::function<void(ApiResult)> done) {
+	post(
+		ApiPath(QStringLiteral("/api/jobs/"), jobId, QStringLiteral("/") + action),
+		QJsonObject(),
+		std::move(done));
+}
+
 void Brain::scheduleStream() {
 	if (_streamScheduled) {
 		return;
@@ -825,6 +846,30 @@ void Brain::handleEvent(const QJsonObject &event) {
 		} else {
 			_ready.erase(chatId);
 		}
+		const auto job = event.value(QStringLiteral("live")).toObject()
+			.value(QStringLiteral("job")).toObject();
+		if (job.value(QStringLiteral("status")).toString()
+			== QStringLiteral("waiting")) {
+			auto info = PendingJob();
+			info.id = job.value(QStringLiteral("id")).toString();
+			for (const auto &line : job.value(QStringLiteral("messages")).toArray()) {
+				info.messages.push_back(line.toString());
+			}
+			info.why = job.value(QStringLiteral("why")).toString();
+			info.sendAt = job.value(QStringLiteral("send_at")).toDouble();
+			info.manual = job.value(QStringLiteral("manual")).toBool();
+			if (!info.id.isEmpty()) {
+				_jobs[chatId] = std::move(info);
+			} else {
+				_jobs.erase(chatId);
+			}
+		} else {
+			_jobs.erase(chatId);
+		}
+	} else if (event.value(QStringLiteral("type")).toString()
+		== QStringLiteral("job_done")) {
+		_jobs.erase(event.value(QStringLiteral("chat_id"))
+			.toVariant().toString());
 	}
 	// By index: a handler may subscribe another one.
 	for (auto i = size_t(0); i != _handlers.size(); ++i) {

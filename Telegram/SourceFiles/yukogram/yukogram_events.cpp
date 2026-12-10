@@ -58,7 +58,7 @@ void Handle(const QJsonObject &event) {
 	const auto type = event.value(QStringLiteral("type")).toString();
 	const auto chatId = event.value(QStringLiteral("chat_id"))
 		.toVariant().toString();
-	if (type == QStringLiteral("live")) {
+	if (type == QStringLiteral("live") || type == QStringLiteral("job_done")) {
 		ReadyStream().fire_copy(chatId);
 	} else if (type == QStringLiteral("notify")) {
 		const auto level = event.value(QStringLiteral("level")).toString();
