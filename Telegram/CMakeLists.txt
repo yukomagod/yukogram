@@ -280,6 +280,8 @@ set(yukogram_files
         yukogram/yukogram_extra.cpp
         yukogram/yukogram_extra.h
         yukogram/yukogram_events.h
+        yukogram/yukogram_his.cpp
+        yukogram/yukogram_his.h
         yukogram/yukogram_settings.cpp
         yukogram/yukogram_claude.cpp
         yukogram/yukogram_claude.h

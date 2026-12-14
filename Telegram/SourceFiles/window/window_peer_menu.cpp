@@ -144,6 +144,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_ayu_icons.h"
 #include "ayu/ui/context_menu/context_menu.h"
 #include "yukogram/yukogram_chat.h"
+#include "yukogram/yukogram_his.h"
 #include "ayu/features/forward/ayu_forward.h"
 
 
@@ -1932,6 +1933,7 @@ void Filler::fillHistoryActions() {
 	addToggleMuteSubmenu(true);
 	AyuUi::AddAyuGramActions(_peer, _thread, _controller, _addAction);
 	Yukogram::AddChatAction(_peer, _controller, _addAction);
+	Yukogram::AddHisMessagesAction(_peer, _controller, _addAction);
 	addCreateTopic();
 	addInfo();
 	AyuUi::AddJumpToBeginningAction(_peer, _thread, _controller, _addAction);
@@ -1974,6 +1976,7 @@ void Filler::fillProfileActions() {
 	addToggleTopicClosed();
 	AyuUi::AddOpenChannelAction(_peer, _controller, _addAction);
 	AyuUi::AddShadowBanAction(_peer, _addAction);
+	Yukogram::AddHisMessagesAction(_peer, _controller, _addAction);
 	addViewDiscussion();
 	addDirectMessages();
 	addExportChat();
@@ -1990,6 +1993,7 @@ void Filler::fillProfileActions() {
 void Filler::fillRepliesActions() {
 	AyuUi::AddAyuGramActions(_peer, _thread, _controller, _addAction);
 	Yukogram::AddChatAction(_peer, _controller, _addAction);
+	Yukogram::AddHisMessagesAction(_peer, _controller, _addAction);
 	if (_topic) {
 		addInfo();
 		AyuUi::AddJumpToBeginningAction(_peer, _thread, _controller, _addAction);

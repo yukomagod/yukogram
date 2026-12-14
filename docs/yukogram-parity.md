@@ -36,3 +36,9 @@ chat-menu, chat-search, close-chat, new-chat, new-close, new-create, new-menu, o
 ## Не переносил (относится только к окну мозга)
 
 jfilter, unfilter (фильтры журнала в окне), app-quit, night, scale-toggle, set-accent, set-theme, set-ui, set-wall, make-shortcuts, demo-msg, open-browser, dev-kick (окно), head-act (оформление окна).
+
+## Новое в клиенте (в app.js этого не было)
+
+| Функция | Где |
+|---|---|
+| «Его сообщения»: общие группы человека, его сообщения в них, публичные группы по ссылке, отправка в мозг | профиль человека (кнопка рядом с «Общие группы», пункт меню «⋮»), меню чата; `yukogram_his.*`; без участия мозга, кроме «Отправить в мозг» (`POST /api/style/upload`) |

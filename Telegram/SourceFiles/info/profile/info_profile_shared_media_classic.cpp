@@ -37,6 +37,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 
+#include "yukogram/yukogram_his.h"
+
 
 namespace Info::Profile {
 namespace {
@@ -367,6 +369,17 @@ object_ptr<Ui::SlideWrap<Ui::RpWidget>> SetupSharedMediaClassic(
 		addSimilarPeersButton(channel, st::infoIconMediaChannel);
 	} else if (const auto user = peer->asUser()) {
 		addCommonGroupsButton(user, st::infoIconMediaGroup);
+		if (!user->isSelf()) {
+			auto his = Yukogram::AddHisMessagesButton(
+				content,
+				controller->parentController(),
+				user,
+				tracker);
+			object_ptr<FloatingIcon>(
+				his,
+				st::infoIconMediaGroup,
+				st::infoSharedMediaButtonIconPosition);
+		}
 	}
 
 	auto result = object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
