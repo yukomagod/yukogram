@@ -22,6 +22,7 @@
 #include "ui/layers/generic_box.h"
 #include "ui/vertical_list.h"
 #include "ui/widgets/buttons.h"
+#include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/slide_wrap.h"
@@ -47,7 +48,7 @@ namespace {
 
 constexpr auto kPage = 50;
 constexpr auto kCommonPage = 100;
-constexpr auto kEverythingCap = 2000; // Messages of one group at most.
+constexpr auto kAllCap = 20000; // "All" still has a roof.
 constexpr auto kPauseMs = 1000; // Between two requests: spare the account.
 constexpr auto kShownCap = 1000;
 
@@ -84,6 +85,8 @@ struct State {
 	const not_null<Window::SessionController*> controller;
 	const not_null<UserData*> user;
 	std::vector<Group> groups;
+	// How many messages of one group to load by themselves, 0: all.
+	int limit = 500;
 	bool groupsLoading = false;
 	bool running = false;
 	rpl::event_stream<> changed;
@@ -341,10 +344,11 @@ void LoadPage(
 	return group.items.empty() && !group.allLoaded && !group.loading;
 }
 
-[[nodiscard]] bool NeedMore(const Group &group) {
+[[nodiscard]] bool NeedMore(const State &state, const Group &group) {
+	const auto cap = state.limit ? state.limit : kAllCap;
 	return !group.allLoaded
 		&& !group.loading
-		&& int(group.items.size()) < kEverythingCap;
+		&& int(group.items.size()) < cap;
 }
 
 // Goes through the groups one by one with a pause between the requests.
@@ -370,7 +374,7 @@ void LoadAll(StatePtr state, bool everything, Fn<void(bool completed)> done) {
 			return;
 		}
 		const auto &group = state->groups[index];
-		const auto need = everything ? NeedMore(group) : NeedFirst(group);
+		const auto need = everything ? NeedMore(*state, group) : NeedFirst(group);
 		if (!need) {
 			(*step)(index + 1);
 			return;
@@ -385,7 +389,7 @@ void LoadAll(StatePtr state, bool everything, Fn<void(bool completed)> done) {
 			const auto again = ok
 				&& everything
 				&& (index < int(state->groups.size()))
-				&& NeedMore(state->groups[index]);
+				&& NeedMore(*state, state->groups[index]);
 			QTimer::singleShot(kPauseMs, crl::guard(controller, [=] {
 				(*step)(again ? index : index + 1);
 			}));
@@ -510,7 +514,10 @@ void FillMessagesBox(
 			more);
 		box->scrolls(
 		) | rpl::on_next([=] {
-			if (box->scrollTop() + box->height() + 120 >= list->height()) {
+			const auto group = FindGroup(*state, groupId);
+			if (group
+				&& NeedMore(*state, *group)
+				&& box->scrollTop() + box->height() + 120 >= list->height()) {
 				more();
 			}
 		}, box->lifetime());
@@ -700,6 +707,38 @@ void SendToBrain(StatePtr state) {
 	}));
 }
 
+[[nodiscard]] QString LimitText(int limit) {
+	return limit ? U("%1 на группу").arg(limit) : U("все");
+}
+
+void FillLimitBox(
+		not_null<Ui::GenericBox*> box,
+		StatePtr state,
+		Fn<void()> changed) {
+	box->setTitle(rpl::single(U("Сколько подгружать")));
+	box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		rpl::single(U("Сколько его сообщений загружать из каждой группы за раз («Все группы сразу», «Отправить в мозг», прокрутка). «Загрузить ещё» в группе грузит дальше независимо от этого числа. Больше сообщений: дольше и больше запросов к Telegram.")),
+		st::boxLabel));
+	const auto group = std::make_shared<Ui::RadiobuttonGroup>(state->limit);
+	for (const auto value : { 50, 100, 200, 500, 1000, 2000, 5000, 0 }) {
+		box->addRow(
+			object_ptr<Ui::Radiobutton>(
+				box,
+				group,
+				value,
+				value ? U("%1 на группу").arg(value) : U("Все (до %1)").arg(kAllCap),
+				st::messagePrivacyCheck),
+			st::boxRowPadding);
+	}
+	box->addButton(rpl::single(U("Готово")), [=] {
+		state->limit = group->current();
+		changed();
+		box->closeBox();
+	});
+	box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+}
+
 void FillMainBox(not_null<Ui::GenericBox*> box, StatePtr state) {
 	const auto controller = state->controller;
 	box->setTitle(rpl::single(U("Его сообщения: ") + state->user->name()));
@@ -776,6 +815,15 @@ void FillMainBox(not_null<Ui::GenericBox*> box, StatePtr state) {
 	box->addLeftButton(
 		rpl::single(U("Добавить группу")),
 		[=] { controller->show(Box(FillAddBox, state)); });
+	box->addLeftButton(
+		rpl::single(U("Сколько подгружать")),
+		[=] {
+			controller->show(Box(FillLimitBox, state, [=] {
+				state->changed.fire({});
+				controller->showToast(
+					U("Подгружать: ") + LimitText(state->limit));
+			}));
+		});
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 }
 
