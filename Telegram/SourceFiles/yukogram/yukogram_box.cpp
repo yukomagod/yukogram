@@ -37,7 +37,7 @@ void SettingsBox::prepare() {
 		+ _token->height()
 		+ st::boxPadding.bottom()
 		+ st::contactPadding.bottom();
-	setDimensions(st::boxWidth, newHeight);
+	setDimensions(kBoxWidth, newHeight);
 
 	addLeftButton(
 		rpl::single(QString::fromUtf8("Проверить связь")),

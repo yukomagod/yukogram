@@ -23,8 +23,8 @@ class QNetworkReply;
 namespace Yukogram {
 
 // The width of the windows of Yukogram: the default 320 px is too narrow
-// for the buttons and the texts.
-inline constexpr auto kBoxWidth = 520;
+// for the buttons and the texts (the window of the client cuts it to fit).
+inline constexpr auto kBoxWidth = 720;
 
 // The client talks to the Yukogram "brain" (the Python program from the
 // main branch) over HTTP on this computer, like the brain's own window does:
