@@ -8,6 +8,8 @@
 #include "data/data_document.h"
 #include "data/data_media_types.h"
 #include "data/data_peer.h"
+#include "data/data_session.h"
+#include "main/main_session.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "lang/lang_keys.h"
@@ -222,7 +224,19 @@ void FillLearnBox(
 			continue;
 		}
 		const auto id = chat.value(QStringLiteral("id")).toVariant().toString();
-		const auto title = chat.value(QStringLiteral("title")).toString();
+		// The brain calls the name of a chat "name"; ask the client when the
+		// brain has none.
+		auto title = chat.value(QStringLiteral("name")).toString();
+		if (title.isEmpty()) {
+			title = chat.value(QStringLiteral("title")).toString();
+		}
+		if (title.isEmpty()) {
+			if (const auto peerId = PeerFromBrainChatId(id)) {
+				if (const auto peer = controller->session().data().peerLoaded(peerId)) {
+					title = peer->name();
+				}
+			}
+		}
 		const auto check = layout->add(
 			object_ptr<Ui::Checkbox>(
 				layout,
