@@ -419,7 +419,12 @@ void FillMessagesBox(
 			? FindGroup(*state, groupId)->title
 			: QString())
 		: U("Все группы");
-	box->setTitle(rpl::single(U("Его сообщения: ") + title));
+	box->setWidth(st::boxWideWidth);
+	box->setTitle(rpl::single(U("Его сообщения")));
+	box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		rpl::single(title),
+		st::boxLabel));
 	const auto list = box->addRow(
 		object_ptr<Ui::VerticalLayout>(box),
 		style::margins());
@@ -741,7 +746,12 @@ void FillLimitBox(
 
 void FillMainBox(not_null<Ui::GenericBox*> box, StatePtr state) {
 	const auto controller = state->controller;
-	box->setTitle(rpl::single(U("Его сообщения: ") + state->user->name()));
+	box->setWidth(st::boxWideWidth);
+	box->setTitle(rpl::single(U("Его сообщения")));
+	box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		rpl::single(state->user->name()),
+		st::boxLabel));
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
 		rpl::single(U("Показаны группы, где вы с ним оба состоите. Группы, где он есть, а вас нет, Telegram не показывает: так он устроен. Публичную группу можно добавить по ссылке. Только чтение: ничего не отправляется и не отмечается прочитанным.")),
@@ -750,8 +760,18 @@ void FillMainBox(not_null<Ui::GenericBox*> box, StatePtr state) {
 		object_ptr<Ui::VerticalLayout>(box),
 		style::margins());
 
+	const auto addAction = [=](const QString &text, const QString &value, Fn<void()> callback) {
+		Settings::AddButtonWithLabel(
+			list,
+			rpl::single(text),
+			rpl::single(value),
+			st::settingsButtonNoIcon
+		)->setClickedCallback(std::move(callback));
+	};
 	const auto refresh = [=] {
 		list->clear();
+		Ui::AddSkip(list);
+		Ui::AddSubsectionTitle(list, rpl::single(U("Группы")));
 		if (state->groupsLoading) {
 			list->add(
 				object_ptr<Ui::FlatLabel>(
@@ -759,28 +779,47 @@ void FillMainBox(not_null<Ui::GenericBox*> box, StatePtr state) {
 					rpl::single(U("Загружаю список групп…")),
 					st::boxLabel),
 				st::boxRowPadding);
-			return;
-		}
-		if (state->groups.empty()) {
+		} else if (state->groups.empty()) {
 			list->add(
 				object_ptr<Ui::FlatLabel>(
 					list,
 					rpl::single(U("Общих групп нет.")),
 					st::boxLabel),
 				st::boxRowPadding);
-			return;
 		}
 		for (const auto &group : state->groups) {
 			const auto id = group.peerId;
-			Settings::AddButtonWithLabel(
-				list,
-				rpl::single(group.title),
-				rpl::single(GroupLabel(group)),
-				st::settingsButtonNoIcon
-			)->setClickedCallback([=] {
+			addAction(group.title, GroupLabel(group), [=] {
 				controller->show(Box(FillMessagesBox, state, id));
 			});
 		}
+		Ui::AddSkip(list);
+		Ui::AddSubsectionTitle(list, rpl::single(U("Действия")));
+		addAction(U("Все группы сразу"), QString(), [=] {
+			LoadAll(state, false, crl::guard(controller, [=](bool completed) {
+				if (completed) {
+					controller->show(Box(FillMessagesBox, state, PeerId(0)));
+				}
+			}));
+		});
+		addAction(U("Сколько подгружать"), LimitText(state->limit), [=] {
+			controller->show(Box(FillLimitBox, state, [=] {
+				state->changed.fire({});
+			}));
+		});
+		addAction(U("Добавить публичную группу"), QString(), [=] {
+			controller->show(Box(FillAddBox, state));
+		});
+		addAction(U("Отправить в мозг"), QString(), [=] {
+			controller->show(Ui::MakeConfirmBox({
+				.text = U("Загрузить все его сообщения из этих групп и отправить в мозг? Каждая группа станет источником в «Источниках стиля». Ваш стиль и владелец не меняются. Загрузка идёт медленно, с паузой между запросами."),
+				.confirmed = [=](Fn<void()> &&close) {
+					close();
+					SendToBrain(state);
+				},
+				.confirmText = U("Отправить"),
+			}));
+		});
 	};
 	refresh();
 	state->changed.events(
@@ -791,39 +830,6 @@ void FillMainBox(not_null<Ui::GenericBox*> box, StatePtr state) {
 	}));
 	state->changed.fire({});
 
-	box->addButton(
-		rpl::single(U("Все группы сразу")),
-		[=] {
-			LoadAll(state, false, crl::guard(controller, [=](bool completed) {
-				if (completed) {
-					controller->show(Box(FillMessagesBox, state, PeerId(0)));
-				}
-			}));
-		});
-	box->addButton(
-		rpl::single(U("Отправить в мозг")),
-		[=] {
-			controller->show(Ui::MakeConfirmBox({
-				.text = U("Загрузить все его сообщения из этих групп и отправить в мозг? Каждая группа станет источником в «Источниках стиля». Ваш стиль и владелец не меняются. Загрузка идёт медленно, с паузой между запросами."),
-				.confirmed = [=](Fn<void()> &&close) {
-					close();
-					SendToBrain(state);
-				},
-				.confirmText = U("Отправить"),
-			}));
-		});
-	box->addLeftButton(
-		rpl::single(U("Добавить группу")),
-		[=] { controller->show(Box(FillAddBox, state)); });
-	box->addLeftButton(
-		rpl::single(U("Сколько подгружать")),
-		[=] {
-			controller->show(Box(FillLimitBox, state, [=] {
-				state->changed.fire({});
-				controller->showToast(
-					U("Подгружать: ") + LimitText(state->limit));
-			}));
-		});
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 }
 
