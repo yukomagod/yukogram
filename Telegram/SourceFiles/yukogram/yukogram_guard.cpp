@@ -167,6 +167,7 @@ void FillReportBox(
 		not_null<Window::SessionController*> controller,
 		QJsonObject report) {
 	box->setTitle(rpl::single(U("Проверка файла")));
+	box->setWidth(kBoxWidth);
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
 		rpl::single(ReportText(report)),
@@ -257,6 +258,7 @@ void FillDownloadsBox(
 		not_null<Window::SessionController*> controller,
 		QJsonObject data) {
 	box->setTitle(rpl::single(U("Недавние загрузки")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
@@ -352,6 +354,7 @@ void FillAnalyzerBox(
 		not_null<Window::SessionController*> controller,
 		QJsonObject data) {
 	box->setTitle(rpl::single(U("Анализатор файлов: чему научился")));
+	box->setWidth(kBoxWidth);
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
 		rpl::single(AnalyzerText(data)),
@@ -416,6 +419,7 @@ void FillLinkResultBox(
 		QString url,
 		QJsonObject verdict) {
 	box->setTitle(rpl::single(U("Проверка ссылки")));
+	box->setWidth(kBoxWidth);
 	auto lines = QStringList();
 	lines.push_back(Clip(url, 200));
 	const auto level = verdict.value(QStringLiteral("level")).toString();
@@ -461,6 +465,7 @@ void FillLinkBox(
 		not_null<Window::SessionController*> controller,
 		QString url) {
 	box->setTitle(rpl::single(U("Проверить ссылку")));
+	box->setWidth(kBoxWidth);
 	const auto address = box->addRow(object_ptr<Ui::InputField>(
 		box,
 		st::defaultInputField,
@@ -494,6 +499,7 @@ void FillTrustBox(
 		QString kind,
 		QString name) {
 	box->setTitle(rpl::single(U("Доверие: ") + Clip(name, 40)));
+	box->setWidth(kBoxWidth);
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
 		rpl::single(U("Файлы и сообщения этого человека проверяются с "

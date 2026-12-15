@@ -419,8 +419,9 @@ void FillMessagesBox(
 			? FindGroup(*state, groupId)->title
 			: QString())
 		: U("Все группы");
-	box->setWidth(st::boxWideWidth);
+	box->setWidth(kBoxWidth);
 	box->setTitle(rpl::single(U("Его сообщения")));
+	box->setWidth(kBoxWidth);
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
 		rpl::single(title),
@@ -599,6 +600,7 @@ void ResolveGroup(StatePtr state, const QString &username) {
 
 void FillAddBox(not_null<Ui::GenericBox*> box, StatePtr state) {
 	box->setTitle(rpl::single(U("Добавить публичную группу")));
+	box->setWidth(kBoxWidth);
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
 		rpl::single(U("Имя или ссылка: @name или t.me/name. Читать его сообщения в публичной группе можно, даже если вы в ней не состоите.")),
@@ -721,6 +723,7 @@ void FillLimitBox(
 		StatePtr state,
 		Fn<void()> changed) {
 	box->setTitle(rpl::single(U("Сколько подгружать")));
+	box->setWidth(kBoxWidth);
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
 		rpl::single(U("Сколько его сообщений загружать из каждой группы за раз («Все группы сразу», «Отправить в мозг», прокрутка). «Загрузить ещё» в группе грузит дальше независимо от этого числа. Больше сообщений: дольше и больше запросов к Telegram.")),
@@ -746,8 +749,9 @@ void FillLimitBox(
 
 void FillMainBox(not_null<Ui::GenericBox*> box, StatePtr state) {
 	const auto controller = state->controller;
-	box->setWidth(st::boxWideWidth);
+	box->setWidth(kBoxWidth);
 	box->setTitle(rpl::single(U("Его сообщения")));
+	box->setWidth(kBoxWidth);
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
 		rpl::single(state->user->name()),

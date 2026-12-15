@@ -120,6 +120,7 @@ void FillClaudeBox(
 		not_null<Window::SessionController*> controller,
 		QJsonObject state) {
 	box->setTitle(rpl::single(U("Claude и лимиты")));
+	box->setWidth(kBoxWidth);
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
 		rpl::single(ClaudeText(state)),

@@ -83,6 +83,7 @@ void FillProtectBox(
 		not_null<Window::SessionController*> controller,
 		QJsonObject data) {
 	box->setTitle(rpl::single(QString::fromUtf8("Защита аккаунта")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 
 	Ui::AddSubsectionTitle(
@@ -264,6 +265,7 @@ void FillJournalBox(
 		not_null<Ui::GenericBox*> box,
 		QJsonArray items) {
 	box->setTitle(rpl::single(QString::fromUtf8("Журнал Yukogram")));
+	box->setWidth(kBoxWidth);
 	auto lines = QStringList();
 	for (auto i = items.size() - 1; i >= 0
 		&& lines.size() < kJournalLines; --i) {
@@ -393,6 +395,7 @@ void FillNumberBox(
 		int lowest,
 		int highest) {
 	box->setTitle(rpl::single(label));
+	box->setWidth(kBoxWidth);
 	const auto field = box->addRow(object_ptr<Ui::InputField>(
 		box,
 		st::defaultInputField,
@@ -422,6 +425,7 @@ void FillBrainSettingsBox(
 		not_null<Window::SessionController*> controller,
 		QJsonObject settings) {
 	box->setTitle(rpl::single(QString::fromUtf8("Настройки мозга")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	auto section = QString();
 	for (const auto &row : SettingsRows()) {
@@ -470,6 +474,7 @@ void FillDigestBox(
 		QJsonObject data) {
 	box->setTitle(rpl::single(QString::fromUtf8("Итоги дня: ")
 		+ data.value(QStringLiteral("date")).toString()));
+	box->setWidth(kBoxWidth);
 	auto lines = QStringList();
 	const auto sent = data.value(QStringLiteral("auto_sent")).toInt();
 	lines.push_back(QString::fromUtf8("Ответил сам: %1").arg(sent));
@@ -533,6 +538,7 @@ void FillFilesBox(
 		not_null<Ui::GenericBox*> box,
 		QJsonArray items) {
 	box->setTitle(rpl::single(QString::fromUtf8("Проверка файлов")));
+	box->setWidth(kBoxWidth);
 	auto lines = QStringList();
 	for (const auto &value : items) {
 		const auto item = value.toObject();
@@ -567,6 +573,7 @@ void FillStyleBox(
 		not_null<Window::SessionController*> controller,
 		QJsonObject data) {
 	box->setTitle(rpl::single(QString::fromUtf8("Обучение стилю")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	const auto error = data.value(QStringLiteral("error")).toString();
 	auto lines = QStringList();
@@ -723,6 +730,7 @@ void FillArchiveBox(
 		QString chatId,
 		QJsonArray items) {
 	box->setTitle(rpl::single(QString::fromUtf8("Сохранённые сообщения")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	const auto field = layout->add(
 		object_ptr<Ui::InputField>(
@@ -809,6 +817,7 @@ void FillToneEditBox(
 	box->setTitle(rpl::single(id.isEmpty()
 		? QString::fromUtf8("Новый тон")
 		: QString::fromUtf8("Тон: ") + tone.value(QStringLiteral("name")).toString()));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	const auto emoji = layout->add(
 		object_ptr<Ui::InputField>(
@@ -877,6 +886,7 @@ void FillTonesBox(
 		not_null<Window::SessionController*> controller,
 		QJsonArray tones) {
 	box->setTitle(rpl::single(QString::fromUtf8("Тоны ответа")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	for (const auto &value : tones) {
 		const auto tone = value.toObject();

@@ -143,6 +143,7 @@ void FillStatsChatBox(
 		QString title,
 		QJsonObject data) {
 	box->setTitle(rpl::single(title));
+	box->setWidth(kBoxWidth);
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
 		rpl::single(StatsText(data)),
@@ -155,6 +156,7 @@ void FillStatsBox(
 		not_null<Window::SessionController*> controller,
 		QJsonArray chats) {
 	box->setTitle(rpl::single(U("Статистика переписок")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	if (chats.isEmpty()) {
 		box->addRow(object_ptr<Ui::FlatLabel>(
@@ -205,6 +207,7 @@ void FillLearnBox(
 		not_null<Window::SessionController*> controller,
 		QJsonArray chats) {
 	box->setTitle(rpl::single(U("Чему учиться")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
@@ -303,6 +306,7 @@ void FillAiBox(
 		not_null<Window::SessionController*> controller,
 		QJsonObject settings) {
 	box->setTitle(rpl::single(U("ИИ мозга")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	const auto providers = std::vector<std::pair<QString, QString>>{
 		{ QStringLiteral("claude_code"), U("Подписка Claude (Claude Code)") },

@@ -72,6 +72,7 @@ void ShowText(
 		const QString &text) {
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(rpl::single(title));
+		box->setWidth(kBoxWidth);
 		box->addRow(object_ptr<Ui::FlatLabel>(
 			box,
 			rpl::single(text),
@@ -129,6 +130,7 @@ void FillPromptBox(
 		not_null<Ui::GenericBox*> box,
 		QJsonObject data) {
 	box->setTitle(rpl::single(U("Что видел ИИ")));
+	box->setWidth(kBoxWidth);
 	auto lines = QStringList();
 	for (auto i = data.begin(); i != data.end(); ++i) {
 		if (i.key() == QStringLiteral("t")) {
@@ -191,6 +193,7 @@ void FillSandboxBox(
 		not_null<Ui::GenericBox*> box,
 		not_null<Window::SessionController*> controller) {
 	box->setTitle(rpl::single(U("Проверить ИИ на примере")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
@@ -238,6 +241,7 @@ void FillPeopleBox(
 		not_null<Window::SessionController*> controller,
 		QJsonArray people) {
 	box->setTitle(rpl::single(U("Собеседники")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	if (people.isEmpty()) {
 		box->addRow(object_ptr<Ui::FlatLabel>(
@@ -318,6 +322,7 @@ void FillOwnerBox(
 		not_null<Window::SessionController*> controller,
 		QJsonArray authors) {
 	box->setTitle(rpl::single(U("Кто вы в этих переписках")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
@@ -357,6 +362,7 @@ void FillProfileBox(
 		not_null<Window::SessionController*> controller,
 		QString profile) {
 	box->setTitle(rpl::single(U("Портрет стиля")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
@@ -386,6 +392,7 @@ void FillStyleToolsBox(
 		not_null<Window::SessionController*> controller,
 		QJsonObject data) {
 	box->setTitle(rpl::single(U("Источники стиля")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	const auto reopen = [=] {
 		box->closeBox();
@@ -474,6 +481,7 @@ void FillTelegramBox(
 		not_null<Window::SessionController*> controller,
 		QJsonObject state) {
 	box->setTitle(rpl::single(U("Telegram мозга")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	const auto tg = state.value(QStringLiteral("tg")).toObject();
 	const auto mode = tg.value(QStringLiteral("state")).toString();
@@ -678,6 +686,7 @@ void FillDataBox(
 		not_null<Window::SessionController*> controller,
 		QJsonObject state) {
 	box->setTitle(rpl::single(U("Данные и прочее")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	const auto row = [&](
 			const QString &title,
@@ -807,6 +816,7 @@ void FillRemindBox(
 		QString chatId,
 		double id) {
 	box->setTitle(rpl::single(U("Напомнить об этом сообщении")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	const auto options = std::vector<std::pair<int, QString>>{
 		{ 15, U("Через 15 минут") },

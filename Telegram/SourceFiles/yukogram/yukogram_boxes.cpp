@@ -40,6 +40,7 @@ void FillTextBox(
 		QString title,
 		QString text) {
 	box->setTitle(rpl::single(title));
+	box->setWidth(kBoxWidth);
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
 		rpl::single(text),
@@ -59,6 +60,7 @@ void FillCardBox(
 		int messages,
 		int mine) {
 	box->setTitle(rpl::single(QString::fromUtf8("Собеседник: ") + title));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	Ui::AddSubsectionTitle(
 		layout,
@@ -147,6 +149,7 @@ void FillPromisesBox(
 		not_null<Window::SessionController*> controller,
 		QJsonArray items) {
 	box->setTitle(rpl::single(QString::fromUtf8("Обещания и напоминания")));
+	box->setWidth(kBoxWidth);
 	const auto layout = box->verticalLayout();
 	if (items.isEmpty()) {
 		layout->add(

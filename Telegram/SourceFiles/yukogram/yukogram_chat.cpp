@@ -60,6 +60,7 @@ void FillChatBox(
 	box->setTitle(rpl::single(title.isEmpty()
 		? QString::fromUtf8("Yukogram")
 		: QString::fromUtf8("Yukogram: ") + title));
+	box->setWidth(kBoxWidth);
 
 	const auto layout = box->verticalLayout();
 	const auto modes = Modes();
